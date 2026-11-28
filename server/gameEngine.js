@@ -212,15 +212,22 @@ export class ManorGameEngine {
     if (this.phase === 'eject') return { ok: false, error: '放逐结算中，下一轮开始后再发' };
     const p = this.players.find((pl) => pl.id === clientId && pl.alive);
     if (!p) return { ok: false, error: '你的 AI 已被淘汰或未参赛' };
-    if (p.whispersLeft <= 0) return { ok: false, error: '本轮密令已用完，下一轮再来' };
+    if (p.whispersLeft <= 0) {
+      return {
+        ok: false,
+        error: this.phase === 'roam' ? '本轮行动密令已用完，开会时可再发 1 条' : '本次圆桌密令已用完，下轮开始后再发'
+      };
+    }
     const clean = String(text || '').trim().slice(0, 80);
     if (!clean) return { ok: false, error: '密令内容不能为空' };
 
+    const isRoam = this.phase === 'roam';
     p.whispersLeft = Math.max(0, p.whispersLeft - 1);
     p.coachWhisper = {
       text: clean,
       at: now,
-      ack: '🎧 收到教练密令，正在贯彻执行…'
+      scope: isRoam ? 'roam' : 'meeting',
+      ack: isRoam ? '🎧 收到教练密令，正在贯彻执行…' : '🎧 圆桌密令已收到，发言与投票优先服从！'
     };
     p.lastThought = `🎧 收到教练绝密指示：“${clean}”`;
     this.meetingBrain.clearPrefetch(p.id);
@@ -1560,6 +1567,10 @@ export class ManorGameEngine {
     }
     // Check win conditions immediately after Pelican belly digestion so dead 1v1s settle right away without a pointless tie meeting!
     if (this.checkWinConditions(now)) return;
+    // Split whispers: every living coach gets 1 fresh meeting whisper even after using their roam whisper!
+    for (const p of this.players) {
+      if (p.alive) p.whispersLeft = COACH_WHISPERS_PER_ROUND;
+    }
     this.phase = 'alert';
     this.phaseEndsAt = now + ALERT_BANNER_MS;
 

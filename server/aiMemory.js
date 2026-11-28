@@ -1,4 +1,4 @@
-import { CCTV_CAMERAS, getRoomAt, ROOMS, TASKS, VENTS } from '../shared/manorMap.js';
+import { getRoomAt, ROOMS, TASKS, VENTS } from '../shared/manorMap.js';
 import {
   isDuckRole,
   LIGHTS_VISION_RADIUS,
@@ -291,42 +291,29 @@ export function buildPriorRoundsSummary(player, engine, aliveOthers) {
 }
 
 /**
- * Strict eyewitness safety check before a Duck strikes:
- * Checks EVERY living non-Duck witness across FULL vision radius (+ safety margin for walking in)
- * on BOTH killer and victim positions, plus active CCTV cameras.
+ * Fair 1st-person witness check before a Duck or Pelican strikes:
+ * Killer ONLY sees bystanders within its OWN direct sightline (no doorway wallhack margin,
+ * no seeing around corners, and no telepathic knowledge of who is watching remote CCTV).
  */
-export function getKillWitnesses(killer, target, engine, now = Date.now(), margin = 65) {
+export function getKillWitnesses(killer, target, engine, now = Date.now()) {
   const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(now) : [];
-  const baseRadius = engine.lightsOut ? LIGHTS_VISION_RADIUS : NORMAL_VISION_RADIUS;
-  const checkRadius = baseRadius + (engine.lightsOut ? 40 : margin);
+  const gooseRange = engine.lightsOut ? LIGHTS_VISION_RADIUS : NORMAL_VISION_RADIUS;
   const witnesses = [];
 
   for (const w of engine.players) {
     if (!w.alive || w.swallowedBy || w.id === killer.id || w.id === target.id) continue;
     if (isDuckRole(killer.role) && isDuckRole(w.role)) continue;
+    // Killer cannot know about someone hidden behind a wall/corner outside killer's own vision
+    if (!canPlayerSeePoint(killer, w.x, w.y, engine.lightsOut, closedDoors)) continue;
 
     const seeTarget =
-      dist2D(w.x, w.y, target.x, target.y) <= checkRadius &&
+      dist2D(w.x, w.y, target.x, target.y) <= gooseRange &&
       isSegmentClear(w.x, w.y, target.x, target.y, 0, false, closedDoors);
     const seeKiller =
-      dist2D(w.x, w.y, killer.x, killer.y) <= checkRadius &&
+      dist2D(w.x, w.y, killer.x, killer.y) <= gooseRange &&
       isSegmentClear(w.x, w.y, killer.x, killer.y, 0, false, closedDoors);
 
-    let seeViaCam = false;
-    if (!engine.lightsOut && w.watchingCamIndex >= 0) {
-      const cam = CCTV_CAMERAS[w.watchingCamIndex];
-      if (
-        cam &&
-        ((dist2D(cam.x, cam.y, target.x, target.y) <= cam.radius &&
-          isSegmentClear(cam.x, cam.y, target.x, target.y, 0, false, closedDoors)) ||
-          (dist2D(cam.x, cam.y, killer.x, killer.y) <= cam.radius &&
-            isSegmentClear(cam.x, cam.y, killer.x, killer.y, 0, false, closedDoors)))
-      ) {
-        seeViaCam = true;
-      }
-    }
-
-    if (seeTarget || seeKiller || seeViaCam) {
+    if (seeTarget || seeKiller) {
       witnesses.push(w);
     }
   }
@@ -334,7 +321,7 @@ export function getKillWitnesses(killer, target, engine, now = Date.now(), margi
 }
 
 /**
- * Returns true ONLY if this kill wins the game outright OR has zero witnesses in sight/margin.
+ * Returns true ONLY if this kill wins the game outright OR has zero visible witnesses in killer's sight.
  */
 export function isSafeDuckKill(killer, target, engine, now = Date.now()) {
   if (!isDuckRole(killer.role)) return true;
@@ -342,57 +329,37 @@ export function isSafeDuckKill(killer, target, engine, now = Date.now()) {
   const remainingOthers = engine.players.filter(
     (p) => p.alive && !p.swallowedBy && !isDuckRole(p.role) && p.id !== target.id
   );
-  const combatCounterAlive = remainingOthers.some((p) => p.role === 'sheriff' || p.role === 'pelican');
+  // No hidden-role wallhack: only treat a survivor as armed if killer already recorded hard evidence on them
+  const knownCombatCounter = remainingOthers.some((p) =>
+    (killer.hardClues || []).some((c) => c.target === p.name)
+  );
   const winsImmediately =
     aliveDucks > remainingOthers.length ||
-    (aliveDucks >= remainingOthers.length && !(aliveDucks === remainingOthers.length && combatCounterAlive));
+    (aliveDucks >= remainingOthers.length && !(aliveDucks === remainingOthers.length && knownCombatCounter));
   if (winsImmediately) return true;
 
-  return getKillWitnesses(killer, target, engine, now, 70).length === 0;
+  return getKillWitnesses(killer, target, engine, now).length === 0;
 }
 
 /**
- * Strict eyewitness safety check before a Duck uses a vent:
- * Checks EVERY living free non-Duck witness across FULL vision radius (+ safety margin + CCTV)
- * at BOTH the entry vent AND the exit vent so Ducks NEVER jump into/out of a vent in front of witnesses!
+ * Fair 1st-person vent safety check:
+ * Duck only checks visible bystanders around the ENTRY vent in its own sightline.
+ * It cannot see through the pipe to the exit vent or know who is watching remote CCTV!
  */
 export function isSafeDuckVent(player, vent, engine, now = Date.now()) {
   if (!isDuckRole(player.role) || !vent) return false;
-  const dest = VENTS.find((v) => v.id === vent.to);
   const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(now) : [];
-  const baseRadius = engine.lightsOut ? LIGHTS_VISION_RADIUS : NORMAL_VISION_RADIUS;
-  const entryRadius = baseRadius + (engine.lightsOut ? 45 : 70);
-  const exitRadius = baseRadius + (engine.lightsOut ? 25 : 40);
+  const gooseRange = engine.lightsOut ? LIGHTS_VISION_RADIUS : NORMAL_VISION_RADIUS;
 
   for (const w of engine.players) {
     if (!w.alive || w.swallowedBy || w.id === player.id || isDuckRole(w.role)) continue;
+    if (!canPlayerSeePoint(player, w.x, w.y, engine.lightsOut, closedDoors)) continue;
     const seeEntry =
-      (dist2D(w.x, w.y, vent.x, vent.y) <= entryRadius &&
+      (dist2D(w.x, w.y, vent.x, vent.y) <= gooseRange &&
         isSegmentClear(w.x, w.y, vent.x, vent.y, 0, false, closedDoors)) ||
-      (dist2D(w.x, w.y, player.x, player.y) <= entryRadius &&
+      (dist2D(w.x, w.y, player.x, player.y) <= gooseRange &&
         isSegmentClear(w.x, w.y, player.x, player.y, 0, false, closedDoors));
     if (seeEntry) return false;
-
-    if (dest) {
-      const seeExit =
-        dist2D(w.x, w.y, dest.x, dest.y) <= exitRadius &&
-        isSegmentClear(w.x, w.y, dest.x, dest.y, 0, false, closedDoors);
-      if (seeExit) return false;
-    }
-
-    if (!engine.lightsOut && w.watchingCamIndex >= 0) {
-      const cam = CCTV_CAMERAS[w.watchingCamIndex];
-      if (
-        cam &&
-        ((dist2D(cam.x, cam.y, vent.x, vent.y) <= cam.radius &&
-          isSegmentClear(cam.x, cam.y, vent.x, vent.y, 0, false, closedDoors)) ||
-          (dest &&
-            dist2D(cam.x, cam.y, dest.x, dest.y) <= cam.radius &&
-            isSegmentClear(cam.x, cam.y, dest.x, dest.y, 0, false, closedDoors)))
-      ) {
-        return false;
-      }
-    }
   }
   return true;
 }

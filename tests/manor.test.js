@@ -1881,3 +1881,66 @@ test('All 9 clickable skill-orb whisper phrases resolve to exact role actions or
     assert.equal(order?.action, expected, `Role ${role} phrase "${phrase}" expected ${expected}, got ${order?.action}`);
   }
 });
+
+test('Fair AI perception removes CCTV/exit-vent/corner wallhacks, and whispers split into 1 roam + 1 meeting', async () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('c_fair', { name: '公平测试', spectator: false });
+  e.startMatch('c_fair', 1000);
+  const [me, duck, prey, camWatcher] = e.players;
+  me.role = 'goose';
+  duck.role = 'duck';
+  prey.role = 'goose';
+  camWatcher.role = 'goose';
+  e.players.slice(4).forEach((p) => {
+    p.role = 'goose';
+    p.x = 200;
+    p.y = 1280;
+  });
+
+  // 1. Remote CCTV watcher in Study watching Kitchen cam: Duck in Kitchen has NO telepathic wallhack!
+  const kitchenCam = CCTV_CAMERAS[1];
+  duck.x = kitchenCam.x + 20;
+  duck.y = kitchenCam.y;
+  prey.x = kitchenCam.x + 55;
+  prey.y = kitchenCam.y;
+  camWatcher.x = SECURITY_DESK.x;
+  camWatcher.y = SECURITY_DESK.y;
+  e.setWatchingCams(camWatcher.id, 1);
+  assert.equal(
+    isSafeDuckKill(duck, prey, e, 25000),
+    true,
+    'Duck must NOT telepathically know someone across the manor is watching CCTV'
+  );
+
+  // 2. Exit-vent witness: Duck at entry vent cannot see through underground pipe to exit vent!
+  const entryVent = VENTS[0];
+  const exitVent = VENTS.find((v) => v.id === entryVent.to);
+  duck.x = entryVent.x;
+  duck.y = entryVent.y;
+  camWatcher.watchingCamIndex = -1;
+  camWatcher.x = exitVent.x + 40;
+  camWatcher.y = exitVent.y;
+  prey.x = 200;
+  prey.y = 1280;
+  me.x = 220;
+  me.y = 1280;
+  assert.equal(
+    isSafeDuckVent(duck, entryVent, e, 26000),
+    true,
+    'Duck must NOT see through underground pipe to detect unseen exit-vent bystanders'
+  );
+
+  // 3. Split whispers: 1 action whisper in roam + 1 fresh debate/vote whisper when meeting starts!
+  assert.equal(e.sendCoachWhisper('c_fair', '专心做任务', 27000).ok, true);
+  assert.equal(me.whispersLeft, 0);
+  assert.equal(e.sendCoachWhisper('c_fair', '去拍铃开会', 27500).ok, false, '2nd roam whisper blocked');
+
+  e.startMeeting(me, 'bell', '', '红毯宴会厅', 28000);
+  assert.equal(me.whispersLeft, 1, 'Meeting start refreshes a dedicated 1/1 meeting whisper');
+  assert.equal(e.sendCoachWhisper('c_fair', `把票投给${duck.name}`, 29000).ok, true);
+  assert.equal(me.whispersLeft, 0);
+  assert.equal(e.sendCoachWhisper('c_fair', '再改票', 29500).ok, false, '2nd meeting whisper blocked');
+
+  const votes = await e.meetingBrain.decideAllVotesParallel([me], e);
+  assert.equal(votes[0].targetName, duck.name, 'Fresh meeting whisper overrides earlier roam task order');
+});

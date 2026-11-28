@@ -130,7 +130,12 @@ function buildCompactContext(player, engine, aliveOthers) {
       ? `【本局可能出现的特殊职业】警长、侦探(验血手印)、加拿大(死后自动报警)、变形鸭(变身成他人外貌嫁祸)、炸弹王(定时炸弹可传递)、呆呆鸟(被投独赢)、鹈鹕(整只吞人独赢)`
       : '',
     player.ai.playbook?.summary ? `【私密策略】${player.ai.playbook.summary}` : '',
-    player.coachWhisper
+    player.coachWhisper &&
+    (player.coachWhisper.scope === 'meeting' ||
+      (() => {
+        const h = parseCoachVoteHint(player.coachWhisper.text, aliveOthers);
+        return Boolean(h.pushTarget || h.avoidTarget || h.forceSkip);
+      })())
       ? `🎧【教练绝密耳麦密令(最高优先级，自然融入不提教练)】“${player.coachWhisper.text}”`
       : '',
     `【第${m.round || 1}轮案情】${

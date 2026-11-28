@@ -109,7 +109,8 @@ const els = {
   ejectDoor: document.getElementById('eject-door'),
   ejectPortrait: document.getElementById('eject-portrait'),
   coachHint: document.getElementById('coach-hint'),
-  coachHintClose: document.getElementById('coach-hint-close')
+  coachHintClose: document.getElementById('coach-hint-close'),
+  tableCenterPlaque: document.getElementById('table-center-plaque')
 };
 
 // Exact phrases agreed with the server's whisper interpreter (contract item 2) — do not reword.
@@ -163,6 +164,15 @@ let coachHintChecked = false;
 let spokenIds = new Set();
 let lastSummaryAt = 0;
 const keys = new Set();
+// Per-match personal deduction notepad on the round table: '' -> 'good' -> 'sus' -> 'wolf'
+const suspectNotes = new Map();
+const NOTE_CYCLE = ['', 'good', 'sus', 'wolf'];
+const NOTE_META = {
+  '': { cls: 'none', txt: '+标' },
+  good: { cls: 'good', txt: '🟢好' },
+  sus: { cls: 'sus', txt: '🟡疑' },
+  wolf: { cls: 'wolf', txt: '🔴狼' }
+};
 
 function send(msg) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -496,6 +506,7 @@ function updateUI(state) {
   els.summaryScreen.classList.toggle('hidden', state.phase !== 'ended');
 
   if (state.phase === 'lobby') {
+    if (suspectNotes.size) suspectNotes.clear();
     updateLobbyUI(state);
     return;
   }
@@ -521,6 +532,7 @@ function updateUI(state) {
     els.sumGuestWait.classList.toggle('hidden', Boolean(state.isHost));
     if (state.summary.endedAt !== lastSummaryAt) {
       lastSummaryAt = state.summary.endedAt;
+      suspectNotes.clear();
       renderSummary(state.summary);
     }
   }
@@ -576,37 +588,41 @@ function renderEject(r) {
     .join('');
 }
 
-function updateWhisperWidgets(me) {
+function updateWhisperWidgets(me, phase = 'roam') {
   const canShow = Boolean(me && me.alive);
   const left = Math.max(0, me?.whispersLeft ?? 0);
   const per = me?.whispersPerRound ?? 1;
   const used = Boolean(me && left <= 0);
   const sent = me?.coachWhisper;
-  const label = used ? '✅ 密令已传达 · 下轮刷新' : `🎧 本轮密令 (${left}/${per})`;
-  const ack = sent
-    ? used
-      ? `${sent.ack || '已执行'}（“${sent.text}”）`
-      : `上轮密令：“${sent.text}”`
-    : '';
+  const isMeet = phase === 'discuss' || phase === 'vote';
 
   // Roam whisper floating dock
   els.coachWhisperBar.classList.toggle('hidden', !canShow);
-  if (canShow) {
-    els.btnWhisperToggle.textContent = label;
+  if (canShow && !isMeet) {
+    const roamLabel = used ? '✅ 行动密令已下 · 开会再发1条' : `🎧 行动密令 (${left}/${per})`;
+    const roamAck = sent?.scope === 'roam' ? `${sent.ack || '已执行'}（“${sent.text}”）` : '';
+    els.btnWhisperToggle.textContent = roamLabel;
     els.btnWhisperToggle.classList.toggle('used', used);
-    els.whisperBadge.textContent = label;
+    els.whisperBadge.textContent = roamLabel;
     els.whisperBadge.classList.toggle('used', used);
-    els.whisperAck.textContent = ack;
+    els.whisperAck.textContent = roamAck;
     els.roamWhisperForm.classList.toggle('hidden', used);
     els.whisperPopover.classList.toggle('hidden', !whisperOpen);
   }
 
-  // Meeting whisper bar
+  // Meeting whisper bar (independent 1/1 refresh every meeting!)
   els.meetWhisperWrap.classList.toggle('hidden', !canShow);
-  if (canShow) {
-    els.meetWhisperBadge.textContent = used ? label : `${label} · 可指点发言与投票`;
+  if (canShow && isMeet) {
+    const meetLabel = used ? '✅ 圆桌密令已传达 · 下轮刷新' : `🎧 圆桌密令 (${left}/${per})`;
+    const meetAck =
+      sent?.scope === 'meeting'
+        ? `${sent.ack || '已传达'}（“${sent.text}”）`
+        : sent
+          ? `跑图密令：“${sent.text}”`
+          : '';
+    els.meetWhisperBadge.textContent = used ? meetLabel : `${meetLabel} · 指点发言与拉票`;
     els.meetWhisperBadge.classList.toggle('used', used);
-    els.meetWhisperAck.textContent = ack;
+    els.meetWhisperAck.textContent = meetAck;
     els.meetWhisperForm.classList.toggle('hidden', used);
   }
 }
@@ -801,28 +817,41 @@ function updateMeetingUI(state) {
     }`;
   }
 
-  updateWhisperWidgets(state.me);
+  updateWhisperWidgets(state.me, state.phase);
 
+  const aliveCount = state.players.filter((p) => p.alive).length;
+  if (els.tableCenterPlaque) {
+    els.tableCenterPlaque.textContent = isVote
+      ? `🗳️ 落票 ${m.votedIds.length}/${aliveCount}`
+      : curSpeaker
+        ? `🎙️ ${curSpeaker.name} 发言中`
+        : '🔔 圆桌对质';
+  }
+
+  const canPushOrder = Boolean(state.me?.alive && (state.me?.whispersLeft ?? 0) > 0);
   const gridKey = [
     isVote ? 1 : 0,
+    canPushOrder ? 1 : 0,
     m.currentSpeakerId || '',
     m.votedIds.join(','),
-    ...state.players.map((p) => `${p.id}:${p.alive ? 1 : 0}:${p.talking ? 1 : 0}:${p.roleId}`)
+    ...state.players.map((p) => `${p.id}:${p.alive ? 1 : 0}:${p.talking ? 1 : 0}:${p.roleId}:${suspectNotes.get(p.name) || ''}`)
   ].join('|');
 
   if (gridKey !== lastSuspectGridKey) {
     lastSuspectGridKey = gridKey;
+    const total = state.players.length || 1;
     els.suspectGrid.innerHTML = state.players
-      .map((p) => {
+      .map((p, idx) => {
+        const ang = -Math.PI / 2 + (idx / total) * Math.PI * 2;
+        const lx = (50 + Math.cos(ang) * 39).toFixed(1);
+        const ly = (50 + Math.sin(ang) * 38).toFixed(1);
         const voted = m.votedIds.includes(p.id);
         const isSpeaking = !isVote && m.currentSpeakerId === p.id;
         const isMine = p.id === state.selfId;
-        const cls = `suspect-card ${p.alive ? '' : 'dead'} ${isSpeaking ? 'speaking' : ''} ${
-          isMine ? 'my-fighter' : ''
-        }`;
+        const cls = `table-seat ${p.alive ? '' : 'dead'} ${isSpeaking ? 'speaking' : ''} ${isMine ? 'my-fighter' : ''}`;
         const roleBadge =
           p.roleId !== 'unknown'
-            ? `<span style="font-size:11px;color:${
+            ? `<span style="font-size:10px;color:${
                 isDuckRole(p.roleId)
                   ? '#fb7185'
                   : p.roleId === 'pelican'
@@ -832,27 +861,30 @@ function updateMeetingUI(state) {
                       : p.roleId === 'detective'
                         ? '#34d399'
                         : '#7dd3fc'
-              }">[${p.roleName}]</span>`
+              }">[${esc(p.roleName)}]</span>`
             : '';
-        const statusText = !p.alive
-          ? '☠️ 已淘汰'
-          : p.id === m.reporterId
-            ? '📣 报警人'
-            : isSpeaking
-              ? '🎙️ 发言中…'
-              : voted
-                ? '✅ 已落票'
+        const corner = !p.alive
+          ? '☠️'
+          : isSpeaking
+            ? '🎙️'
+            : voted
+              ? '🗳️✓'
+              : p.id === m.reporterId
+                ? '📣'
                 : isMine
-                  ? '🎧 我的 AI 选手'
-                  : '存活';
+                  ? '🎧'
+                  : '';
+        const note = NOTE_META[suspectNotes.get(p.name) || ''];
+        const showPush = canPushOrder && p.alive && !isMine;
         return `
-        <div class="${cls}">
-          <div style="display:flex;align-items:center;gap:7px">
-            <img class="mini-avatar" src="${getCharacterUrl(p.color)}" alt="" style="border-color:${p.color}" />
-            <strong style="font-size:13px">${p.talking ? '🎙️ ' : ''}${esc(p.name)}</strong>
-            ${roleBadge}
+        <div class="${cls}" style="left:${lx}%;top:${ly}%" data-seat-name="${esc(p.name)}" title="点击切换个人嫌疑标记（好/疑/狼）">
+          <div class="seat-avatar-wrap">
+            <img class="seat-avatar" src="${getCharacterUrl(p.color)}" alt="" style="border-color:${p.color}" />
+            ${corner ? `<span class="seat-corner-badge">${corner}</span>` : ''}
+            ${showPush ? `<button type="button" class="seat-push-btn" data-push-name="${esc(p.name)}" title="填入拉票密令：把票投给${esc(p.name)}">🎯</button>` : ''}
           </div>
-          <div style="font-size:11px;color:#9389a1">${statusText}</div>
+          <div class="seat-label"><span style="color:${p.color}">${esc(p.name)}</span>${roleBadge}</div>
+          ${!isMine ? `<span class="seat-note-chip ${note.cls}">${note.txt}</span>` : '<span class="seat-note-chip good">我的AI</span>'}
         </div>`;
       })
       .join('');
@@ -1065,6 +1097,29 @@ els.btnWhisperToggle?.addEventListener('click', () => {
 els.hudSkillPills.addEventListener('click', (e) => {
   const orb = e.target.closest('.skill-orb.clickable');
   if (orb?.dataset.phrase) prefillWhisper(orb.dataset.phrase);
+});
+els.suspectGrid?.addEventListener('click', (e) => {
+  const pushBtn = e.target.closest('.seat-push-btn');
+  if (pushBtn?.dataset.pushName) {
+    e.stopPropagation();
+    audio.ensure();
+    audio.playUiClick();
+    const targetName = pushBtn.dataset.pushName;
+    els.meetWhisperInput.value = `把票投给${targetName}，重点盘${targetName}`;
+    els.meetWhisperInput.focus();
+    return;
+  }
+  const seat = e.target.closest('.table-seat');
+  const seatName = seat?.dataset.seatName;
+  if (!seatName || seat.classList.contains('my-fighter')) return;
+  audio.ensure();
+  audio.playUiClick();
+  const cur = suspectNotes.get(seatName) || '';
+  const next = NOTE_CYCLE[(NOTE_CYCLE.indexOf(cur) + 1) % NOTE_CYCLE.length];
+  if (next) suspectNotes.set(seatName, next);
+  else suspectNotes.delete(seatName);
+  lastSuspectGridKey = '';
+  if (latestState?.meeting) updateMeetingUI(latestState);
 });
 els.hudSkillPills.addEventListener('keydown', (e) => {
   const orb = e.target.closest('.skill-orb.clickable');

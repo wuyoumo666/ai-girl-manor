@@ -33,9 +33,9 @@
 
           <div class="stage-cta">
             <ol class="onboard-steps" aria-label="怎么玩">
-              <li><b>1</b><span>选 AI 娘</span></li>
-              <li><b>2</b><span>开局后她自主行动</span></li>
-              <li><b>3</b><span>每轮可发 1 条耳麦密令，点技能球快速下令</span></li>
+              <li><b>1</b><span>选 AI 娘入场</span></li>
+              <li><b>2</b><span>开局后她自主探索与辩论</span></li>
+              <li><b>3</b><span>跑图 1 条 + 开会 1 条密令，点技能球速令</span></li>
             </ol>
             <button id="btn-start" class="btn-play">开始 AI 娘对决</button>
             <button id="btn-ready" class="btn-play hidden">✋ 准备就绪</button>
@@ -255,8 +255,8 @@
 
       <div id="coach-hint" class="coach-hint hidden" role="dialog" aria-label="教练模式说明">
         <div class="coach-hint-title">🎧 你是这位 AI 娘的教练</div>
-        <p>她会自己走位、做任务、发言和投票。你每轮（一次自由行动 + 随后的会议）可以发 <b>1 条耳麦密令</b>。</p>
-        <p>点右下角的<b>技能球</b>会把对应指令填进密令框，按「发送」即可。</p>
+        <p>她会自己走位、做任务、发言和投票。你每轮拥有<b>跑图行动 1 条 + 圆桌开会 1 条</b>独立耳麦密令。</p>
+        <p>跑图点右下角<b>技能球</b>一键填令；开会可在圆桌上给所有人标「好 / 疑 / 狼」或一键拉票！</p>
         <button type="button" id="coach-hint-close" class="btn-play btn-sm">知道了</button>
       </div>
 
@@ -291,9 +291,14 @@
 
         <div class="meeting-body">
           <aside class="meeting-left">
-            <div id="suspect-grid" class="suspect-grid"></div>
+            <div class="round-table-stage" id="round-table-stage">
+              <div class="table-rug-halo"></div>
+              <img src="/assets/round_table.png" class="table-wood-img" alt="" />
+              <div id="table-center-plaque" class="table-center-plaque">🔔 圆桌对质</div>
+              <div id="suspect-grid" class="table-seats-ring"></div>
+            </div>
             <div id="meet-coach-note" class="meet-coach-note">
-              放逐不公布身份，真相于终局揭晓。
+              📝 点座位记笔记：<span class="note-pill good">🟢好</span> <span class="note-pill sus">🟡疑</span> <span class="note-pill wolf">🔴狼</span> · 点 <b>🎯</b> 填拉票密令
             </div>
           </aside>
 

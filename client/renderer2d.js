@@ -130,6 +130,7 @@ export class ManorRenderer2D {
     this.greyCache = new Map();
     this.bubbleCache = new Map();
     this.labelScale = 1;
+    this.curZoom = 1;
     this.dpr = 1;
     this.viewW = window.innerWidth;
     this.viewH = window.innerHeight;
@@ -622,6 +623,7 @@ export class ManorRenderer2D {
       this.camY = pos.y;
     }
     // Counter-scale world labels when zoomed out (ghost view) so names stay legible.
+    this.curZoom = zoom;
     this.labelScale = zoom < 1 ? Math.min(1.8, 1 / zoom) : 1;
 
     let shakeX = 0;
@@ -1197,17 +1199,30 @@ export class ManorRenderer2D {
       ctx.stroke();
     }
 
-    // Intact @ZipZipPipe sprite with real inverted-pendulum chibi gait:
-    // - Foot planted at max gentle weight-shift (|s|=1 -> lift=0, subtle 1.6% landing cushion)
-    // - Smooth 2px passing arch at mid-stride (|c|=1 -> upright & slightly lifted)
-    const idleBreath = Math.sin(now * 0.0028 + anim.phase * 0.25) * 0.012 * (1 - w);
-    const taskSway = p.doingTask ? Math.sin(now * 0.008) * 0.036 : 0;
-    const tilt = s * 0.044 * w + taskSway;
-    const stepLift = Math.abs(c) * 2.1 * w;
-    const squashY = 1 - Math.abs(s) * 0.018 * w + Math.abs(c) * 0.012 * w + idleBreath;
+    // Animated alternating stepping shadows under hem so walking reads as real footsteps, not flat sliding
+    if (w > 0.12 && p.alive) {
+      ctx.fillStyle = 'rgba(18, 12, 24, 0.58)';
+      const footSpan = 6.5 * s * w;
+      const lLift = Math.max(0, c) * 3.8 * w;
+      const rLift = Math.max(0, -c) * 3.8 * w;
+      ctx.beginPath();
+      ctx.ellipse(-5 - footSpan, 24 - lLift, 4.6, 2.4, 0, 0, Math.PI * 2);
+      ctx.ellipse(5 + footSpan, 24 - rLift, 4.6, 2.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Lively chibi gait + idle breathing sway so characters never look like frozen cutouts
+    const idleBreath = Math.sin(now * 0.0032 + anim.phase * 0.25) * 0.022 * (1 - w);
+    const idleSway = Math.sin(now * 0.0021 + x * 0.01) * 0.018 * (1 - w);
+    const chatNod = p.bubbleText ? Math.sin(now * 0.016) * 0.028 : 0;
+    const taskSway = p.doingTask ? Math.sin(now * 0.009) * 0.045 : 0;
+    const tilt = s * 0.076 * w + idleSway + chatNod + taskSway;
+    const stepLift = Math.abs(c) * 4.8 * w + Math.max(0, idleBreath * 80);
+    const strideShiftX = s * 2.4 * w;
+    const squashY = 1 - Math.abs(s) * 0.038 * w + Math.abs(c) * 0.024 * w + idleBreath;
 
     ctx.save();
-    ctx.translate(0, 24 - stepLift);
+    ctx.translate(strideShiftX, 24 - stepLift);
     ctx.rotate(tilt);
     ctx.scale(dir / squashY, squashY);
 
@@ -1266,7 +1281,7 @@ export class ManorRenderer2D {
     ctx.scale(this.labelScale, this.labelScale);
     let top = this.drawNameplate(ctx, p, godView);
     if (p.bombLeftSec > 0 && p.alive) top = this.drawBombPill(ctx, p.bombLeftSec, top);
-    if (p.bubbleText) this.drawSpeechBubble(ctx, p.bubbleText, top);
+    if (p.bubbleText) this.drawSpeechBubble(ctx, p.bubbleText, top, x);
     ctx.restore();
 
     if (p.doingTask) {
@@ -1369,13 +1384,24 @@ export class ManorRenderer2D {
     return entry;
   }
 
-  drawSpeechBubble(ctx, text, top) {
+  drawSpeechBubble(ctx, text, top, worldX = this.camX) {
     ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
     const { lines, textW } = this.wrapBubble(ctx, text);
     const bw = Math.min(264, textW + 22);
     const bh = lines.length > 1 ? 42 : 26;
-    const bx = -bw / 2;
+    // Slide bubble box inward when speaker is near left/right screen edge while keeping pointer on speaker
+    const scale = (this.labelScale || 1) * (this.curZoom || 1);
+    const sx = this.viewW / 2 + (worldX - this.camX) * (this.curZoom || 1);
+    const halfScreenW = (bw / 2) * scale;
+    let shiftPx = 0;
+    if (sx + halfScreenW > this.viewW - 14) {
+      shiftPx = (this.viewW - 14 - (sx + halfScreenW)) / scale;
+    } else if (sx - halfScreenW < 14) {
+      shiftPx = (14 - (sx - halfScreenW)) / scale;
+    }
+    shiftPx = Math.max(-bw / 2 + 16, Math.min(bw / 2 - 16, shiftPx));
+    const bx = -bw / 2 + shiftPx;
     const by = top - 8 - bh;
     ctx.fillStyle = 'rgba(255, 251, 235, 0.97)';
     ctx.strokeStyle = '#d97706';
@@ -1392,7 +1418,7 @@ export class ManorRenderer2D {
     ctx.fill();
     ctx.fillStyle = '#1c1917';
     lines.forEach((ln, idx) => {
-      ctx.fillText(ln, 0, by + 17 + idx * 16);
+      ctx.fillText(ln, shiftPx, by + 17 + idx * 16);
     });
   }
 

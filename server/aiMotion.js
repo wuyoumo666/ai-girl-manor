@@ -696,11 +696,16 @@ export function stepAIRoam(player, engine, dt, now) {
         return;
       }
       if (!ai.roamTarget || dist2D(player.x, player.y, ai.roamTarget.x, ai.roamTarget.y) < 65 || now > ai.roamUntil) {
-        const candidates = engine.players.filter((o) => o.alive && !o.swallowedBy && o.id !== player.id);
-        const pick = candidates[Math.floor(Math.random() * candidates.length)];
-        const rm = pick ? getRoomAt(pick.x, pick.y) : ROOMS[Math.floor(Math.random() * ROOMS.length)];
-        const anchor = getRoomAnchor(rm.name);
-        ai.roamTarget = { x: anchor.x, y: anchor.y, roomName: rm.name };
+        const curRoom = getRoomAt(player.x, player.y).name;
+        // Fair hunt: follow own recent visual sightings first; otherwise patrol manor rooms without a coordinate radar.
+        const recent = [...(ai.sightings || [])]
+          .reverse()
+          .find((s) => now - s.at < 25000 && s.room && s.room !== curRoom);
+        const otherRooms = ROOMS.filter((r) => r.name !== curRoom);
+        const targetRoomName =
+          recent?.room || (otherRooms[Math.floor(Math.random() * otherRooms.length)] || ROOMS[0]).name;
+        const anchor = getRoomAnchor(targetRoomName);
+        ai.roamTarget = { x: anchor.x, y: anchor.y, roomName: targetRoomName };
         ai.roamUntil = now + 10000;
       }
       player.statusText = `🦅 寻找落单猎物：${ai.roamTarget.roomName}`;
