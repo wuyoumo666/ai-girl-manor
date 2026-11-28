@@ -1,0 +1,19 @@
+{
+  "name": "ai-goose-duck-manor",
+  "version": "1.0.0",
+  "description": "《AI 鹅鸭杀 · 古典庄园》— 2D 动态手电视野与真大模型圆桌推理竞技场",
+  "type": "module",
+  "scripts": {
+    "dev:server": "node server/index.js",
+    "dev:client": "vite",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "test": "node --test tests/manor.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "vite": "^6.1.0"
+  }
+}

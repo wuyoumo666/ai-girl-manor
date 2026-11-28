@@ -1,0 +1,2503 @@
+import {
+  BELL_POINT,
+  CCTV_CAMERAS,
+  DOORS,
+  getRoomAt,
+  POWER_BOX,
+  SECURITY_DESK,
+  TABLE_SPAWNS,
+  TASKS,
+  VENTS
+} from '../shared/manorMap.js';
+import {
+  AI_CAST,
+  ALERT_BANNER_MS,
+  BOMB_FUSE_SEC,
+  COACH_WHISPERS_PER_ROUND,
+  BOMB_PASS_COOLDOWN_MS,
+  DOOR_LOCK_COOLDOWN_SEC,
+  DOOR_LOCK_DURATION_SEC,
+  EJECT_DURATION_MS,
+  EMERGENCY_COOLDOWN_SEC,
+  HUMAN_TURN_SEC,
+  INSPECT_COOLDOWN_SEC,
+  isDuckRole,
+  KILL_COOLDOWN_SEC,
+  KILL_RANGE,
+  KILL_SOUND_RANGE,
+  LIGHTS_AUTO_RESTORE_SEC,
+  MORPH_COOLDOWN_SEC,
+  MORPH_DURATION_SEC,
+  OPENING_KILL_LOCK_SEC,
+  PELICAN_EAT_COOLDOWN_SEC,
+  PERSONA_PRESETS,
+  PLAYER_COLORS,
+  PLAYER_HATS,
+  PLAYER_RADIUS,
+  PLAYER_SPEED,
+  RECONNECT_GRACE_MS,
+  ROAM_CHAT_RANGE,
+  ROLES,
+  SABOTAGE_COOLDOWN_SEC,
+  TASK_BAR_BATCH_SIZE,
+  TASK_DURATION_SEC,
+  TASK_RANGE,
+  VENT_RANGE,
+  VOTE_DURATION_SEC
+} from '../shared/protocol.js';
+import { ManorMeetingBrain } from './aiMeeting.js';
+import { initRoundPlaybook, recordRoundMemory } from './aiMemory.js';
+import { stepAIRoam } from './aiMotion.js';
+import {
+  canPlayerSeePoint,
+  dist2D,
+  isSegmentClear,
+  resolveBodyCollisions,
+  resolveWallCollision
+} from './physics.js';
+
+export class ManorGameEngine {
+  constructor(onEvent = () => {}) {
+    this.onEvent = onEvent;
+    this.meetingBrain = new ManorMeetingBrain();
+    this.phase = 'lobby'; // 'lobby' | 'roam' | 'alert' | 'discuss' | 'vote' | 'eject' | 'ended'
+    this.humans = new Map();
+    this.hostId = null;
+    this.lobbyChat = [];
+    this.ghostChat = [];
+    this.totalPlayers = 6; // 5~8 players
+    this.duckCount = 1;
+    this.enableSpecialRoles = true;
+    this.shareHostLlmForBots = true; // Test mode: let host's API drive all unconfigured/bot seats; toggle off when sharing!
+
+    this.globalLlmConfig = {
+      enabled: false,
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: ''
+    };
+
+    this.players = [];
+    this.bodies = [];
+    this.roamChatLog = [];
+    this.lightsOut = false;
+    this.lightsOutAt = 0;
+    this.powerFixProgress = 0;
+    this.lastSabotageAt = 0;
+    this.doorLocks = new Map(); // doorId -> expiresAt
+    this.lastDoorLockAt = 0;
+    this.totalTasksCompleted = 0;
+    this.roamStartedAt = 0;
+    this.pendingCanadianReport = null; // { killerId, bodyId, triggerAt }
+
+    this.meeting = null;
+    this.meetingHistory = [];
+    this.roundNumber = 0;
+    this.ejectResult = null;
+    this.phaseEndsAt = 0;
+    this.summary = null;
+    this.allQuotes = [];
+  }
+
+  pickUniqueAppearance(excludeId = null) {
+    const usedColors = new Set();
+    const usedHats = new Set();
+    for (const [id, h] of this.humans.entries()) {
+      if (id === excludeId) continue;
+      usedColors.add(h.color);
+      usedHats.add(h.hat);
+    }
+    const color =
+      PLAYER_COLORS.find((c) => !usedColors.has(c.hex))?.hex ||
+      PLAYER_COLORS[this.humans.size % PLAYER_COLORS.length].hex;
+    const hat =
+      PLAYER_HATS.find((h) => !usedHats.has(h.id))?.id ||
+      PLAYER_HATS[this.humans.size % PLAYER_HATS.length].id;
+    return { color, hat };
+  }
+
+  ensureHost() {
+    if (this.hostId) {
+      const current = this.humans.get(this.hostId);
+      if (current && current.connected) return;
+    }
+    const next = [...this.humans.values()].find((h) => h.connected);
+    this.hostId = next ? next.id : null;
+  }
+
+  registerHuman(clientId, cfg = {}) {
+    const existing = this.humans.get(clientId);
+    const defaults = existing
+      ? { color: existing.color, hat: existing.hat }
+      : this.pickUniqueAppearance(clientId);
+
+    const validColor = PLAYER_COLORS.some((c) => c.hex === cfg.color) ? cfg.color : defaults.color;
+    const skinDefaultName = PLAYER_COLORS.find((c) => c.hex === validColor)?.name.split('·')[0] || `庄园客${this.humans.size + 1}`;
+    const rawName = String(cfg.name ?? existing?.name ?? skinDefaultName).trim().slice(0, 12);
+    const name = !rawName || rawName === '大鹅侦探' ? skinDefaultName : rawName;
+    const spectator = false;
+    const validHat = PLAYER_HATS.some((h) => h.id === cfg.hat) ? cfg.hat : defaults.hat;
+    const defaultPersona = PERSONA_PRESETS[0].style;
+    const persona =
+      String(cfg.persona !== undefined ? cfg.persona : existing?.persona ?? defaultPersona)
+        .trim()
+        .slice(0, 64) || defaultPersona;
+    const prevLlm = existing?.llmConfig || {
+      enabled: false,
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: ''
+    };
+    const nextLlm = cfg.llmConfig
+      ? {
+          enabled: Boolean(cfg.llmConfig.enabled),
+          baseUrl: String(cfg.llmConfig.baseUrl || 'https://api.deepseek.com/v1').trim(),
+          model: String(cfg.llmConfig.model || 'deepseek-chat').trim(),
+          apiKey:
+            cfg.llmConfig.apiKey !== undefined
+              ? String(cfg.llmConfig.apiKey).trim()
+              : prevLlm.apiKey
+        }
+      : prevLlm;
+
+    const human = {
+      id: clientId,
+      name,
+      color: validColor,
+      hat: validHat,
+      persona,
+      spectator,
+      llmConfig: nextLlm,
+      ready: existing ? existing.ready : false,
+      connected: true,
+      disconnectedAt: 0,
+      voiceEnabled: existing ? existing.voiceEnabled : false,
+      talking: false,
+      input: existing?.input || { mx: 0, my: 0, interact: false }
+    };
+    this.humans.set(clientId, human);
+    this.ensureHost();
+
+    // Sync appearance/persona/API config if reconnecting to an in-match AI fighter (keep numeric seat name!)
+    const activePlayer = this.players.find((p) => p.id === clientId);
+    if (activePlayer) {
+      activePlayer.coachName = human.name;
+      activePlayer.color = human.color;
+      activePlayer.hat = human.hat;
+      activePlayer.persona = human.persona;
+      activePlayer.llmConfig = human.llmConfig;
+    }
+    return human;
+  }
+
+  getPlayerLlmConfig(player) {
+    if (player?.llmConfig?.enabled && player.llmConfig.apiKey && player.llmConfig.baseUrl && player.llmConfig.model) {
+      return player.llmConfig;
+    }
+    // Testing convenience toggle: when enabled by host, seats without their own API share the host's API in server RAM (never broadcast!)
+    if (this.shareHostLlmForBots && this.hostId) {
+      const host = this.humans.get(this.hostId);
+      if (host?.llmConfig?.enabled && host.llmConfig.apiKey && host.llmConfig.baseUrl && host.llmConfig.model) {
+        return host.llmConfig;
+      }
+    }
+    return null;
+  }
+
+  sendCoachWhisper(clientId, text, now = Date.now()) {
+    if (this.phase === 'lobby' || this.phase === 'ended') {
+      return { ok: false, error: '当前不在对局中' };
+    }
+    // The eject screen closes the round; a whisper sent here would be wiped by the next round's refresh.
+    if (this.phase === 'eject') return { ok: false, error: '放逐结算中，下一轮开始后再发' };
+    const p = this.players.find((pl) => pl.id === clientId && pl.alive);
+    if (!p) return { ok: false, error: '你的 AI 已被淘汰或未参赛' };
+    if (p.whispersLeft <= 0) return { ok: false, error: '本轮密令已用完，下一轮再来' };
+    const clean = String(text || '').trim().slice(0, 80);
+    if (!clean) return { ok: false, error: '密令内容不能为空' };
+
+    p.whispersLeft = Math.max(0, p.whispersLeft - 1);
+    p.coachWhisper = {
+      text: clean,
+      at: now,
+      ack: '🎧 收到教练密令，正在贯彻执行…'
+    };
+    p.lastThought = `🎧 收到教练绝密指示：“${clean}”`;
+    this.meetingBrain.clearPrefetch(p.id);
+    if (this.phase === 'roam') {
+      p.ai.pendingWhisper = { text: clean, at: now };
+    }
+    this.onEvent({ type: 'coach_whisper_sent', playerId: p.id });
+    return { ok: true };
+  }
+
+  /**
+   * Whitelist of socket messages the official coach client sends. Coaches never steer their fighter
+   * directly (move/kill/vote/speak/tasks), so any other type is dropped and returns false.
+   */
+  handleClientMessage(clientId, msg = {}, now = Date.now()) {
+    switch (msg?.type) {
+      case 'update_human':
+        this.registerHuman(clientId, msg.config || {});
+        return true;
+      case 'toggle_ready':
+        this.toggleHumanReady(clientId);
+        return true;
+      case 'lobby_chat':
+        this.addLobbyChat(clientId, msg.text, now);
+        return true;
+      case 'ghost_chat':
+        this.addGhostChat(clientId, msg.text, now);
+        return true;
+      case 'coach_whisper':
+        this.sendCoachWhisper(clientId, msg.text, now);
+        return true;
+      case 'update_lobby':
+        this.updateLobbySettings(msg.settings || {}, clientId);
+        return true;
+      case 'start_match':
+        this.startMatch(clientId, now);
+        return true;
+      case 'return_lobby':
+        this.returnToLobby(clientId);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  markHumanDisconnected(clientId, now = Date.now()) {
+    const h = this.humans.get(clientId);
+    if (!h) return;
+    if (this.phase === 'lobby' || this.phase === 'ended') {
+      this.humans.delete(clientId);
+      this.ensureHost();
+      return;
+    }
+    h.connected = false;
+    h.disconnectedAt = now;
+    h.input = { mx: 0, my: 0, interact: false };
+    this.ensureHost();
+  }
+
+  removeHuman(clientId) {
+    this.humans.delete(clientId);
+    this.ensureHost();
+    // Fighters are autonomous: a timed-out coach only takes their private API with them, the AI keeps playing on the built-in brain.
+    const p = this.players.find((pl) => pl.id === clientId);
+    if (p) p.llmConfig = null;
+  }
+
+  toggleHumanReady(clientId) {
+    if (this.phase !== 'lobby') return false;
+    const h = this.humans.get(clientId);
+    if (!h) return false;
+    h.ready = !h.ready;
+    return h.ready;
+  }
+
+  addLobbyChat(clientId, text, now = Date.now()) {
+    const h = this.humans.get(clientId);
+    const clean = String(text || '').trim().slice(0, 80);
+    if (!h || !clean) return false;
+    this.lobbyChat.push({
+      id: `lc_${now}_${Math.random().toString(36).slice(2, 5)}`,
+      senderId: h.id,
+      name: h.name,
+      color: h.color,
+      text: clean,
+      time: now
+    });
+    if (this.lobbyChat.length > 25) this.lobbyChat.shift();
+    return true;
+  }
+
+  addGhostChat(clientId, text, now = Date.now()) {
+    const h = this.humans.get(clientId);
+    const p = this.players.find((pl) => pl.id === clientId);
+    if (!h || (p && p.alive)) return false;
+    const clean = String(text || '').trim().slice(0, 80);
+    if (!clean) return false;
+    this.ghostChat.push({
+      id: `gc_${now}_${Math.random().toString(36).slice(2, 5)}`,
+      senderId: h.id,
+      name: h.name,
+      color: h.color,
+      text: clean,
+      time: now
+    });
+    if (this.ghostChat.length > 30) this.ghostChat.shift();
+    return true;
+  }
+
+  updateLobbySettings(cfg = {}, clientId = null) {
+    if (this.phase !== 'lobby') return false;
+    if (clientId && this.hostId && clientId !== this.hostId) return false;
+    if (cfg.totalPlayers >= 5 && cfg.totalPlayers <= 8) this.totalPlayers = Math.floor(cfg.totalPlayers);
+    if (cfg.duckCount === 1 || cfg.duckCount === 2) this.duckCount = cfg.duckCount;
+    if (typeof cfg.enableSpecialRoles === 'boolean') this.enableSpecialRoles = cfg.enableSpecialRoles;
+    if (typeof cfg.shareHostLlmForBots === 'boolean') this.shareHostLlmForBots = cfg.shareHostLlmForBots;
+    if (cfg.globalLlmConfig) {
+      const g = cfg.globalLlmConfig;
+      this.globalLlmConfig = {
+        enabled: Boolean(g.enabled),
+        baseUrl: String(g.baseUrl || '').trim(),
+        model: String(g.model || '').trim(),
+        apiKey: g.apiKey !== undefined ? String(g.apiKey).trim() : this.globalLlmConfig.apiKey
+      };
+    }
+    return true;
+  }
+
+  startMatch(nowOrClientId = Date.now(), maybeNow = Date.now()) {
+    let now = Date.now();
+    if (typeof nowOrClientId === 'string') {
+      if (this.hostId && nowOrClientId !== this.hostId) {
+        return { ok: false, error: '只有房主可以开启对局' };
+      }
+      now = maybeNow;
+    } else if (typeof nowOrClientId === 'number') {
+      now = nowOrClientId;
+    }
+
+    this.meetingBrain.clearPrefetch();
+    this.players = [];
+    this.bodies = [];
+    this.roamChatLog = [];
+    this.ghostChat = [];
+    this.lightsOut = false;
+    this.lightsOutAt = 0;
+    this.powerFixProgress = 0;
+    this.lastSabotageAt = now;
+    this.doorLocks = new Map();
+    this.lastDoorLockAt = now - DOOR_LOCK_COOLDOWN_SEC * 1000;
+    this.totalTasksCompleted = 0;
+    this.pendingCanadianReport = null;
+    this.meeting = null;
+    this.meetingHistory = [];
+    this.roundNumber = 0;
+    this.ejectResult = null;
+    this.summary = null;
+    this.allQuotes = [];
+
+    const activeHumans = [...this.humans.values()].filter((h) => !h.spectator && h.connected);
+    const targetTotal = Math.max(activeHumans.length, Math.min(8, Math.max(5, this.totalPlayers)));
+    const aiNeeded = Math.max(0, targetTotal - activeHumans.length);
+
+    let idx = 0;
+    const usedColors = new Set();
+    for (const h of activeHumans) {
+      usedColors.add(h.color);
+      // Coach Mode: each human owns an autonomous AI fighter powered by their own API & persona!
+      const seatNo = idx + 1;
+      const fighter = this.createPlayer(
+        h.id,
+        `${seatNo}号`,
+        true,
+        h.color,
+        h.hat,
+        h.persona || PERSONA_PRESETS[0].style,
+        idx++,
+        h.id,
+        h.llmConfig,
+        h.name
+      );
+      this.players.push(fighter);
+    }
+    for (let i = 0; i < aiNeeded; i++) {
+      const cast = AI_CAST[i % AI_CAST.length];
+      // Recompute free skins every pass so a skin taken by an earlier AI is never handed out twice.
+      const aiColor = !usedColors.has(cast.color)
+        ? cast.color
+        : PLAYER_COLORS.map((c) => c.hex).find((hex) => !usedColors.has(hex)) || cast.color;
+      usedColors.add(aiColor);
+      const seatNo = idx + 1;
+      this.players.push(
+        this.createPlayer(
+          `ai_${cast.id}_${i}`,
+          `${seatNo}号`,
+          true,
+          aiColor,
+          'none',
+          cast.persona,
+          idx++,
+          null,
+          null,
+          cast.name
+        )
+      );
+    }
+
+    // Assign iconic Goose Goose Duck roles cleanly (5-6 players max 1 Duck; 7-8 players allow up to 2 Ducks)
+    const shuffled = [...this.players].sort(() => Math.random() - 0.5);
+    const maxDucks = this.players.length >= 7 ? 2 : 1;
+    const actualDucks = Math.min(this.duckCount, maxDucks);
+    let cursor = 0;
+
+    const duckPool = this.enableSpecialRoles
+      ? ['morphling', 'demolitionist', 'duck'].sort(() => Math.random() - 0.5)
+      : ['duck', 'duck'];
+    for (let i = 0; i < actualDucks; i++) {
+      shuffled[cursor++].role = duckPool[i % duckPool.length];
+    }
+    if (this.enableSpecialRoles && cursor < shuffled.length) shuffled[cursor++].role = 'sheriff';
+    if (this.enableSpecialRoles && cursor < shuffled.length) shuffled[cursor++].role = 'detective';
+    if (this.enableSpecialRoles && cursor < shuffled.length) shuffled[cursor++].role = 'canadian';
+    if (this.enableSpecialRoles && cursor < shuffled.length && this.players.length >= 5) {
+      const neutralPool = ['pelican', 'dodo'].sort(() => Math.random() - 0.5);
+      shuffled[cursor++].role = neutralPool[0];
+      if (this.players.length >= 7 && cursor < shuffled.length) {
+        shuffled[cursor++].role = neutralPool[1];
+      }
+    }
+    while (cursor < shuffled.length) shuffled[cursor++].role = 'goose';
+
+    this.placeAroundTable();
+    this.players.forEach((p, i) => {
+      p.lastKillAt = now - KILL_COOLDOWN_SEC * 1000;
+      p.lastMorphAt = now - MORPH_COOLDOWN_SEC * 1000;
+      p.lastInspectAt = now - INSPECT_COOLDOWN_SEC * 1000;
+      p.lastEatAt = now - PELICAN_EAT_COOLDOWN_SEC * 1000;
+      p.ai.nextTaskAt = now + 7000 + i * 2500 + Math.random() * 4000;
+      initRoundPlaybook(p, this);
+    });
+    this.phase = 'roam';
+    this.roamStartedAt = now;
+    this.onEvent({ type: 'match_started' });
+    return { ok: true };
+  }
+
+  createPlayer(id, name, isAI, color, hat, persona, seed, coachId = null, llmConfig = null, coachName = '') {
+    // Pick 6 distinct tasks spread across different rooms so players naturally disperse across the 12-room manor!
+    const byRoom = new Map();
+    for (const t of [...TASKS].sort(() => Math.random() - 0.5)) {
+      if (!byRoom.has(t.roomId)) byRoom.set(t.roomId, t.id);
+    }
+    const pickedTasks = [...byRoom.values()].slice(0, 6);
+
+    const p = {
+      id,
+      name,
+      coachName,
+      seatNumber: seed + 1,
+      isAI,
+      coachId,
+      llmConfig,
+      color,
+      hat,
+      persona,
+      role: 'goose',
+      alive: true,
+      deathReason: '',
+      x: 1000,
+      y: 390,
+      vx: 0,
+      vy: 0,
+      facing: 1, // 1 right, -1 left
+      tasks: pickedTasks,
+      completedTasks: new Set(),
+      taskProgress: 0,
+      doingTaskId: null,
+      manualTaskId: null,
+      watchingCamIndex: -1,
+      lastKillAt: 0,
+      lastVentedAt: 0,
+      lastMorphAt: 0,
+      lastInspectAt: 0,
+      lastEatAt: 0,
+      killedThisRound: false,
+      inspectedThisRound: false,
+      morphSample: null,
+      morph: null,
+      bomb: null,
+      swallowedBy: null,
+      swallowedIds: [],
+      swallowCount: 0,
+      // Stable per-match stand-in id shown to others while disguised, so the real seat id never unmasks a Morphling.
+      aliasId: `anon_${Math.random().toString(36).slice(2, 10)}`,
+      kills: 0,
+      clues: [],
+      hardClues: [],
+      suspectScores: new Map(),
+      lastThought: '准备出发探索庄园…',
+      statusText: '🧭 观察局势中…',
+      meetingsLeft: 1,
+      whispersLeft: 1,
+      coachWhisper: null,
+      bubbleText: '',
+      bubbleUntil: 0,
+      ai: {
+        seed: seed + 1,
+        path: [],
+        goal: null,
+        lastStuckAt: 0,
+        lastPos: null,
+        lastScanAt: 0,
+        roomHistory: ['红毯宴会厅'],
+        fleeAfterKillUntil: 0,
+        roamTarget: null,
+        roamUntil: 0,
+        followId: null,
+        fakeTaskUntil: 0,
+        nextTaskAt: 0,
+        observedTaskMap: new Map(),
+        pendingShout: null,
+        pendingWhisper: null,
+        pendingChat: null,
+        roamChats: [],
+        exposedTo: [],
+        heardSound: null,
+        lastChatAt: 0,
+        chatBusy: false,
+        tactical: {
+          action: null,
+          targetId: null,
+          expiresAt: 0,
+          busy: false,
+          lastAskedAt: 0,
+          latencyMs: 0,
+          source: ''
+        }
+      },
+      addClue(text, targetName, scoreDelta, at = Date.now(), isHard = false) {
+        if (!this.clues.some((c) => c.text === text)) {
+          this.clues.push({ text, target: targetName, score: scoreDelta, at });
+          if (this.clues.length > 12) this.clues.shift();
+        }
+        // Hard eyewitness facts (kill / vent / fake-task / sheriff proof) are stored separately so casual sightings NEVER evict them!
+        if ((isHard || Math.abs(scoreDelta) >= 65) && !this.hardClues.some((c) => c.text === text)) {
+          this.hardClues.push({ text, target: targetName, score: scoreDelta, at });
+          if (this.hardClues.length > 8) this.hardClues.shift();
+        }
+        if (targetName) {
+          this.suspectScores.set(targetName, (this.suspectScores.get(targetName) || 0) + scoreDelta);
+        }
+      },
+      getTopHardSuspect(aliveNames = null, minScore = 65) {
+        const pool = [...this.hardClues, ...this.clues]
+          .filter((c) => c.score >= minScore && c.target && (!aliveNames || aliveNames.includes(c.target)))
+          .sort((a, b) => b.score - a.score);
+        return pool.length ? pool[0].target : null;
+      },
+      getTopSuspectName(aliveNames) {
+        let best = null;
+        let bestScore = 15;
+        for (const n of aliveNames) {
+          const s = this.suspectScores.get(n) || 0;
+          if (s > bestScore) {
+            bestScore = s;
+            best = n;
+          }
+        }
+        return best;
+      },
+      getMostTrustedName(aliveNames) {
+        let best = null;
+        let lowest = -5;
+        for (const n of aliveNames) {
+          const s = this.suspectScores.get(n) || 0;
+          if (s < lowest) {
+            lowest = s;
+            best = n;
+          }
+        }
+        return best;
+      }
+    };
+    return p;
+  }
+
+  placeAroundTable() {
+    this.players.forEach((p, i) => {
+      const sp = TABLE_SPAWNS[i % TABLE_SPAWNS.length];
+      p.x = sp.x;
+      p.y = sp.y;
+      p.vx = 0;
+      p.vy = 0;
+      p.doingTaskId = null;
+      p.taskProgress = 0;
+      p.ai.path = [];
+      p.ai.goal = null;
+      p.ai.roomHistory = ['红毯宴会厅'];
+    });
+  }
+
+  returnToLobby(clientId = null) {
+    if (clientId && this.hostId && clientId !== this.hostId) return false;
+    this.meetingBrain.clearPrefetch();
+    this.phase = 'lobby';
+    this.players = [];
+    this.bodies = [];
+    this.meeting = null;
+    this.meetingHistory = [];
+    this.roundNumber = 0;
+    this.summary = null;
+    this.ejectResult = null;
+    this.ghostChat = [];
+    for (const [id, h] of this.humans.entries()) {
+      if (!h.connected) this.humans.delete(id);
+      else h.ready = false;
+    }
+    this.ensureHost();
+    return true;
+  }
+
+  setPlayerBubble(player, text, now = Date.now(), durationMs = 5400) {
+    player.bubbleText = String(text || '').trim().slice(0, 48);
+    player.bubbleUntil = player.bubbleText ? now + durationMs : 0;
+  }
+
+  postRoamChat(speaker, target, text, intent = 'chat', now = Date.now(), isReply = false, replyToId = null) {
+    if (this.phase !== 'roam' || !speaker?.alive || speaker.swallowedBy) return false;
+    const clean = String(text || '').trim().slice(0, 48);
+    if (!clean) return false;
+
+    this.setPlayerBubble(speaker, clean, now, 5400);
+    const roomName = getRoomAt(speaker.x, speaker.y).name;
+    const speakerDisp = this.getDisplayedIdentity(speaker, now);
+    const targetDisp = target ? this.getDisplayedIdentity(target, now) : null;
+    const entry = {
+      id: `rc_${now}_${Math.random().toString(36).slice(2, 5)}`,
+      speakerId: speaker.id,
+      publicSpeakerId: this.getPublicId(speaker, now),
+      speakerName: speakerDisp.name,
+      color: speakerDisp.color,
+      targetId: target?.id || '',
+      publicTargetId: target ? this.getPublicId(target, now) : '',
+      targetName: targetDisp?.name || '',
+      replyToId: replyToId || null,
+      roomName,
+      x: Math.round(speaker.x),
+      y: Math.round(speaker.y),
+      text: clean,
+      intent,
+      time: now
+    };
+    this.roamChatLog.push(entry);
+    if (this.roamChatLog.length > 24) this.roamChatLog.shift();
+
+    const closedDoors = this.getClosedDoors(now);
+    const lineForMemory = `[在${roomName}] ${speakerDisp.name}对${targetDisp?.name || '周围'}说：“${clean}”`;
+    for (const other of this.players) {
+      if (!other.alive || other.swallowedBy) continue;
+      const canHear =
+        other.id === speaker.id ||
+        (dist2D(speaker.x, speaker.y, other.x, other.y) <= ROAM_CHAT_RANGE + 110 &&
+          canPlayerSeePoint(other, speaker.x, speaker.y, this.lightsOut, closedDoors));
+      if (!canHear) continue;
+      if (!other.ai.roamChats) other.ai.roamChats = [];
+      other.ai.roamChats.push({ text: lineForMemory, at: now });
+      if (other.ai.roamChats.length > 5) other.ai.roamChats.shift();
+    }
+
+    if (!isReply && target && target.alive && !target.swallowedBy && target.isAI && !target.ai.pendingChat) {
+      target.ai.pendingChat = {
+        chatId: entry.id,
+        fromId: speaker.id,
+        fromName: speakerDisp.name,
+        text: clean,
+        intent,
+        roomName,
+        replyAt: now + 900 + Math.floor(Math.random() * 500)
+      };
+    }
+    this.onEvent({
+      type: 'roam_chat',
+      speakerId: speaker.id,
+      publicSpeakerId: entry.publicSpeakerId,
+      name: speakerDisp.name,
+      text: clean
+    });
+    return true;
+  }
+
+  getTaskCounts() {
+    const geese = this.players.filter((p) => ROLES[p.role].faction === 'goose');
+    if (!geese.length) return { done: 0, total: 0 };
+    let total = 0;
+    let done = 0;
+    for (const g of geese) {
+      // Official GGD rule: task pool total is FIXED across all Good Geese (dead geese finish remaining tasks as ghosts).
+      // Dying NEVER shrinks total or causes dead geese to win by tasks!
+      total += g.tasks.length;
+      done += g.completedTasks.size;
+    }
+    return { done, total };
+  }
+
+  getTaskProgressRatio() {
+    const { done, total } = this.getTaskCounts();
+    if (total === 0) return 0;
+    return done / total;
+  }
+
+  /**
+   * Publicly displayed task meter updates ONLY in batches of 4 tasks (or at 100%)
+   * so nobody can camp the progress bar to prove/disprove fake tasks!
+   */
+  getDisplayedTaskProgressRatio() {
+    const { done, total } = this.getTaskCounts();
+    if (total === 0) return 0;
+    if (done >= total) return 1;
+    const batchedDone = Math.floor(done / TASK_BAR_BATCH_SIZE) * TASK_BAR_BATCH_SIZE;
+    return batchedDone / total;
+  }
+
+  canSabotage(now) {
+    return !this.lightsOut && now - this.lastSabotageAt >= SABOTAGE_COOLDOWN_SEC * 1000;
+  }
+
+  canDoorLock(now) {
+    return now - this.lastDoorLockAt >= DOOR_LOCK_COOLDOWN_SEC * 1000;
+  }
+
+  getClosedDoors(now = Date.now()) {
+    const active = [];
+    for (const [doorId, expiresAt] of this.doorLocks.entries()) {
+      if (now >= expiresAt) {
+        this.doorLocks.delete(doorId);
+        continue;
+      }
+      const d = DOORS.find((dr) => dr.id === doorId);
+      if (d) active.push({ ...d, leftSec: Math.max(1, Math.ceil((expiresAt - now) / 1000)) });
+    }
+    return active;
+  }
+
+  triggerDoorLock(player, now = Date.now()) {
+    if (this.phase !== 'roam' || !player.alive || player.swallowedBy || !isDuckRole(player.role) || !this.canDoorLock(now)) {
+      return false;
+    }
+    const unlocked = DOORS.filter((d) => !this.doorLocks.has(d.id));
+    if (!unlocked.length) return false;
+    const nearest = unlocked.sort(
+      (a, b) =>
+        dist2D(player.x, player.y, a.x + a.w / 2, a.y + a.h / 2) -
+        dist2D(player.x, player.y, b.x + b.w / 2, b.y + b.h / 2)
+    )[0];
+    this.doorLocks.set(nearest.id, now + DOOR_LOCK_DURATION_SEC * 1000);
+    this.lastDoorLockAt = now;
+    this.onEvent({
+      type: 'door_locked',
+      doorId: nearest.id,
+      doorName: nearest.name,
+      x: nearest.x + nearest.w / 2,
+      y: nearest.y + nearest.h / 2
+    });
+    return true;
+  }
+
+  setWatchingCams(clientId, camIndex) {
+    const p = this.players.find((pl) => pl.id === clientId && pl.alive);
+    if (!p || this.phase !== 'roam') return false;
+    const idx = Number(camIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= CCTV_CAMERAS.length) {
+      p.watchingCamIndex = -1;
+      return true;
+    }
+    // Official rule: CCTV cameras lose power during Lights Out sabotage!
+    if (this.lightsOut) {
+      p.watchingCamIndex = -1;
+      return false;
+    }
+    if (dist2D(p.x, p.y, SECURITY_DESK.x, SECURITY_DESK.y) > SECURITY_DESK.radius + 40) {
+      p.watchingCamIndex = -1;
+      return false;
+    }
+    p.watchingCamIndex = idx;
+    return true;
+  }
+
+  setHumanVoiceState(clientId, patch = {}) {
+    const h = this.humans.get(clientId);
+    if (!h) return;
+    if (typeof patch.voiceEnabled === 'boolean') h.voiceEnabled = patch.voiceEnabled;
+    if (typeof patch.talking === 'boolean') h.talking = patch.talking;
+  }
+
+  completePowerFix(clientId, now = Date.now()) {
+    const p = this.players.find((pl) => pl.id === clientId && pl.alive);
+    if (!p || this.phase !== 'roam' || !this.lightsOut) return false;
+    if (dist2D(p.x, p.y, POWER_BOX.x, POWER_BOX.y) > POWER_BOX.radius + 50) return false;
+    this.lightsOut = false;
+    this.lightsOutAt = 0;
+    this.powerFixProgress = 0;
+    this.lastSabotageAt = now;
+    this.onEvent({ type: 'lights_fixed', by: p.name });
+    this.checkWinConditions(now);
+    return true;
+  }
+
+  triggerLightsOut(player, now) {
+    if (!player.alive || player.swallowedBy || !isDuckRole(player.role) || !this.canSabotage(now)) return false;
+    this.lightsOut = true;
+    this.lightsOutAt = now;
+    this.powerFixProgress = 0;
+    this.lastSabotageAt = now;
+    for (const pl of this.players) pl.watchingCamIndex = -1;
+    this.onEvent({ type: 'lights_out', by: player.name });
+    return true;
+  }
+
+  progressPowerFix(player, dt, now) {
+    if (!this.lightsOut || !player.alive) return;
+    this.powerFixProgress += dt;
+    if (this.powerFixProgress >= 2.0) {
+      this.lightsOut = false;
+      this.lightsOutAt = 0;
+      this.powerFixProgress = 0;
+      this.lastSabotageAt = now;
+      this.onEvent({ type: 'lights_fixed', by: player.name });
+      this.checkWinConditions(now);
+    }
+  }
+
+  progressPlayerTask(player, taskObj, dt, now) {
+    if (player.completedTasks.has(taskObj.id)) return;
+    player.doingTaskId = taskObj.id;
+    player.taskProgress += dt;
+    if (player.taskProgress >= TASK_DURATION_SEC) {
+      player.completedTasks.add(taskObj.id);
+      this.totalTasksCompleted++;
+      player.taskProgress = 0;
+      player.doingTaskId = null;
+      if (player.isAI) {
+        // Short breather keeps task victory reachable before Ducks' 24s kill cycle ends every round.
+        player.ai.nextTaskAt = now + 7000 + Math.random() * 5000;
+      }
+      this.onEvent({ type: 'task_done', playerId: player.id, label: taskObj.label });
+      this.checkWinConditions(now);
+    }
+  }
+
+  getDisplayedIdentity(player, now = Date.now()) {
+    if (player?.morph && now < player.morph.expiresAt) {
+      return {
+        name: player.morph.name,
+        color: player.morph.color,
+        hat: player.morph.hat,
+        morphed: true,
+        realName: player.name
+      };
+    }
+    return {
+      name: player?.name || '',
+      color: player?.color || '#fff',
+      hat: player?.hat || 'detective',
+      morphed: false,
+      realName: player?.name || ''
+    };
+  }
+
+  isDisguised(player, now = Date.now()) {
+    return Boolean(this.phase === 'roam' && player?.alive && player.morph && now < player.morph.expiresAt);
+  }
+
+  getPublicId(player, now = Date.now()) {
+    return this.isDisguised(player, now) ? player.aliasId : player.id;
+  }
+
+  isFinalDuel() {
+    if (this.phase !== 'roam') return false;
+    return this.players.filter((p) => p.alive && !p.swallowedBy).length === 2;
+  }
+
+  canPlayerKill(player, now) {
+    if (!player.alive || player.swallowedBy || !ROLES[player.role].canKill) return false;
+    const lockSec = this.isFinalDuel() ? 3 : OPENING_KILL_LOCK_SEC;
+    if (now - this.roamStartedAt < lockSec * 1000) return false;
+    return now - player.lastKillAt >= KILL_COOLDOWN_SEC * 1000;
+  }
+
+  canMorph(player, now) {
+    if (!player.alive || player.swallowedBy || player.role !== 'morphling' || !player.morphSample) return false;
+    // Never morph into someone who is already dead or swallowed (instant self-exposure!)
+    const sampleAlive = this.players.some(
+      (p) => p.id === player.morphSample.targetId && p.alive && !p.swallowedBy
+    );
+    if (!sampleAlive) {
+      player.morphSample = null;
+      return false;
+    }
+    if (player.morph && now < player.morph.expiresAt) return false;
+    return now - player.lastMorphAt >= MORPH_COOLDOWN_SEC * 1000;
+  }
+
+  sampleForMorph(morphling, target, now = Date.now()) {
+    if (this.phase !== 'roam' || !morphling?.alive || morphling.role !== 'morphling') return false;
+    if (!target?.alive || target.swallowedBy || target.id === morphling.id || isDuckRole(target.role)) return false;
+    if (dist2D(morphling.x, morphling.y, target.x, target.y) > 140) return false;
+    morphling.morphSample = {
+      targetId: target.id,
+      name: target.name,
+      color: target.color,
+      hat: target.hat,
+      at: now
+    };
+    morphling.lastThought = `🧪 已暗中采集 ${target.name} 的样本，随时可以变身嫁祸！`;
+    return true;
+  }
+
+  activateMorph(morphling, now = Date.now()) {
+    if (this.phase !== 'roam' || !this.canMorph(morphling, now)) return false;
+    const s = morphling.morphSample;
+    morphling.morph = {
+      targetId: s.targetId,
+      name: s.name,
+      color: s.color,
+      hat: s.hat,
+      expiresAt: now + MORPH_DURATION_SEC * 1000
+    };
+    morphling.lastMorphAt = now;
+    morphling.lastThought = `🎭 已变身成 ${s.name}（持续${MORPH_DURATION_SEC}秒），现在动手可以完美嫁祸！`;
+    this.onEvent({
+      type: 'morph_fx',
+      playerId: morphling.id,
+      disguisedAs: s.name,
+      x: morphling.x,
+      y: morphling.y
+    });
+    return true;
+  }
+
+  canInspect(player, now) {
+    if (!player.alive || player.swallowedBy || player.role !== 'detective' || player.inspectedThisRound) return false;
+    // Wait until opening kill lock expires so Detective NEVER wastes inspection when nobody could possibly have blood yet!
+    if (now - this.roamStartedAt < OPENING_KILL_LOCK_SEC * 1000) return false;
+    return now - player.lastInspectAt >= INSPECT_COOLDOWN_SEC * 1000;
+  }
+
+  inspectPlayer(detective, target, now = Date.now()) {
+    if (this.phase !== 'roam' || !this.canInspect(detective, now)) return false;
+    if (!target?.alive || target.swallowedBy || target.id === detective.id) return false;
+    if (dist2D(detective.x, detective.y, target.x, target.y) > 130) return false;
+
+    detective.inspectedThisRound = true;
+    detective.lastInspectAt = now;
+    const disp = this.getDisplayedIdentity(target, now);
+    const hasBlood = Boolean(target.killedThisRound);
+    if (hasBlood) {
+      detective.addClue(
+        `🔍 侦探查验实锤：${disp.name} 本轮身上带有血手印（本轮杀过人！）`,
+        disp.name,
+        100,
+        now,
+        true
+      );
+      detective.lastThought = `🩸 查验出 ${disp.name} 身上带血手印！本轮肯定动过刀！`;
+    } else {
+      detective.addClue(
+        `🔍 侦探查验确认：${disp.name} 本轮清白无血迹（本轮没杀过人）`,
+        disp.name,
+        -30,
+        now,
+        true
+      );
+      detective.lastThought = `🟢 查验 ${disp.name} 本轮清白无血迹，暂时可信。`;
+    }
+    this.onEvent({
+      type: 'inspect_fx',
+      detectiveId: detective.id,
+      targetName: disp.name,
+      hasBlood,
+      x: target.x,
+      y: target.y
+    });
+    return { ok: true, hasBlood, targetName: disp.name };
+  }
+
+  plantBomb(demo, target, now = Date.now()) {
+    if (this.phase !== 'roam' || demo.role !== 'demolitionist' || !this.canPlayerKill(demo, now)) return false;
+    if (!target?.alive || target.swallowedBy || target.id === demo.id || isDuckRole(target.role) || target.bomb) {
+      return false;
+    }
+    if (dist2D(demo.x, demo.y, target.x, target.y) > KILL_RANGE + 12) return false;
+
+    demo.lastKillAt = now;
+    demo.ai.fleeBombFromId = target.id;
+    demo.ai.fleeBombUntil = now + 5000;
+    target.bomb = {
+      planterId: demo.id,
+      planterName: demo.name,
+      armedAt: now + 1800,
+      armedNotified: false,
+      explodesAt: now + BOMB_FUSE_SEC * 1000,
+      lastPassAt: now
+    };
+    demo.lastThought = `💣 已偷偷给 ${target.name} 装上 ${BOMB_FUSE_SEC} 秒定时炸弹，快撤！`;
+    this.onEvent({
+      type: 'bomb_planted',
+      planterId: demo.id,
+      planterName: demo.name,
+      targetId: target.id,
+      targetName: target.name,
+      x: target.x,
+      y: target.y
+    });
+    return true;
+  }
+
+  tryPassBomb(holder, target, now = Date.now()) {
+    if (this.phase !== 'roam' || !holder?.alive || !holder.bomb || !target?.alive || target.swallowedBy || target.bomb) {
+      return false;
+    }
+    if (holder.id === target.id) return false;
+    if (now < holder.bomb.armedAt || now - holder.bomb.lastPassAt < BOMB_PASS_COOLDOWN_MS) return false;
+    if (dist2D(holder.x, holder.y, target.x, target.y) > 98) return false;
+
+    const rm = getRoomAt(target.x, target.y).name;
+    target.bomb = { ...holder.bomb, armedNotified: true, lastPassAt: now, prevHolderId: holder.id };
+    holder.bomb = null;
+    holder.ai.fleeBombFromId = target.id;
+    holder.ai.fleeBombUntil = now + 4200;
+    holder.addClue(`💣 在${rm}把身上的定时炸弹传给了 ${target.name}`, null, 0, now);
+    target.addClue(`💣 在${rm}被 ${holder.name} 贴身传了定时炸弹！`, holder.name, 15, now);
+    holder.lastThought = `😅 险！成功把定时炸弹传给了 ${target.name}，快跑远点！`;
+    target.lastThought = `💣 糟了！${holder.name} 把定时炸弹传到了我身上，快找人传出去！`;
+    this.onEvent({
+      type: 'bomb_passed',
+      fromId: holder.id,
+      fromName: holder.name,
+      toId: target.id,
+      toName: target.name,
+      x: target.x,
+      y: target.y
+    });
+    return true;
+  }
+
+  stepBombs(now) {
+    for (const p of this.players) {
+      if (!p.alive || p.swallowedBy || !p.bomb) continue;
+      // Notify the initial victim ONLY once the 1.8s arming delay finishes (never early, never to bystanders!)
+      if (!p.bomb.armedNotified && now >= p.bomb.armedAt) {
+        p.bomb.armedNotified = true;
+        const rmArm = getRoomAt(p.x, p.y).name;
+        p.addClue(`💣 在${rmArm}突然发现身上响起了定时炸弹（埋弹的炸弹王刚才就在附近！）`, null, 0, now);
+        p.lastThought = `💣 糟了！身上突然绑着定时炸弹，快找人传出去！`;
+        this.onEvent({
+          type: 'bomb_armed',
+          targetId: p.id,
+          targetName: p.name,
+          x: p.x,
+          y: p.y
+        });
+      }
+      if (now < p.bomb.explodesAt) continue;
+
+      const bomb = p.bomb;
+      p.bomb = null;
+      p.alive = false;
+      p.diedRound = (this.roundNumber || 0) + 1;
+      p.watchingCamIndex = -1;
+      p.deathReason = `被炸弹王(${bomb.planterName})定时炸弹炸飞`;
+      const planter = this.players.find((pl) => pl.id === bomb.planterId);
+      // Hot-potato bombs can drift back to the planter or a Duck mate; those deaths are not kills.
+      if (planter && p.id !== planter.id && !isDuckRole(p.role)) {
+        planter.kills++;
+        planter.killedThisRound = true;
+      }
+      if (p.role === 'pelican') this.releaseSwallowed(p, now);
+
+      const rm = getRoomAt(p.x, p.y).name;
+      const body = {
+        id: `body_${p.id}_${now}`,
+        victimId: p.id,
+        victimName: p.name,
+        color: p.color,
+        cause: 'bomb',
+        x: p.x,
+        y: p.y,
+        roomName: rm
+      };
+      this.bodies.push(body);
+      // Canadian trap applies to bombs too: the planter is forced to report 1s later, same as a knife kill.
+      if (p.role === 'canadian' && planter?.alive) {
+        this.pendingCanadianReport = { killerId: planter.id, body, triggerAt: now + 1000 };
+      }
+      this.notifyKillSoundListeners(planter || p, p, p.x, p.y, rm, now, true);
+      this.onEvent({
+        type: 'bomb_exploded',
+        victimName: p.name,
+        planterName: bomb.planterName,
+        roomName: rm,
+        x: p.x,
+        y: p.y,
+        color: p.color
+      });
+      this.checkWinConditions(now);
+    }
+  }
+
+  canPelicanEat(pelican, now) {
+    if (!pelican.alive || pelican.swallowedBy || pelican.role !== 'pelican') return false;
+    const lockSec = this.isFinalDuel() ? 3 : OPENING_KILL_LOCK_SEC;
+    if (now - this.roamStartedAt < lockSec * 1000) return false;
+    return now - pelican.lastEatAt >= PELICAN_EAT_COOLDOWN_SEC * 1000;
+  }
+
+  pelicanSwallow(pelican, target, now = Date.now()) {
+    if (this.phase !== 'roam' || !this.canPelicanEat(pelican, now)) return false;
+    if (!target?.alive || target.swallowedBy || target.id === pelican.id) return false;
+    if (dist2D(pelican.x, pelican.y, target.x, target.y) > KILL_RANGE) return false;
+
+    pelican.lastEatAt = now;
+    pelican.killedThisRound = true;
+    target.swallowedBy = pelican.id;
+    target.watchingCamIndex = -1;
+    target.doingTaskId = null;
+    if (target.bomb) {
+      // Bomb inside Pelican's stomach fizzles out safely!
+      target.bomb = null;
+    }
+    if (!pelican.swallowedIds.includes(target.id)) pelican.swallowedIds.push(target.id);
+    pelican.swallowCount = (pelican.swallowCount || 0) + 1;
+    const rm = getRoomAt(target.x, target.y).name;
+    this.recordInstantWitnesses('pelican_swallow', pelican, target, target.x, target.y, rm, now);
+    pelican.lastThought = `🦅 美味！已把 ${target.name} 整只吞进肚子，活到开会就消化！`;
+    target.lastThought = `😱 我被鹈鹕 ${pelican.name} 吞进肚子里了！希望有人开会前干掉它！`;
+    this.onEvent({
+      type: 'pelican_swallow',
+      pelicanId: pelican.id,
+      pelicanName: pelican.name,
+      victimId: target.id,
+      victimName: target.name,
+      roomName: rm,
+      x: pelican.x,
+      y: pelican.y
+    });
+    this.checkWinConditions(now);
+    return true;
+  }
+
+  releaseSwallowed(pelican, now = Date.now()) {
+    if (!pelican?.swallowedIds?.length) return;
+    const freedNames = [];
+    for (const tid of pelican.swallowedIds) {
+      const victim = this.players.find((p) => p.id === tid && p.alive && p.swallowedBy === pelican.id);
+      if (!victim) continue;
+      victim.swallowedBy = null;
+      victim.x = pelican.x + (Math.random() - 0.5) * 40;
+      victim.y = pelican.y + (Math.random() - 0.5) * 40;
+      victim.lastThought = `🎉 鹈鹕 ${pelican.name} 被干掉了，我从肚子里逃出来复活了！`;
+      freedNames.push(victim.name);
+    }
+    pelican.swallowedIds = [];
+    if (freedNames.length) {
+      this.onEvent({
+        type: 'pelican_release',
+        pelicanName: pelican.name,
+        freedNames,
+        x: pelican.x,
+        y: pelican.y
+      });
+    }
+    void now;
+  }
+
+  recordInstantWitnesses(kind, actor, target, x, y, roomName, now = Date.now()) {
+    const closedDoors = this.getClosedDoors(now);
+    const witnessedList = [];
+    // Morphling disguise! Eyewitnesses genuinely see the morphed disguise identity (e.g. "2号")!
+    const actorDisp = this.getDisplayedIdentity(actor, now);
+
+    // Detect "人群混刀 (Stack Kill)": multiple living players tightly stacked within 135px of the victim!
+    const stackPlayers =
+      kind === 'duck_kill' && target
+        ? this.players.filter(
+            (p) => p.alive && !p.swallowedBy && p.id !== target.id && dist2D(p.x, p.y, x, y) <= 135
+          )
+        : [];
+    const isStackKill = stackPlayers.length >= 2;
+    const stackNames = stackPlayers.map((p) => this.getDisplayedIdentity(p, now).name);
+
+    // First collect all direct/CCTV witnesses so every witness also knows who ELSE saw the crime (corroboration!)
+    for (const w of this.players) {
+      if (!w.alive || w.swallowedBy || w.id === actor.id || (target && w.id === target.id)) continue;
+
+      let saw =
+        canPlayerSeePoint(w, x, y, this.lightsOut, closedDoors) ||
+        canPlayerSeePoint(w, actor.x, actor.y, this.lightsOut, closedDoors);
+      let viaCam = false;
+      if (!saw && !this.lightsOut && w.watchingCamIndex >= 0) {
+        const cam = CCTV_CAMERAS[w.watchingCamIndex];
+        if (
+          cam &&
+          dist2D(cam.x, cam.y, x, y) <= cam.radius &&
+          isSegmentClear(cam.x, cam.y, x, y, 0, false, closedDoors)
+        ) {
+          saw = true;
+          viaCam = true;
+        }
+      }
+      if (saw) witnessedList.push({ w, viaCam });
+    }
+
+    for (const { w, viaCam } of witnessedList) {
+      const how = viaCam ? '通过保安室监控亲眼看见' : '当面亲眼看见';
+      const coWitnesses = witnessedList
+        .filter((item) => item.w.id !== w.id && !isDuckRole(item.w.role))
+        .map((item) => this.getDisplayedIdentity(item.w, now).name);
+      const coText = coWitnesses.length ? `（同场目击的还有${coWitnesses.join('、')}，可以互相作证）` : '';
+
+      if (kind === 'duck_kill') {
+        if (isDuckRole(w.role)) continue;
+        if (isStackKill) {
+          const suspects = stackNames.filter((n) => n !== w.name);
+          w.addClue(
+            `${how}${target.name}在「${roomName}」遭遇人群混刀！案发瞬间贴在${target.name}身边的只有：${suspects.join('、')}（凶手必在其中，不在场的人绝对清白）${coText}`,
+            suspects.length === 1 ? suspects[0] : null,
+            suspects.length === 1 ? 120 : 0,
+            now,
+            true
+          );
+          for (const sn of suspects) {
+            w.suspectScores.set(sn, (w.suspectScores.get(sn) || 0) + (suspects.length === 1 ? 0 : 72));
+          }
+          w.lastThought = `🚨 ${roomName}发生人群混刀！凶手必在 ${suspects.join('、')} 之中！`;
+        } else {
+          w.addClue(
+            `${how} ${actorDisp.name} 在「${roomName}」当面一刀杀了 ${target.name}（100%铁狼实锤！）${coText}`,
+            actorDisp.name,
+            120,
+            now,
+            true
+          );
+          w.lastThought = `🚨 亲眼看见 ${actorDisp.name} 当面杀了 ${target.name}！立刻报警揭穿！`;
+        }
+        if (!actorDisp.morphed && actor.ai?.exposedTo && !actor.ai.exposedTo.includes(w.name)) {
+          actor.ai.exposedTo.push(w.name);
+        }
+      } else if (kind === 'pelican_swallow') {
+        w.addClue(
+          `${how} ${actor.name} 在「${roomName}」张大嘴整只吞掉了 ${target.name}（100%中立鹈鹕实锤！快杀掉或投出${actor.name}救人！）${coText}`,
+          actor.name,
+          115,
+          now,
+          true
+        );
+        w.lastThought = `🦅 亲眼看见 ${actor.name} 把 ${target.name} 一口吞了！赶紧出${actor.name}！`;
+      } else if (kind === 'sheriff_kill') {
+        w.addClue(
+          `${how} ${actor.name} 在「${roomName}」当面拔刀正法了 ${target.name}（100%真警长好人！）`,
+          actor.name,
+          -90,
+          now,
+          true
+        );
+      } else if (kind === 'sheriff_misfire') {
+        w.addClue(
+          `${how} 警长 ${actor.name} 在「${roomName}」误刀好人 ${target.name} 双双倒地`,
+          null,
+          0,
+          now,
+          true
+        );
+      } else if (kind === 'vent') {
+        if (isDuckRole(w.role)) continue;
+        w.addClue(
+          `${how} ${actorDisp.name} 在「${roomName}」钻了地下密道（100%铁狼实锤！）${coText}`,
+          actorDisp.name,
+          105,
+          now,
+          true
+        );
+        w.lastThought = `🚨 亲眼抓到 ${actorDisp.name} 在${roomName}钻密道！赶紧开会出${actorDisp.name}！`;
+        if (!actorDisp.morphed && actor.ai?.exposedTo && !actor.ai.exposedTo.includes(w.name)) {
+          actor.ai.exposedTo.push(w.name);
+        }
+      }
+    }
+    return {
+      witnessNames: witnessedList.map((item) => item.w.name),
+      isStackKill,
+      stackNames
+    };
+  }
+
+  notifyKillSoundListeners(killer, target, x, y, roomName, now = Date.now(), isExplosion = false) {
+    const closedDoors = this.getClosedDoors(now);
+    const soundRadius = isExplosion ? KILL_SOUND_RANGE + 220 : KILL_SOUND_RANGE;
+    for (const listener of this.players) {
+      if (!listener.alive || listener.swallowedBy || listener.id === killer.id || (target && listener.id === target.id)) continue;
+      const d = dist2D(listener.x, listener.y, x, y);
+      if (d > soundRadius) continue;
+
+      // Direct eyewitnesses already saw the crime; listeners out of line-of-sight hear the sound and investigate!
+      const alreadySaw =
+        canPlayerSeePoint(listener, x, y, this.lightsOut, closedDoors) ||
+        canPlayerSeePoint(listener, killer.x, killer.y, this.lightsOut, closedDoors);
+      if (alreadySaw && !isExplosion) continue;
+
+      const myRoom = getRoomAt(listener.x, listener.y).name;
+      listener.addClue(
+        isExplosion
+          ? `在${myRoom}听见${roomName}方向传来震耳欲聋的炸弹爆炸巨响`
+          : `在${myRoom}听见${roomName}方向传来打斗和惨叫声`,
+        null,
+        0,
+        now
+      );
+      if (!isDuckRole(listener.role)) {
+        listener.ai.heardSound = {
+          x,
+          y,
+          roomName,
+          isExplosion,
+          at: now,
+          expiresAt: now + 9500
+        };
+        listener.lastThought = isExplosion
+          ? `💥 听见${roomName}方向传来炸弹爆炸声，过去看看是谁被炸了！`
+          : `🔊 听见${roomName}方向传来惨叫声，准备过去查看尸体！`;
+      }
+    }
+  }
+
+  tryKill(killer, target, now = Date.now()) {
+    if (this.phase !== 'roam') return false;
+    if (!this.canPlayerKill(killer, now)) return false;
+    if (!target || !target.alive || target.swallowedBy || target.id === killer.id) return false;
+    if (isDuckRole(killer.role) && isDuckRole(target.role)) return false;
+    if (dist2D(killer.x, killer.y, target.x, target.y) > KILL_RANGE) return false;
+
+    // Demolitionist plants a timed bomb instead of instant knife slash!
+    if (killer.role === 'demolitionist') {
+      return this.plantBomb(killer, target, now);
+    }
+
+    killer.lastKillAt = now;
+    killer.killedThisRound = true;
+
+    // OFFICIAL SHERIFF MISFIRE RULE: Killing an innocent Goose kills BOTH Sheriff and Goose!
+    if (killer.role === 'sheriff' && ROLES[target.role].faction === 'goose') {
+      const curRound = (this.roundNumber || 0) + 1;
+      killer.alive = false;
+      killer.diedRound = curRound;
+      killer.deathReason = `误杀好人(${target.name})同归于尽`;
+      killer.watchingCamIndex = -1;
+      target.alive = false;
+      target.diedRound = curRound;
+      target.deathReason = `被警长(${killer.name})误杀`;
+      target.watchingCamIndex = -1;
+      const rmK = getRoomAt(killer.x, killer.y).name;
+      const rmT = getRoomAt(target.x, target.y).name;
+      this.bodies.push(
+        {
+          id: `body_${killer.id}_${now}`,
+          victimId: killer.id,
+          victimName: killer.name,
+          color: killer.color,
+          x: killer.x,
+          y: killer.y,
+          roomName: rmK
+        },
+        {
+          id: `body_${target.id}_${now}`,
+          victimId: target.id,
+          victimName: target.name,
+          color: target.color,
+          x: target.x,
+          y: target.y,
+          roomName: rmT
+        }
+      );
+      this.recordInstantWitnesses('sheriff_misfire', killer, target, target.x, target.y, rmT, now);
+      this.notifyKillSoundListeners(killer, target, target.x, target.y, rmT, now);
+      this.onEvent({
+        type: 'sheriff_misfire',
+        sheriffName: killer.name,
+        targetName: target.name,
+        roomName: rmT,
+        x: killer.x,
+        y: killer.y,
+        color: killer.color
+      });
+      this.checkWinConditions(now);
+      return true;
+    }
+
+    // Valid elimination -> leaves classic cartoon drumstick body!
+    target.alive = false;
+    target.diedRound = (this.roundNumber || 0) + 1;
+    target.bomb = null;
+    target.deathReason = killer.role === 'sheriff' ? `被警长(${killer.name})正法` : `被${ROLES[killer.role].name}(${killer.name})刀杀`;
+    target.watchingCamIndex = -1;
+    killer.kills++;
+    // Official Pelican rule: killing a Pelican releases everyone alive in its belly!
+    if (target.role === 'pelican') {
+      this.releaseSwallowed(target, now);
+    }
+    const rm = getRoomAt(target.x, target.y).name;
+    const body = {
+      id: `body_${target.id}_${now}`,
+      victimId: target.id,
+      victimName: target.name,
+      color: target.color,
+      x: target.x,
+      y: target.y,
+      roomName: rm
+    };
+    this.bodies.push(body);
+    const witnessInfo = this.recordInstantWitnesses(
+      killer.role === 'sheriff' ? 'sheriff_kill' : 'duck_kill',
+      killer,
+      target,
+      target.x,
+      target.y,
+      rm,
+      now
+    );
+    this.notifyKillSoundListeners(killer, target, target.x, target.y, rm, now);
+    this.onEvent({
+      type: 'kill',
+      killerId: killer.id,
+      killerName: killer.name,
+      victimId: target.id,
+      victimName: target.name,
+      roomName: rm,
+      lightsOut: this.lightsOut,
+      witnessNames: witnessInfo.witnessNames,
+      isStackKill: witnessInfo.isStackKill,
+      stackNames: witnessInfo.stackNames,
+      x: target.x,
+      y: target.y,
+      color: target.color
+    });
+
+    // CANADIAN GOOSE TRAP: 1 second later forces the killer themselves to auto-report!
+    if (target.role === 'canadian' && killer.alive) {
+      this.pendingCanadianReport = {
+        killerId: killer.id,
+        body,
+        triggerAt: now + 1000
+      };
+    }
+
+    this.checkWinConditions(now);
+    return true;
+  }
+
+  useVent(player, vent, now = Date.now()) {
+    if (this.phase !== 'roam' || !player.alive || player.swallowedBy || !ROLES[player.role].canVent) return false;
+    if (dist2D(player.x, player.y, vent.x, vent.y) > VENT_RANGE) return false;
+    const dest = VENTS.find((v) => v.id === vent.to);
+    if (!dest) return false;
+    // Witnesses at entry vent immediately catch the Duck red-handed!
+    const wIn = this.recordInstantWitnesses('vent', player, null, vent.x, vent.y, vent.roomName, now);
+    player.x = dest.x;
+    player.y = dest.y;
+    player.lastVentedAt = now;
+    player.ai.path = [];
+    // Witnesses at exit vent also immediately catch the Duck popping out!
+    const wOut = this.recordInstantWitnesses('vent', player, null, dest.x, dest.y, dest.roomName, now);
+    this.onEvent({
+      type: 'vent',
+      playerId: player.id,
+      playerName: player.name,
+      fromRoom: vent.roomName,
+      toRoom: dest.roomName,
+      witnessNames: [...new Set([...wIn.witnessNames, ...wOut.witnessNames])],
+      x: dest.x,
+      y: dest.y
+    });
+    return true;
+  }
+
+  reportBody(reporter, body, now = Date.now(), isCanadianAuto = false) {
+    if (this.phase !== 'roam' || !reporter.alive || reporter.swallowedBy) return false;
+    this.pendingCanadianReport = null;
+    this.startMeeting(reporter, 'body', body.victimName, body.roomName, now, isCanadianAuto, body.cause || 'kill');
+    return true;
+  }
+
+  canRingEmergencyBell(player, now = Date.now()) {
+    if (this.phase !== 'roam' || !player?.alive || player.swallowedBy) return false;
+    // Official Goose Goose Duck rule: Cannot call Emergency Meeting during active sabotage (Lights Out) or 1v1 Final Duel!
+    if (this.lightsOut || this.isFinalDuel()) return false;
+    if ((player.meetingsLeft ?? 0) <= 0) return false;
+    if (now - this.roamStartedAt < EMERGENCY_COOLDOWN_SEC * 1000) return false;
+    return true;
+  }
+
+  ringEmergencyBell(player, now = Date.now()) {
+    if (!this.canRingEmergencyBell(player, now)) return false;
+    if (dist2D(player.x, player.y, BELL_POINT.x, BELL_POINT.y) > BELL_POINT.interactRadius) return false;
+    player.meetingsLeft = Math.max(0, (player.meetingsLeft ?? 1) - 1);
+    this.startMeeting(player, 'bell', '', '红毯宴会厅', now, false);
+    return true;
+  }
+
+  startMeeting(reporter, reason, victimName, location, now, canadianTrigger = false, deathCause = 'kill') {
+    this.lightsOut = false;
+    this.lightsOutAt = 0;
+    this.powerFixProgress = 0;
+    this.doorLocks.clear();
+    this.bodies = []; // Clear old bodies once meeting starts
+    this.pendingCanadianReport = null;
+    for (const p of this.players) {
+      // Official Pelican rule: anyone still inside a Pelican's stomach when meeting starts is digested!
+      if (p.alive && p.swallowedBy) {
+        const peli = this.players.find((pl) => pl.id === p.swallowedBy);
+        p.alive = false;
+        p.diedRound = (this.roundNumber || 0) + 1;
+        p.swallowedBy = null;
+        p.deathReason = `被鹈鹕(${peli?.name || ''})吞食消化`;
+        if (peli) peli.kills++;
+      }
+      p.swallowedIds = [];
+      p.bomb = null; // Unexploded bombs defuse cleanly on meeting!
+      p.morph = null; // Morphling drops disguise at Round Table!
+      p.watchingCamIndex = -1;
+      p.doingTaskId = null;
+      p.taskProgress = 0;
+      p.bubbleText = '';
+      p.bubbleUntil = 0;
+      p.ai.fleeAfterKillUntil = 0;
+      p.ai.pendingChat = null;
+      p.ai.heardSound = null;
+      if (p.ai.tactical) p.ai.tactical.action = null;
+    }
+    // Check win conditions immediately after Pelican belly digestion so dead 1v1s settle right away without a pointless tie meeting!
+    if (this.checkWinConditions(now)) return;
+    this.phase = 'alert';
+    this.phaseEndsAt = now + ALERT_BANNER_MS;
+
+    const alive = this.players.filter((p) => p.alive);
+    const others = alive.filter((p) => p.id !== reporter.id);
+    const speakerQueue = [reporter.id, ...others.map((p) => p.id)];
+
+    this.meetingBrain.clearPrefetch();
+    this.roundNumber = (this.roundNumber || 0) + 1;
+    this.meeting = {
+      round: this.roundNumber,
+      reason,
+      reporterId: reporter.id,
+      reporterName: reporter.name,
+      reporterColor: reporter.color,
+      victimName,
+      location,
+      deathCause,
+      canadianTrigger,
+      speakerQueue,
+      speakerIndex: 0,
+      nextSpeakAt: 0,
+      humanTurnDeadline: 0,
+      aiSpeakingBusy: false,
+      liveSpeech: null,
+      votingBusy: false,
+      transcript: [],
+      votes: new Map(), // voterId -> targetId | 'skip'
+      humanDoneIds: new Set()
+    };
+
+    // Speculative alert-phase prefetch: AI #1 starts generating while the 2.6s alarm plays!
+    const firstSpeaker = this.players.find((p) => p.id === speakerQueue[0] && p.alive);
+    if (firstSpeaker?.isAI) {
+      this.meetingBrain.prefetchSpeaker(firstSpeaker, this);
+    }
+
+    this.onEvent({
+      type: 'meeting_alert',
+      reason,
+      reporterName: reporter.name,
+      victimName,
+      location
+    });
+  }
+
+  handleHumanMeetingSpeech(clientId, text, now = Date.now()) {
+    if (!this.meeting || (this.phase !== 'discuss' && this.phase !== 'vote')) return;
+    const p = this.players.find((pl) => pl.id === clientId && pl.alive);
+    if (!p) return;
+    const clean = String(text || '').trim().slice(0, 80);
+    if (!clean) return;
+    this.meeting.transcript.push({
+      id: `sp_${now}_${Math.random().toString(36).slice(2, 5)}`,
+      speakerId: p.id,
+      speakerName: p.name,
+      color: p.color,
+      hat: p.hat,
+      text: clean,
+      thought: '',
+      time: now
+    });
+    this.onEvent({ type: 'meeting_speech', speakerName: p.name });
+  }
+
+  castVote(voterId, targetId, now = Date.now()) {
+    if (this.phase !== 'vote' || !this.meeting) return false;
+    const voter = this.players.find((p) => p.id === voterId && p.alive);
+    if (!voter || this.meeting.votes.has(voterId)) return false;
+
+    const valid =
+      targetId === 'skip' || this.players.some((p) => p.id === targetId && p.alive);
+    this.meeting.votes.set(voterId, valid ? targetId : 'skip');
+    this.onEvent({ type: 'vote_cast', voterId });
+
+    // End voting early once every living player has voted
+    const aliveCount = this.players.filter((p) => p.alive).length;
+    if (this.meeting.votes.size >= aliveCount) {
+      this.tallyVotesAndEject(now);
+    }
+    return true;
+  }
+
+  tallyVotesAndEject(now) {
+    const counts = new Map();
+    for (const target of this.meeting.votes.values()) {
+      counts.set(target, (counts.get(target) || 0) + 1);
+    }
+
+    let topTarget = 'skip';
+    let topVotes = 0;
+    let tied = false;
+    for (const [target, cnt] of counts.entries()) {
+      if (cnt > topVotes) {
+        topVotes = cnt;
+        topTarget = target;
+        tied = false;
+      } else if (cnt === topVotes && cnt > 0) {
+        tied = true;
+      }
+    }
+
+    const voteTotals = [...counts.entries()]
+      .filter(([, cnt]) => cnt > 0)
+      .map(([targetId, count]) => {
+        const t = this.players.find((p) => p.id === targetId);
+        return {
+          targetId,
+          targetName: targetId === 'skip' ? '弃票' : t?.name || '',
+          targetColor: targetId === 'skip' ? '#a8a29e' : t?.color || '#fcd34d',
+          count
+        };
+      })
+      .sort((a, b) => b.count - a.count);
+
+    const voteBreakdown = [...this.meeting.votes.entries()].map(([voterId, targetId]) => {
+      const v = this.players.find((p) => p.id === voterId);
+      const t = this.players.find((p) => p.id === targetId);
+      return {
+        voterName: v?.name || '',
+        voterColor: v?.color || '#fff',
+        targetId,
+        targetName: targetId === 'skip' ? '弃票' : t?.name || ''
+      };
+    });
+
+    if (tied || topTarget === 'skip' || topVotes === 0) {
+      this.ejectResult = {
+        ejected: false,
+        title: tied ? '平票！无人被放逐' : '多数弃票！无人被放逐',
+        subtitle: '庄园的阴影仍在蔓延…',
+        voteTotals,
+        voteBreakdown
+      };
+      this.phase = 'eject';
+      this.phaseEndsAt = now + EJECT_DURATION_MS;
+      recordRoundMemory(this, this.ejectResult);
+      this.onEvent({ type: 'eject_result', result: this.ejectResult });
+      return;
+    }
+
+    const victim = this.players.find((p) => p.id === topTarget);
+    if (victim) {
+      victim.alive = false;
+      victim.diedRound = this.roundNumber || 1;
+      victim.deathReason = '圆桌投票放逐';
+      const isDodoWin = victim.role === 'dodo';
+      this.ejectResult = {
+        ejected: true,
+        victimId: victim.id,
+        victimName: victim.name,
+        victimColor: victim.color,
+        // Official hidden-identity ejection rule: NEVER reveal ejected player's role mid-match (only Dodo solo-win ends immediately!)
+        roleName: isDodoWin ? ROLES.dodo.name : '',
+        roleId: isDodoWin ? 'dodo' : 'unknown',
+        title: `${victim.name} 被放逐出庄园！`,
+        subtitle: isDodoWin
+          ? `🤡 完了！！${victim.name} 居然是【呆呆鸟】！全场被戏耍，呆呆鸟单人独赢！`
+          : '真实身份暂不公布，对局结束时统一揭晓…',
+        voteTotals,
+        voteBreakdown
+      };
+      this.phase = 'eject';
+      this.phaseEndsAt = now + EJECT_DURATION_MS;
+      recordRoundMemory(this, this.ejectResult);
+      this.onEvent({ type: 'eject_result', result: this.ejectResult });
+
+      // DODO SOLO WIN CHECK!
+      if (isDodoWin) {
+        // ejectResult is broadcast in every snapshot: never embed the full player (it carries llmConfig.apiKey).
+        this.ejectResult.dodoWinner = { id: victim.id, name: victim.name };
+      }
+    }
+  }
+
+  movePlayer(player, vx, vy, dt, now = Date.now()) {
+    const oldX = player.x;
+    const oldY = player.y;
+    const closedDoors = this.getClosedDoors(now);
+    const res = resolveWallCollision(oldX + vx * dt, oldY + vy * dt, PLAYER_RADIUS, closedDoors);
+    player.x = res.x;
+    player.y = res.y;
+    player.vx = dt > 0 ? (player.x - oldX) / dt : 0;
+    player.vy = dt > 0 ? (player.y - oldY) / dt : 0;
+    if (Math.abs(player.vx) > 28) player.facing = player.vx > 0 ? 1 : -1;
+  }
+
+  step(dt, now = Date.now()) {
+    if (this.phase === 'lobby' || this.phase === 'ended') return;
+
+    // Expire humans who disconnected longer than the 45s reconnect grace period
+    for (const [id, h] of this.humans.entries()) {
+      if (!h.connected && h.disconnectedAt && now - h.disconnectedAt >= RECONNECT_GRACE_MS) {
+        this.removeHuman(id);
+      }
+    }
+    if (this.phase === 'ended') return;
+
+    if (this.phase === 'alert') {
+      if (now >= this.phaseEndsAt) {
+        this.phase = 'discuss';
+        this.meeting.nextSpeakAt = now + 500;
+      }
+      return;
+    }
+
+    if (this.phase === 'discuss') {
+      this.stepDiscussion(now);
+      return;
+    }
+
+    if (this.phase === 'vote') {
+      if (now >= this.phaseEndsAt) {
+        this.tallyVotesAndEject(now);
+      }
+      return;
+    }
+
+    if (this.phase === 'eject') {
+      if (now >= this.phaseEndsAt) {
+        if (this.ejectResult?.dodoWinner) {
+          this.finishMatch(
+            'dodo',
+            `呆呆鸟【${this.ejectResult.dodoWinner.name}】成功骗取全场放逐票，单人截胡获胜！`,
+            now
+          );
+          return;
+        }
+        if (!this.checkWinConditions(now)) {
+          this.placeAroundTable();
+          this.phase = 'roam';
+          this.roamStartedAt = now;
+          const livingNames = new Set(this.players.filter((pl) => pl.alive).map((pl) => pl.name));
+          const duelCd = livingNames.size <= 2 ? 4 : 12;
+          this.players.forEach((p, i) => {
+            p.lastKillAt = now - (KILL_COOLDOWN_SEC - duelCd) * 1000;
+            p.lastEatAt = now - (PELICAN_EAT_COOLDOWN_SEC - duelCd) * 1000;
+            // Reset per-round clues, sightings & detective flags so dead players from Round 1 NEVER leak into Round 2!
+            p.clues = [];
+            p.hardClues = (p.hardClues || []).filter((c) => !c.target || livingNames.has(c.target));
+            p.killedThisRound = false;
+            p.inspectedThisRound = false;
+            p.morph = null;
+            if (p.morphSample && !livingNames.has(p.morphSample.name)) p.morphSample = null;
+            p.bomb = null;
+            p.ai.fleeBombUntil = 0;
+            p.ai.fleeBombFromId = null;
+            p.ai.sightings = [];
+            p.ai.nextTaskAt = now + 8000 + i * 2500;
+            // A round is one roam + its meeting: refresh the coach whisper and drop last round's order.
+            p.whispersLeft = COACH_WHISPERS_PER_ROUND;
+            p.coachWhisper = null;
+            p.ai.pendingWhisper = null;
+            initRoundPlaybook(p, this);
+          });
+          this.onEvent({ type: 'roam_resumed' });
+        }
+      }
+      return;
+    }
+
+    // ROAM PHASE
+    if (this.lightsOut && this.lightsOutAt > 0 && now - this.lightsOutAt >= LIGHTS_AUTO_RESTORE_SEC * 1000) {
+      this.lightsOut = false;
+      this.lightsOutAt = 0;
+      this.powerFixProgress = 0;
+      this.lastSabotageAt = now;
+      this.onEvent({ type: 'lights_fixed', by: '备用发电机' });
+    }
+
+    if (this.pendingCanadianReport && now >= this.pendingCanadianReport.triggerAt) {
+      const killer = this.players.find((p) => p.id === this.pendingCanadianReport.killerId && p.alive);
+      const body = this.pendingCanadianReport.body;
+      this.pendingCanadianReport = null;
+      if (killer) {
+        this.reportBody(killer, body, now, true);
+        return;
+      }
+    }
+
+    this.stepBombs(now);
+    if (this.phase === 'ended') return;
+
+    for (const p of this.players) {
+      if (p.morph && now >= p.morph.expiresAt) {
+        p.morph = null;
+      }
+      if (!p.alive) {
+        if (ROLES[p.role].faction === 'goose') {
+          this.stepGhostTasks(p, dt, now);
+        }
+        continue;
+      }
+      // Swallowed players stay safely inside the living Pelican's belly until meeting or Pelican death!
+      if (p.swallowedBy) {
+        const peli = this.players.find((pl) => pl.id === p.swallowedBy && pl.alive);
+        if (peli) {
+          p.x = peli.x;
+          p.y = peli.y;
+          p.vx = 0;
+          p.vy = 0;
+        } else {
+          p.swallowedBy = null;
+        }
+        continue;
+      }
+      p.vx = 0;
+      p.vy = 0;
+      if (p.isAI) {
+        stepAIRoam(p, this, dt, now);
+      } else {
+        this.stepHumanRoam(p, dt, now);
+      }
+    }
+
+    const freePlayers = this.players.filter((p) => p.alive && !p.swallowedBy);
+    resolveBodyCollisions(freePlayers, PLAYER_RADIUS, this.getClosedDoors(now));
+    this.checkWinConditions(now);
+  }
+
+  /**
+   * Official GGD ghost rule: eliminated Good Geese can float through walls to finish remaining tasks!
+   */
+  stepGhostTasks(p, dt, now) {
+    if (now < (p.ai.nextTaskAt || 0)) return;
+    const pendingId = p.tasks.find((id) => !p.completedTasks.has(id));
+    if (!pendingId) return;
+    const taskObj = TASKS.find((t) => t.id === pendingId);
+    if (!taskObj) return;
+    const dx = taskObj.x - p.x;
+    const dy = taskObj.y - p.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= TASK_RANGE - 10) {
+      this.progressPlayerTask(p, taskObj, dt * 0.2, now);
+      return;
+    }
+    const spd = PLAYER_SPEED * 0.72;
+    p.x += (dx / d) * spd * dt;
+    p.y += (dy / d) * spd * dt;
+    p.facing = dx >= 0 ? 1 : -1;
+  }
+
+  stepHumanRoam(p, dt, now) {
+    const h = this.humans.get(p.id);
+    if (!h) return;
+    const { mx, my, interact } = h.input;
+    const len = Math.hypot(mx || 0, my || 0);
+    if (len > 0.05) {
+      this.movePlayer(p, ((mx || 0) / len) * PLAYER_SPEED, ((my || 0) / len) * PLAYER_SPEED, dt, now);
+      if (p.watchingCamIndex >= 0 && dist2D(p.x, p.y, SECURITY_DESK.x, SECURITY_DESK.y) > SECURITY_DESK.radius + 45) {
+        p.watchingCamIndex = -1;
+      }
+    }
+
+    p.doingTaskId = p.manualTaskId || null;
+    if (interact) {
+      if (this.lightsOut && dist2D(p.x, p.y, POWER_BOX.x, POWER_BOX.y) <= POWER_BOX.radius) {
+        this.progressPowerFix(p, dt, now);
+        return;
+      }
+      for (const tId of p.tasks) {
+        if (p.completedTasks.has(tId)) continue;
+        const taskObj = TASKS.find((t) => t.id === tId);
+        if (taskObj && dist2D(p.x, p.y, taskObj.x, taskObj.y) <= TASK_RANGE) {
+          if (ROLES[p.role].faction === 'goose') {
+            this.progressPlayerTask(p, taskObj, dt, now);
+          } else {
+            p.doingTaskId = taskObj.id; // Duck/Dodo fake task visual
+          }
+          break;
+        }
+      }
+    } else {
+      p.taskProgress = 0;
+    }
+  }
+
+  stepDiscussion(now) {
+    const m = this.meeting;
+    if (m.aiSpeakingBusy || now < m.nextSpeakAt) return;
+
+    if (m.speakerIndex >= m.speakerQueue.length) {
+      // All speakers finished -> enter voting phase!
+      this.phase = 'vote';
+      this.phaseEndsAt = now + VOTE_DURATION_SEC * 1000;
+      this.onEvent({ type: 'vote_started' });
+      this.scheduleAIVotes(now);
+      return;
+    }
+
+    const speakerId = m.speakerQueue[m.speakerIndex];
+    const speaker = this.players.find((p) => p.id === speakerId && p.alive);
+    if (!speaker) {
+      m.speakerIndex++;
+      return;
+    }
+
+    // Human speaker slot: generous 35s window or advance immediately on "说完/过"
+    if (!speaker.isAI) {
+      if (!m.humanTurnDeadline) {
+        m.humanTurnDeadline = now + HUMAN_TURN_SEC * 1000;
+      }
+      if (m.humanDoneIds.has(speaker.id) || now >= m.humanTurnDeadline) {
+        m.humanTurnDeadline = 0;
+        m.speakerIndex++;
+        m.nextSpeakAt = now + 600;
+      }
+      return;
+    }
+
+    // AI speaker slot: live SSE streaming + readable TTS-aligned cadence!
+    m.aiSpeakingBusy = true;
+    m.liveSpeech = {
+      speakerId: speaker.id,
+      speakerName: speaker.name,
+      color: speaker.color,
+      text: ''
+    };
+    this.meetingBrain
+      .generateSpeechStream(speaker, this, (partial) => {
+        if (this.phase === 'discuss' && this.meeting?.liveSpeech?.speakerId === speaker.id) {
+          this.meeting.liveSpeech.text = partial;
+        }
+      })
+      .then((res) => {
+        m.aiSpeakingBusy = false;
+        m.liveSpeech = null;
+        if (this.phase !== 'discuss' || !this.meeting) return;
+        speaker.lastThought = res.thought;
+        const entry = {
+          id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          speakerId: speaker.id,
+          speakerName: speaker.name,
+          color: speaker.color,
+          hat: speaker.hat,
+          text: res.speech,
+          thought: res.thought,
+          roleName: ROLES[speaker.role].name,
+          latencyMs: res.latencyMs || 0,
+          source: res.source || 'local',
+          time: Date.now()
+        };
+        m.transcript.push(entry);
+        this.allQuotes.push(entry);
+        this.onEvent({
+          type: 'meeting_speech',
+          speakerName: speaker.name,
+          source: entry.source,
+          text: entry.text
+        });
+        m.speakerIndex++;
+        // Snappy cadence matched to concise 18~42 char speeches!
+        const readMs = Math.max(3200, Math.min(5400, entry.text.length * 95));
+        m.nextSpeakAt = Date.now() + readMs;
+      })
+      .catch(() => {
+        m.aiSpeakingBusy = false;
+        m.liveSpeech = null;
+        m.speakerIndex++;
+        m.nextSpeakAt = Date.now() + 1200;
+      });
+  }
+
+  scheduleAIVotes(now) {
+    const aliveAI = this.players.filter((p) => p.alive && p.isAI);
+    if (!aliveAI.length || !this.meeting) return;
+    this.meeting.votingBusy = true;
+    void now;
+
+    this.meetingBrain
+      .decideAllVotesParallel(aliveAI, this)
+      .then((decisions) => {
+        if (this.phase !== 'vote' || !this.meeting) return;
+        this.meeting.votingBusy = false;
+        decisions.forEach((dec, i) => {
+          const target = this.players.find((p) => p.alive && p.name === dec.targetName);
+          const targetId = target ? target.id : 'skip';
+          setTimeout(() => {
+            if (this.phase === 'vote') {
+              this.castVote(dec.playerId, targetId, Date.now());
+            }
+          }, 3000 + i * 1100);
+        });
+      })
+      .catch(() => {
+        if (this.meeting) this.meeting.votingBusy = false;
+      });
+  }
+
+  checkWinConditions(now) {
+    if (this.phase === 'lobby' || this.phase === 'ended') return true;
+    const isFree = (p) => p.alive && !p.swallowedBy;
+    const alivePelicans = this.players.filter((p) => isFree(p) && p.role === 'pelican');
+    const aliveDucks = this.players.filter((p) => isFree(p) && isDuckRole(p.role)).length;
+    const aliveGeese = this.players.filter((p) => isFree(p) && ROLES[p.role].faction === 'goose').length;
+    const aliveNonDucks = this.players.filter((p) => isFree(p) && !isDuckRole(p.role)).length;
+    const aliveSheriff = this.players.some((p) => isFree(p) && p.role === 'sheriff');
+
+    // 0. Official Pelican solo win:
+    //    (a) Pelican is the last free player standing (everyone else eaten or eliminated), OR
+    //    (b) 1 Pelican vs 1 unarmed opponent (no Duck, no Sheriff) -> opponent cannot kill Pelican and 1v1 vote always ties!
+    if (alivePelicans.length > 0) {
+      const otherFreePlayers = this.players.filter((p) => isFree(p) && p.role !== 'pelican');
+      const otherFree = otherFreePlayers.length;
+      if (otherFree === 0) {
+        const winner = alivePelicans[0];
+        this.finishMatch(
+          'pelican',
+          `🦅 鹈鹕【${winner.name}】吞尽庄园最后活口，中立单人独赢！`,
+          now,
+          '🦅 鹈鹕吞尽全场单人独赢！无人生还！'
+        );
+        return true;
+      }
+      if (aliveDucks === 0 && !aliveSheriff && otherFree <= alivePelicans.length) {
+        const winner = alivePelicans[0];
+        const lastNames = otherFreePlayers.map((p) => p.name).join('、');
+        this.finishMatch(
+          'pelican',
+          `🦅 鹈鹕【${winner.name}】压制最后无反击能力的【${lastNames}】（无法反杀且 1v1 投票必平），中立单人独赢！`,
+          now,
+          '🦅 鹈鹕锁定胜局！中立单人独赢！'
+        );
+        return true;
+      }
+    }
+
+    // 1. All Ducks AND Pelicans eliminated while Good Geese survive -> Good faction wins!
+    if (aliveDucks === 0 && alivePelicans.length === 0 && aliveGeese > 0) {
+      this.finishMatch('goose', '所有坏鸭与威胁均已被清除出庄园，好人阵营获胜！', now);
+      return true;
+    }
+
+    // 2. All Good Geese eliminated while Ducks survive (and no Pelican left to eat Ducks) -> Ducks win!
+    if (aliveGeese === 0 && aliveDucks > 0 && alivePelicans.length === 0) {
+      this.finishMatch('duck', '好人阵营已全部阵亡，坏鸭阵营彻底掌控庄园获胜！', now);
+      return true;
+    }
+
+    // 3. Ducks reach parity/majority over non-Ducks (unless Sheriff or Pelican is alive to fight back!)
+    const combatCounterAlive = aliveSheriff || alivePelicans.length > 0;
+    const duelContinues = aliveDucks === aliveNonDucks && combatCounterAlive;
+    if (aliveDucks > 0 && aliveDucks >= aliveNonDucks && !duelContinues) {
+      this.finishMatch(
+        'duck',
+        `存活坏鸭(${aliveDucks})已压制剩余非坏鸭(${aliveNonDucks})，坏鸭阵营掌控庄园获胜！`,
+        now
+      );
+      return true;
+    }
+
+    // 4. Official task win: ONLY when Good Geese are still alive, sabotage is cleared, and 100% of fixed tasks are done!
+    const { done, total } = this.getTaskCounts();
+    if (aliveGeese > 0 && !this.lightsOut && total > 0 && done >= total) {
+      this.finishMatch('goose', '庄园所有任务已 100% 完成，好人阵营获胜！', now);
+      return true;
+    }
+
+    // 5. Deadlock guard: all Geese, Ducks, and Pelicans eliminated (e.g., mutual kill leaving only Dodo or 0 free players)
+    if (aliveGeese === 0 && aliveDucks === 0 && alivePelicans.length === 0) {
+      this.finishMatch('duck', '好人阵营已全部阵亡，无人能阻止庄园沦陷，坏鸭阵营获胜！', now);
+      return true;
+    }
+    return false;
+  }
+
+  finishMatch(winner, reason, now, headline = '') {
+    this.pendingCanadianReport = null;
+    // Finalize anyone still trapped inside a Pelican's stomach so settlement status & kill count stay 100% accurate!
+    for (const p of this.players) {
+      if (p.alive && p.swallowedBy) {
+        const peli = this.players.find((pl) => pl.id === p.swallowedBy);
+        // Win checks never count belly victims as free survivors, so the settlement must not either.
+        p.alive = false;
+        p.diedRound = (this.roundNumber || 0) + 1;
+        p.deathReason = winner === 'pelican' ? `被鹈鹕(${peli?.name || ''})吞食消化` : '葬身鹈鹕腹中';
+        if (peli) peli.kills++;
+        p.swallowedBy = null;
+      }
+      p.swallowedIds = [];
+    }
+    this.phase = 'ended';
+    this.summary = {
+      winner,
+      headline,
+      reason,
+      roster: this.players.map((p) => ({
+        id: p.id,
+        name: p.name,
+        coachName: p.coachName || '',
+        color: p.color,
+        hat: p.hat,
+        roleId: p.role,
+        roleName: ROLES[p.role].name,
+        faction: ROLES[p.role].faction,
+        alive: p.alive,
+        deathReason: p.deathReason || '',
+        kills: p.kills,
+        swallowCount: p.swallowCount || 0,
+        tasksDone: ROLES[p.role].faction === 'goose' ? p.completedTasks.size : 0
+      })),
+      quotes: this.allQuotes.slice(-6),
+      endedAt: now
+    };
+    this.onEvent({ type: 'match_ended', summary: this.summary });
+  }
+
+  // Can a living, non-omniscient viewer legitimately see an effect at (x, y)? Same eyes as the snapshot: sightline or the CCTV they watch.
+  canViewerSeeFx(me, x, y, now = Date.now()) {
+    if (me.swallowedBy) return false;
+    const closedDoors = this.getClosedDoors(now);
+    if (canPlayerSeePoint(me, x, y, this.lightsOut, closedDoors)) return true;
+    const cam = !this.lightsOut && me.watchingCamIndex >= 0 ? CCTV_CAMERAS[me.watchingCamIndex] : null;
+    return Boolean(cam && dist2D(cam.x, cam.y, x, y) <= cam.radius && isSegmentClear(cam.x, cam.y, x, y, 0, false, closedDoors));
+  }
+
+  /**
+   * Per-viewer copy of an engine event: full for omniscient viewers (same rule as snapshot),
+   * a reduced copy or null for living players so F12 never reveals killers, bombers or task-doers.
+   */
+  filterEventFor(event, clientId, now = Date.now()) {
+    const me = this.players.find((p) => p.id === clientId) || null;
+    if (this.phase === 'ended' || !me || !me.alive) return event;
+    const isMine = (...ids) => ids.includes(clientId);
+    switch (event.type) {
+      case 'kill':
+      case 'sheriff_misfire':
+        return { type: event.type, x: event.x, y: event.y, lightsOut: Boolean(event.lightsOut ?? this.lightsOut) };
+      case 'lights_out':
+        return { type: event.type };
+      case 'bomb_planted':
+        return isMine(event.planterId) ? event : null;
+      case 'bomb_armed':
+        return isMine(event.targetId) ? event : null;
+      case 'bomb_passed':
+        return isMine(event.fromId, event.toId) ? event : null;
+      case 'bomb_exploded': {
+        const { planterId, planterName, ...rest } = event;
+        return rest;
+      }
+      case 'morph_fx':
+        if (isMine(event.playerId)) return event;
+        return this.canViewerSeeFx(me, event.x, event.y, now) ? { type: event.type, x: event.x, y: event.y } : null;
+      case 'pelican_swallow':
+        if (isMine(event.pelicanId, event.victimId)) return event;
+        return this.canViewerSeeFx(me, event.x, event.y, now) ? { type: event.type, x: event.x, y: event.y } : null;
+      case 'vent':
+        if (isMine(event.playerId)) return event;
+        return (event.witnessNames || []).includes(me.name) || this.canViewerSeeFx(me, event.x, event.y, now)
+          ? { type: event.type, x: event.x, y: event.y }
+          : null;
+      case 'inspect_fx':
+        return isMine(event.detectiveId) ? event : null;
+      case 'task_done':
+      case 'coach_whisper_sent':
+        return isMine(event.playerId) ? event : null;
+      case 'roam_chat': {
+        const { publicSpeakerId, ...rest } = event;
+        return isMine(event.speakerId) ? rest : { ...rest, speakerId: publicSpeakerId || event.speakerId };
+      }
+      default:
+        return event;
+    }
+  }
+
+  getSnapshotFor(clientId, now = Date.now()) {
+    const me = this.players.find((p) => p.id === clientId) || null;
+    const omniscient = this.phase === 'ended' || !me || !me.alive;
+
+    const finalDuel = this.isFinalDuel();
+    const combatLockSec = finalDuel ? 3 : OPENING_KILL_LOCK_SEC;
+    const killCdLeft =
+      me && ROLES[me.role].canKill
+        ? Math.max(
+            0,
+            Math.max(
+              combatLockSec - (now - this.roamStartedAt) / 1000,
+              KILL_COOLDOWN_SEC - (now - me.lastKillAt) / 1000
+            )
+          )
+        : 0;
+
+    const sabotageCdLeft =
+      me && isDuckRole(me.role)
+        ? Math.max(0, SABOTAGE_COOLDOWN_SEC - (now - this.lastSabotageAt) / 1000)
+        : 0;
+
+    const morphCdLeft =
+      me && me.role === 'morphling'
+        ? Math.max(0, MORPH_COOLDOWN_SEC - (now - me.lastMorphAt) / 1000)
+        : 0;
+    const inspectCdLeft =
+      me && me.role === 'detective'
+        ? Math.max(
+            0,
+            Math.max(
+              OPENING_KILL_LOCK_SEC - (now - this.roamStartedAt) / 1000,
+              INSPECT_COOLDOWN_SEC - (now - me.lastInspectAt) / 1000
+            )
+          )
+        : 0;
+    const eatCdLeft =
+      me && me.role === 'pelican'
+        ? Math.max(
+            0,
+            Math.max(
+              combatLockSec - (now - this.roamStartedAt) / 1000,
+              PELICAN_EAT_COOLDOWN_SEC - (now - me.lastEatAt) / 1000
+            )
+          )
+        : 0;
+
+    const closedDoors = this.getClosedDoors(now);
+    const camerasActive = this.players.some((p) => p.alive && !p.swallowedBy && p.watchingCamIndex >= 0);
+    const activeCam =
+      me && me.alive && !me.swallowedBy && me.watchingCamIndex >= 0 ? CCTV_CAMERAS[me.watchingCamIndex] || null : null;
+
+    const canSeeViaCam = (tx, ty) =>
+      Boolean(
+        activeCam &&
+          dist2D(activeCam.x, activeCam.y, tx, ty) <= activeCam.radius &&
+          isSegmentClear(activeCam.x, activeCam.y, tx, ty, 0, false, closedDoors)
+      );
+
+    const doorLockCdLeft =
+      me && isDuckRole(me.role)
+        ? Math.max(0, DOOR_LOCK_COOLDOWN_SEC - (now - this.lastDoorLockAt) / 1000)
+        : 0;
+
+    const visiblePlayers = this.players.flatMap((p) => {
+      const hiddenInBelly = Boolean(p.swallowedBy) && this.phase === 'roam';
+      const inVision =
+        !hiddenInBelly &&
+        (omniscient ||
+          p.id === clientId ||
+          this.phase !== 'roam' ||
+          (p.alive &&
+            (canPlayerSeePoint(me, p.x, p.y, this.lightsOut, closedDoors) || canSeeViaCam(p.x, p.y))));
+      const revealRole =
+        omniscient || p.id === clientId || (me && isDuckRole(me.role) && isDuckRole(p.role));
+      const disp = this.phase === 'roam' ? this.getDisplayedIdentity(p, now) : { name: p.name, color: p.color, hat: p.hat, morphed: false };
+      // Official hidden bomb rule: ONLY the carrier (once armed), Duck faction, or omniscient spectators see the bomb!
+      const canSeeBombOnP =
+        omniscient ||
+        (p.id === clientId && p.bomb && now >= p.bomb.armedAt) ||
+        Boolean(me && isDuckRole(me.role));
+      const bombLeftSec =
+        p.alive && p.bomb && canSeeBombOnP && (omniscient || now >= p.bomb.armedAt || (me && isDuckRole(me.role)))
+          ? Math.max(1, Math.ceil((p.bomb.explodesAt - now) / 1000))
+          : 0;
+      const h = this.humans.get(p.id);
+      const entry = {
+        id: p.id,
+        name: revealRole ? p.name : disp.name,
+        isAI: p.isAI,
+        color: disp.color,
+        hat: disp.hat,
+        morphedAs: revealRole && disp.morphed ? disp.name : '',
+        morphedLeftSec: revealRole && disp.morphed ? Math.max(1, Math.ceil((p.morph.expiresAt - now) / 1000)) : 0,
+        bombLeftSec: inVision ? bombLeftSec : 0,
+        swallowedCount: revealRole && p.role === 'pelican' ? p.swallowedIds.length : 0,
+        swallowedBy: omniscient || p.id === clientId ? p.swallowedBy || '' : '',
+        alive: p.alive,
+        visible: inVision,
+        talking: Boolean(h?.talking),
+        roleId: revealRole ? p.role : 'unknown',
+        roleName: revealRole ? ROLES[p.role].name : '未知',
+        x: inVision || p.id === clientId ? Math.round(p.x) : -9999,
+        y: inVision || p.id === clientId ? Math.round(p.y) : -9999,
+        speed: inVision ? Math.round(Math.hypot(p.vx, p.vy)) : 0,
+        facing: p.facing,
+        doingTask: Boolean(p.doingTaskId),
+        roomName: inVision || p.id === clientId ? getRoomAt(p.x, p.y).name : '',
+        bubbleText: inVision && p.bubbleUntil > now ? p.bubbleText : '',
+        thought: omniscient ? p.lastThought : ''
+      };
+      if (omniscient || p.id === clientId || !this.isDisguised(p, now)) return [entry];
+      // The disguised body moves under the alias; the real seat stays listed but unseen so roster membership never changes.
+      return [
+        { ...entry, id: p.aliasId },
+        {
+          ...entry,
+          name: p.name,
+          color: p.color,
+          hat: p.hat,
+          morphedAs: '',
+          morphedLeftSec: 0,
+          bombLeftSec: 0,
+          visible: false,
+          x: -9999,
+          y: -9999,
+          speed: 0,
+          doingTask: false,
+          roomName: '',
+          bubbleText: ''
+        }
+      ];
+    });
+
+    const visibleBodies = this.bodies.filter(
+      (b) =>
+        omniscient ||
+        canPlayerSeePoint(me, b.x, b.y, this.lightsOut, closedDoors) ||
+        canSeeViaCam(b.x, b.y)
+    );
+
+    const meetingSnap = this.meeting
+      ? {
+          reason: this.meeting.reason,
+          reporterId: this.meeting.reporterId,
+          reporterName: this.meeting.reporterName,
+          reporterColor: this.meeting.reporterColor,
+          victimName: this.meeting.victimName,
+          location: this.meeting.location,
+          currentSpeakerId: this.meeting.speakerQueue[this.meeting.speakerIndex] || null,
+          liveSpeech: this.meeting.liveSpeech,
+          votingBusy: Boolean(this.meeting.votingBusy),
+          humanTurnLeft:
+            this.phase === 'discuss' && this.meeting.humanTurnDeadline
+              ? Math.max(0, Math.ceil((this.meeting.humanTurnDeadline - now) / 1000))
+              : 0,
+          transcript: this.meeting.transcript.map((t) => ({
+            ...t,
+            roleName: omniscient ? t.roleName : '',
+            thought: omniscient ? t.thought : ''
+          })),
+          votedIds: [...this.meeting.votes.keys()],
+          timeLeft:
+            this.phase === 'vote' ? Math.max(0, Math.ceil((this.phaseEndsAt - now) / 1000)) : 0
+        }
+      : null;
+
+    // Bottom-left roam chat feed: ONLY show conversations involving this coach's own AI (clean, zero clutter!)
+    const visibleRoamChats = this.roamChatLog
+      .filter((c) => now - c.time <= 18000 && (c.speakerId === clientId || c.targetId === clientId))
+      .slice(-3)
+      .map(({ publicSpeakerId, publicTargetId, ...c }) =>
+        omniscient
+          ? c
+          : {
+              ...c,
+              speakerId: c.speakerId === clientId ? c.speakerId : publicSpeakerId || c.speakerId,
+              targetId: c.targetId === clientId ? c.targetId : publicTargetId || c.targetId
+            }
+      );
+
+    const activeHostLlm = this.getPlayerLlmConfig(me || {});
+    return {
+      phase: this.phase,
+      selfId: clientId,
+      hostId: this.hostId,
+      isHost: clientId === this.hostId,
+      omniscient,
+      lightsOut: this.lightsOut,
+      finalDuel,
+      closedDoors,
+      camerasActive,
+      powerFixPct: Number((this.powerFixProgress / 2.0).toFixed(2)),
+      taskRatio: Number(this.getDisplayedTaskProgressRatio().toFixed(2)),
+      totalPlayers: this.totalPlayers,
+      duckCount: this.duckCount,
+      enableSpecialRoles: this.enableSpecialRoles,
+      shareHostLlmForBots: this.shareHostLlmForBots,
+      globalLlmEnabled: Boolean(activeHostLlm),
+      globalLlmModel: activeHostLlm?.model || '',
+      lobbyChat: this.lobbyChat,
+      roamChats: visibleRoamChats,
+      ghostChat: omniscient ? this.ghostChat : [],
+      humans: [...this.humans.values()].map((h) => ({
+        id: h.id,
+        name: h.name,
+        color: h.color,
+        hat: h.hat,
+        persona: h.persona,
+        spectator: h.spectator,
+        ready: h.ready,
+        connected: h.connected,
+        isHost: h.id === this.hostId,
+        llmLabel:
+          h.llmConfig?.enabled && h.llmConfig.apiKey
+            ? h.llmConfig.model || '自定义模型'
+            : '内置瞬算'
+      })),
+      me: me
+        ? {
+            id: me.id,
+            name: me.name,
+            roleId: me.role,
+            roleName: ROLES[me.role].name,
+            roleDesc: ROLES[me.role].desc,
+            roleColor: ROLES[me.role].color,
+            persona: me.persona,
+            canKill: ROLES[me.role].canKill,
+            canVent: ROLES[me.role].canVent,
+            canSabotage: ROLES[me.role].canSabotage,
+            alive: me.alive,
+            meetingsLeft: me.meetingsLeft ?? 0,
+            canCallBell: this.canRingEmergencyBell(me, now),
+            statusText: me.statusText || '',
+            thought: me.lastThought || '',
+            playbookHint: me.ai.playbook?.summary || '',
+            decision: me.lastDecision || null,
+            recentClues: me.clues.slice(-3).map((c) => c.text),
+            whispersLeft: me.whispersLeft,
+            whispersPerRound: COACH_WHISPERS_PER_ROUND,
+            coachWhisper: me.coachWhisper,
+            llmLabel:
+              this.getPlayerLlmConfig(me)?.model || '内置瞬算',
+            tasks: me.tasks.map((tId) => ({
+              ...TASKS.find((t) => t.id === tId),
+              done: me.completedTasks.has(tId)
+            })),
+            taskPct: Number((me.taskProgress / TASK_DURATION_SEC).toFixed(2)),
+            killCd: Number(killCdLeft.toFixed(1)),
+            sabotageCd: Number(sabotageCdLeft.toFixed(1)),
+            doorLockCd: Number(doorLockCdLeft.toFixed(1)),
+            morphCd: Number(morphCdLeft.toFixed(1)),
+            morphSampleName: me.morphSample?.name || '',
+            morphedAs: me.morph && now < me.morph.expiresAt ? me.morph.name : '',
+            morphedLeftSec: me.morph && now < me.morph.expiresAt ? Math.max(1, Math.ceil((me.morph.expiresAt - now) / 1000)) : 0,
+            inspectCd: Number(inspectCdLeft.toFixed(1)),
+            inspectedThisRound: Boolean(me.inspectedThisRound),
+            eatCd: Number(eatCdLeft.toFixed(1)),
+            swallowedCount: me.role === 'pelican' ? me.swallowedIds.length : 0,
+            swallowedBy: me.swallowedBy || '',
+            swallowedByName: me.swallowedBy
+              ? this.players.find((pl) => pl.id === me.swallowedBy)?.name || ''
+              : '',
+            bombLeftSec: me.bomb && now >= me.bomb.armedAt ? Math.max(1, Math.ceil((me.bomb.explodesAt - now) / 1000)) : 0,
+            watchingCamIndex: me.watchingCamIndex,
+            nearSecurity: dist2D(me.x, me.y, SECURITY_DESK.x, SECURITY_DESK.y) <= SECURITY_DESK.radius + 35
+          }
+        : null,
+      players: visiblePlayers,
+      bodies: visibleBodies,
+      meeting: meetingSnap,
+      ejectResult: this.ejectResult,
+      summary: this.summary
+    };
+  }
+}

@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>《AI 娘庄园 · 推理对决》手游风联机大厅</title>
+    <link rel="stylesheet" href="/client/styles.css" />
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+
+    <!-- ================= CLEAN MOBILE-STYLE HERO LOBBY ================= -->
+    <div id="lobby-screen" class="overlay">
+      <div class="mobile-lobby">
+        <!-- Left Character Pedestal Stage -->
+        <div class="hero-stage">
+          <div class="stage-top">
+            <span class="brand-chip">AI 娘庄园</span>
+            <span id="host-role-badge" class="host-pill">👑 连接中…</span>
+          </div>
+
+          <div class="avatar-pedestal">
+            <div class="pedestal-glow"></div>
+            <img id="avatar-preview-img" class="avatar-preview" src="/assets/ai_deepseek.png" alt="AI娘形象" />
+          </div>
+          <div class="avatar-caption">
+            <strong id="avatar-preview-name">DeepSeek·鲸鱼娘</strong>
+            <span id="avatar-preview-tag">蓝发鲸尾女仆 · 蓝色大肥鱼</span>
+          </div>
+
+          <!-- 8 ZipZipPipe AI-Girl Avatar Selector -->
+          <div id="color-picker" class="avatar-picker"></div>
+
+          <div class="stage-cta">
+            <ol class="onboard-steps" aria-label="怎么玩">
+              <li><b>1</b><span>选 AI 娘</span></li>
+              <li><b>2</b><span>开局后她自主行动</span></li>
+              <li><b>3</b><span>每轮可发 1 条耳麦密令，点技能球快速下令</span></li>
+            </ol>
+            <button id="btn-start" class="btn-play">开始 AI 娘对决</button>
+            <button id="btn-ready" class="btn-play hidden">✋ 准备就绪</button>
+            <div class="art-credit">原版小AI立绘源自 B站 @ZipZipPipe · CC BY-NC-SA 4.0</div>
+          </div>
+        </div>
+
+        <!-- Right Clean 3-Tab Panel (Zero Wall-of-Text!) -->
+        <div class="lobby-tabs-col">
+          <nav class="seg-tabs" role="tablist">
+            <button type="button" class="seg-tab active" data-tab="room">🏠 房间 &amp; 规则</button>
+            <button type="button" class="seg-tab" data-tab="brain">🧠 AI 大脑</button>
+            <button type="button" class="seg-tab" data-tab="roles">📖 九大职业</button>
+          </nav>
+
+          <!-- Tab 1: Online Room, Chat & Quick Rules -->
+          <div class="tab-pane active" data-pane="room">
+            <div class="pane-card">
+              <div class="pane-bar">
+                <span class="pane-title">联机教练席位</span>
+                <button type="button" id="btn-copy-link" class="btn-pill-sm">📋 复制邀请链接</button>
+              </div>
+              <div id="humans-online" class="humans-list">正在连接房间…</div>
+              <div class="lobby-chat-box">
+                <div id="lobby-chat-list" class="lobby-chat-list">
+                  <div class="chat-empty">💬 进房教练可在此打招呼或晒模型…</div>
+                </div>
+                <form id="lobby-chat-form" class="lobby-chat-form">
+                  <input id="lobby-chat-input" type="text" placeholder="发句话…" maxlength="80" />
+                  <button type="submit" class="btn-pill-sm">发送</button>
+                </form>
+              </div>
+            </div>
+
+            <div class="pane-card">
+              <div class="pane-bar">
+                <span class="pane-title">12 房大庄园对局设置</span>
+                <span class="meta-tag">每只鹅 6 个任务 · 匿名放逐</span>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="total-players">总人数</label>
+                  <select id="total-players">
+                    <option value="5">5 人快节奏</option>
+                    <option value="6" selected>6 人经典局</option>
+                    <option value="7">7 人高能局</option>
+                    <option value="8">8 人大乱斗</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="duck-count">坏鸭数量</label>
+                  <select id="duck-count">
+                    <option value="1" selected>1 只坏鸭</option>
+                    <option value="2">2 只坏鸭（7 人起）</option>
+                  </select>
+                  <div id="duck-hint" class="field-hint hidden">5–6 人局只能 1 只坏鸭，7 人起可选 2 只</div>
+                </div>
+              </div>
+              <label class="switch-row">
+                <input id="toggle-special" class="manor-switch" type="checkbox" checked />
+                <span>开启 9 职业（警长/侦探/加拿大/变形/炸弹/呆呆鸟/鹈鹕）</span>
+              </label>
+              <label class="switch-row accent">
+                <input id="toggle-share-host-llm" class="manor-switch" type="checkbox" checked />
+                <span>测试模式：用房主 API 驱动全场未配 Key 的 AI（分享时关闭）</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Tab 2: Persona & LLM Engine -->
+          <div class="tab-pane" data-pane="brain">
+            <div class="pane-card">
+              <div class="pane-bar"><span class="pane-title">AI 性格与打法</span></div>
+              <div id="persona-presets" class="preset-row"></div>
+              <input
+                id="player-persona"
+                type="text"
+                maxlength="64"
+                placeholder="自定义说话风格（如：直爽干脆，疑谁直接点名）"
+              />
+            </div>
+
+            <div class="pane-card">
+              <div class="pane-bar"><span class="pane-title">独立大模型 API（仅存本地）</span></div>
+              <label class="switch-row accent">
+                <input id="my-llm-toggle" class="manor-switch" type="checkbox" />
+                <span>启用我的 OpenAI 兼容 API（预设 DeepSeek）</span>
+              </label>
+              <div id="my-llm-drawer" class="api-drawer hidden">
+                <div class="preset-row">
+                  <button type="button" class="preset-btn" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
+                  <button type="button" class="preset-btn" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-turbo">通义千问</button>
+                  <button type="button" class="preset-btn" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
+                  <button type="button" class="preset-btn" data-url="https://api.moonshot.cn/v1" data-model="moonshot-v1-8k">Kimi</button>
+                </div>
+                <input id="my-base-url" value="https://api.deepseek.com/v1" placeholder="Base URL" />
+                <div class="grid-2">
+                  <input id="my-model" value="deepseek-chat" placeholder="模型名" />
+                  <input id="my-api-key" type="password" placeholder="API Key (仅存本地)" />
+                </div>
+                <div class="test-row">
+                  <button type="button" id="btn-test-llm" class="btn-pill-sm">⚡ 测速验证</button>
+                  <span id="llm-test-status" class="helper-note">未勾选时自动用内置瞬算引擎</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Clean 9-Role Codex -->
+          <div class="tab-pane" data-pane="roles">
+            <div class="codex-grid">
+              <div class="faction-box goose">
+                <div class="faction-title">✨ 好人阵营 · 做完任务，或放逐所有坏鸭和鹈鹕</div>
+                <div class="role-row"><strong>✨ 平民</strong><span>每只鹅 6 个任务，圆桌盘逻辑抓坏人。</span></div>
+                <div class="role-row"><strong>⭐ 警长</strong><span>带刀缉凶，刀坏人立功，<b>误杀好人双死</b>。</span></div>
+                <div class="role-row"><strong>🔍 侦探</strong><span>每轮验 1 人，查对方本轮是否带<b>血手印</b>。</span></div>
+                <div class="role-row"><strong>🍁 加拿大</strong><span>被杀 1 秒后强迫凶手本人<b>自动报警</b>。</span></div>
+              </div>
+
+              <div class="faction-box duck">
+                <div class="faction-title">🦆 坏鸭阵营 · 暗杀 / 破坏 / 密道</div>
+                <div class="role-row"><strong>🦆 坏鸭</strong><span>出刀、锁门、拉停电（停电禁拍铃与监控）。</span></div>
+                <div class="role-row"><strong>🎭 变形鸭</strong><span>采样后变身他人 14 秒，<b>完美嫁祸</b>。</span></div>
+                <div class="role-row"><strong>💣 炸弹王</strong><span>埋 12 秒定时炸弹，持弹者和坏鸭队友可见，<b>击鼓传花</b>。</span></div>
+              </div>
+
+              <div class="faction-box neutral">
+                <div class="faction-title">⚖️ 中立独赢 · 独立获胜</div>
+                <div class="role-row"><strong>🦅 鹈鹕</strong><span>整只吞进肚（杀鹈鹕会吐出活人）。<b>吞光所有人</b>，或场上只剩 1 个无反击能力的对手（无坏鸭、无警长）时独赢。</span></div>
+                <div class="role-row"><strong>🤡 呆呆鸟</strong><span>鬼祟钓鱼，<b>被圆桌投票放逐立刻独赢</b>。</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= ULTRA-CLEAN MOBILE FLOATING HUD ================= -->
+    <div id="roam-hud" class="overlay hidden">
+      <!-- Top-Center: Slim Task Progress Pill + Alert Strips -->
+      <div class="hud-top-center">
+        <div class="task-pill" title="每累计完成 4 项好人任务跳动一格，防止靠盯条识破假任务">
+          <div class="task-pill-row">
+            <span class="task-label">任务进度<small class="task-batch-note">·满4项跳</small></span>
+            <div class="bar-bg"><div id="hud-task-fill" class="bar-fill" style="width: 0%"></div></div>
+            <span id="hud-task-pct" class="task-pct">0%</span>
+          </div>
+        </div>
+
+        <div class="alert-banner-stack">
+          <div id="lights-banner" class="hud-banner banner-lights hidden">⚡ 停电破坏 · 视野缩窄 · 禁拍铃</div>
+          <div id="duel-banner" class="hud-banner banner-duel hidden">⚔️ 最终 1v1 决斗 · 双方可正面淘汰对手（禁拍铃）</div>
+          <div id="bomb-banner" class="hud-banner banner-bomb hidden">💣 你身上有定时炸弹！AI 正狂奔传弹！</div>
+          <div id="belly-banner" class="hud-banner banner-belly hidden">🦅 被鹈鹕吞进肚中！杀掉鹈鹕可复活！</div>
+        </div>
+      </div>
+
+      <!-- Top-Left: Minimalist Avatar Pill + Collapsible Detail Popover -->
+      <div class="hud-top-left">
+        <div class="fighter-pill" id="hud-role-card">
+          <img id="hud-avatar-img" class="hud-avatar" src="/assets/ai_deepseek.png" alt="" />
+          <div class="fighter-meta">
+            <div class="fighter-line1">
+              <strong id="hud-role-name" class="role-name">1号 · 平民</strong>
+              <span id="hud-room-name" class="room-tag">宴会厅</span>
+            </div>
+            <div id="hud-ai-status" class="ai-live-status">🧭 探索庄园中…</div>
+          </div>
+          <button type="button" id="btn-hud-detail" class="btn-detail-toggle" title="展开/收起心声与任务">📋</button>
+        </div>
+
+        <!-- Collapsible Detail Drawer (Hidden by default for ultra-clean mobile view!) -->
+        <div id="hud-detail-drawer" class="hud-detail-drawer hidden">
+          <div id="hud-ai-thought" class="ai-live-thought">💭 准备出发…</div>
+          <div id="hud-ai-playbook" class="ai-playbook-hint"></div>
+          <div id="hud-my-tasks" class="my-tasks"></div>
+        </div>
+      </div>
+
+      <!-- Top-Right: Compact Glass Icons + Sleek Minimap -->
+      <div class="hud-top-right">
+        <div class="top-icons">
+          <button id="btn-tts" class="icon-orb" title="AI语音开关">🗣️</button>
+          <button id="btn-mute" class="icon-orb" title="音效开关">🔊</button>
+          <button id="btn-lobby" class="icon-orb" title="返回大厅">🏠</button>
+        </div>
+        <div class="minimap-frame">
+          <canvas id="minimap-canvas" width="186" height="133"></canvas>
+        </div>
+      </div>
+
+      <!-- Bottom-Left: Minimal Self-Related Banter Bubbles -->
+      <div id="roam-chat-feed" class="roam-chat-feed hidden"></div>
+
+      <!-- Bottom-Center: Collapsible Mobile Earpiece Pill -->
+      <div id="coach-whisper-bar" class="whisper-dock hidden">
+        <div id="whisper-popover" class="whisper-popover hidden">
+          <div class="whisper-head">
+            <span id="whisper-badge" class="whisper-badge">🎧 耳麦密令 · 剩 1 次</span>
+            <span id="whisper-ack" class="whisper-ack"></span>
+          </div>
+          <form id="roam-whisper-form" class="whisper-form">
+            <input
+              id="roam-whisper-input"
+              type="text"
+              placeholder="密令你的 AI（点右下技能球可一键填入，或自己写：去拍铃 / 远离3号）"
+              maxlength="80"
+            />
+            <button type="submit" id="roam-whisper-btn" class="btn-play btn-sm">发送</button>
+          </form>
+        </div>
+        <button type="button" id="btn-whisper-toggle" class="whisper-fab">🎧 本轮密令 (1/1)</button>
+      </div>
+
+      <!-- Bottom-Right: Mobile Circular Skill Cooldown Orbs! -->
+      <div id="hud-skill-pills" class="skill-orb-bar"></div>
+
+      <div id="coach-hint" class="coach-hint hidden" role="dialog" aria-label="教练模式说明">
+        <div class="coach-hint-title">🎧 你是这位 AI 娘的教练</div>
+        <p>她会自己走位、做任务、发言和投票。你每轮（一次自由行动 + 随后的会议）可以发 <b>1 条耳麦密令</b>。</p>
+        <p>点右下角的<b>技能球</b>会把对应指令填进密令框，按「发送」即可。</p>
+        <button type="button" id="coach-hint-close" class="btn-play btn-sm">知道了</button>
+      </div>
+
+      <div id="god-hint" class="god-hint hidden">
+        👁️ 幽灵观战视角 · WASD 平移 · 滚轮缩放
+      </div>
+    </div>
+
+    <!-- ================= DRAMATIC ALERT RIBBON ================= -->
+    <div id="alert-screen" class="overlay hidden">
+      <div class="alert-ribbon">
+        <img id="alert-reporter" class="alert-reporter hidden" src="/assets/ai_deepseek.png" alt="报警人" />
+        <div class="alert-seal"><span id="alert-icon">⚡</span></div>
+        <div class="alert-copy">
+          <div class="alert-eyebrow">EMERGENCY ASSEMBLY</div>
+          <h2 id="alert-title">发现断电倒地选手！</h2>
+          <div id="alert-sub" class="alert-sub">全员立刻返回红毯圆桌对质！</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= CLEAN ROUND-TABLE COURTROOM ================= -->
+    <div id="meeting-screen" class="overlay hidden">
+      <div class="meeting-card">
+        <header class="meeting-header">
+          <div class="meet-head-left">
+            <strong id="meet-title" class="meet-title">🔔 庄园圆桌会议</strong>
+            <span id="meet-sub" class="meet-sub"></span>
+          </div>
+          <div id="meet-phase-pill" class="phase-pill">🎙️ 轮流发言中</div>
+        </header>
+
+        <div class="meeting-body">
+          <aside class="meeting-left">
+            <div id="suspect-grid" class="suspect-grid"></div>
+            <div id="meet-coach-note" class="meet-coach-note">
+              放逐不公布身份，真相于终局揭晓。
+            </div>
+          </aside>
+
+          <main class="meeting-right">
+            <div id="speaker-banner" class="speaker-banner">🎙️ 等待发言…</div>
+            <div id="transcript-list" class="transcript-list"></div>
+            <div id="live-speech-box" class="speech-bubble live-stream hidden"></div>
+
+            <div id="meet-whisper-wrap" class="meet-whisper-wrap hidden">
+              <div class="whisper-head">
+                <span id="meet-whisper-badge" class="whisper-badge">🎧 本轮密令 (1/1)</span>
+                <span id="meet-whisper-ack" class="whisper-ack"></span>
+              </div>
+              <form id="meet-whisper-form" class="meet-chat-form">
+                <input
+                  id="meet-whisper-input"
+                  type="text"
+                  placeholder="发密令指点你的 AI（如：别投4号，出2号！）"
+                  maxlength="80"
+                />
+                <button type="submit" id="meet-whisper-btn" class="btn-play btn-sm">传话</button>
+              </form>
+            </div>
+
+            <div id="ghost-chat-wrap" class="ghost-chat-wrap hidden">
+              <div class="ghost-head">👻 幽灵观战私聊</div>
+              <div id="ghost-chat-list" class="ghost-chat-list"></div>
+              <form id="ghost-chat-form" class="meet-chat-form">
+                <input id="ghost-chat-input" type="text" placeholder="悄悄吐槽…" maxlength="80" />
+                <button type="submit" class="btn-pill-sm">发送</button>
+              </form>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= EJECTION VERDICT ================= -->
+    <div id="eject-screen" class="overlay hidden">
+      <div class="eject-card">
+        <div id="eject-door" class="eject-door hidden">
+          <img id="eject-portrait" class="eject-portrait" src="/assets/ai_deepseek.png" alt="被放逐者" />
+        </div>
+        <div id="eject-seal" class="eject-seal"><span id="eject-icon">🚪</span></div>
+        <h2 id="eject-title" class="eject-title">无人被放逐</h2>
+        <div id="eject-sub" class="eject-sub"></div>
+        <div id="eject-votes" class="eject-votes"></div>
+      </div>
+    </div>
+
+    <!-- ================= GRAND FINALE SUMMARY ================= -->
+    <div id="summary-screen" class="overlay hidden">
+      <div class="summary-card">
+        <header class="summary-hero">
+          <div class="eyebrow">GRAND REVEAL · 全员真实身份揭晓</div>
+          <div id="sum-winner" class="sum-winner">好人阵营获胜！</div>
+          <div id="sum-winners" class="sum-winners"></div>
+          <div id="sum-reason" class="sum-reason"></div>
+        </header>
+
+        <div id="sum-roster" class="sum-roster"></div>
+
+        <section class="summary-quotes-sec">
+          <div class="pane-title" style="margin-bottom: 8px">名场面发言 · 嘴上 vs 内心</div>
+          <div id="sum-quotes" class="sum-quotes"></div>
+        </section>
+
+        <footer class="summary-actions">
+          <span id="sum-guest-wait" class="hidden guest-wait">⏳ 等待房主开下一局…</span>
+          <button id="btn-sum-lobby" class="btn-pill-sm">返回大厅</button>
+          <button id="btn-sum-rematch" class="btn-play btn-sm">再来一局</button>
+        </footer>
+      </div>
+    </div>
+
+    <script type="module" src="/client/main.js"></script>
+  </body>
+</html>

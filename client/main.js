@@ -1,0 +1,1259 @@
+import { isDuckRole, KILL_SOUND_RANGE, PERSONA_PRESETS, PLAYER_COLORS } from '../shared/protocol.js';
+import { getCharacterUrl, getSkinByColor } from './assets.js';
+import { ManorAudio } from './audio.js';
+import { ManorRenderer2D } from './renderer2d.js';
+
+const STORAGE_LLM = 'manor_goose_duck_my_llm_v2';
+const STORAGE_PERSONA = 'manor_goose_duck_persona_v2';
+const STORAGE_SID = 'manor_goose_duck_sid_v1';
+const STORAGE_COACH_HINT = 'manor_goose_duck_coach_hint_v1';
+
+const renderer = new ManorRenderer2D(
+  document.getElementById('game-canvas'),
+  document.getElementById('minimap-canvas')
+);
+const audio = new ManorAudio();
+
+const els = {
+  lobby: document.getElementById('lobby-screen'),
+  hostRoleBadge: document.getElementById('host-role-badge'),
+  roamHud: document.getElementById('roam-hud'),
+  alertScreen: document.getElementById('alert-screen'),
+  meetingScreen: document.getElementById('meeting-screen'),
+  ejectScreen: document.getElementById('eject-screen'),
+  summaryScreen: document.getElementById('summary-screen'),
+  avatarPreviewImg: document.getElementById('avatar-preview-img'),
+  avatarPreviewName: document.getElementById('avatar-preview-name'),
+  avatarPreviewTag: document.getElementById('avatar-preview-tag'),
+  colorPicker: document.getElementById('color-picker'),
+  personaPresets: document.getElementById('persona-presets'),
+  playerPersona: document.getElementById('player-persona'),
+  myLlmToggle: document.getElementById('my-llm-toggle'),
+  myLlmDrawer: document.getElementById('my-llm-drawer'),
+  myBaseUrl: document.getElementById('my-base-url'),
+  myModel: document.getElementById('my-model'),
+  myApiKey: document.getElementById('my-api-key'),
+  btnTestLlm: document.getElementById('btn-test-llm'),
+  llmTestStatus: document.getElementById('llm-test-status'),
+  totalPlayers: document.getElementById('total-players'),
+  duckCount: document.getElementById('duck-count'),
+  toggleSpecial: document.getElementById('toggle-special'),
+  toggleShareHostLlm: document.getElementById('toggle-share-host-llm'),
+  btnStart: document.getElementById('btn-start'),
+  btnReady: document.getElementById('btn-ready'),
+  btnCopyLink: document.getElementById('btn-copy-link'),
+  humansOnline: document.getElementById('humans-online'),
+  lobbyChatList: document.getElementById('lobby-chat-list'),
+  lobbyChatForm: document.getElementById('lobby-chat-form'),
+  lobbyChatInput: document.getElementById('lobby-chat-input'),
+  hudTaskPct: document.getElementById('hud-task-pct'),
+  hudTaskFill: document.getElementById('hud-task-fill'),
+  hudAvatarImg: document.getElementById('hud-avatar-img'),
+  hudRoleName: document.getElementById('hud-role-name'),
+  hudRoomName: document.getElementById('hud-room-name'),
+  hudSkillPills: document.getElementById('hud-skill-pills'),
+  hudAiStatus: document.getElementById('hud-ai-status'),
+  hudDetailDrawer: document.getElementById('hud-detail-drawer'),
+  btnHudDetail: document.getElementById('btn-hud-detail'),
+  hudAiThought: document.getElementById('hud-ai-thought'),
+  hudAiPlaybook: document.getElementById('hud-ai-playbook'),
+  hudMyTasks: document.getElementById('hud-my-tasks'),
+  lightsBanner: document.getElementById('lights-banner'),
+  duelBanner: document.getElementById('duel-banner'),
+  bombBanner: document.getElementById('bomb-banner'),
+  bellyBanner: document.getElementById('belly-banner'),
+  roamChatFeed: document.getElementById('roam-chat-feed'),
+  coachWhisperBar: document.getElementById('coach-whisper-bar'),
+  whisperPopover: document.getElementById('whisper-popover'),
+  btnWhisperToggle: document.getElementById('btn-whisper-toggle'),
+  whisperBadge: document.getElementById('whisper-badge'),
+  whisperAck: document.getElementById('whisper-ack'),
+  roamWhisperForm: document.getElementById('roam-whisper-form'),
+  roamWhisperInput: document.getElementById('roam-whisper-input'),
+  roamWhisperBtn: document.getElementById('roam-whisper-btn'),
+  godHint: document.getElementById('god-hint'),
+  btnTts: document.getElementById('btn-tts'),
+  btnMute: document.getElementById('btn-mute'),
+  btnLobby: document.getElementById('btn-lobby'),
+  alertIcon: document.getElementById('alert-icon'),
+  alertTitle: document.getElementById('alert-title'),
+  alertSub: document.getElementById('alert-sub'),
+  meetTitle: document.getElementById('meet-title'),
+  meetSub: document.getElementById('meet-sub'),
+  meetPhasePill: document.getElementById('meet-phase-pill'),
+  suspectGrid: document.getElementById('suspect-grid'),
+  speakerBanner: document.getElementById('speaker-banner'),
+  transcriptList: document.getElementById('transcript-list'),
+  liveSpeechBox: document.getElementById('live-speech-box'),
+  meetWhisperWrap: document.getElementById('meet-whisper-wrap'),
+  meetWhisperBadge: document.getElementById('meet-whisper-badge'),
+  meetWhisperAck: document.getElementById('meet-whisper-ack'),
+  meetWhisperForm: document.getElementById('meet-whisper-form'),
+  meetWhisperInput: document.getElementById('meet-whisper-input'),
+  meetWhisperBtn: document.getElementById('meet-whisper-btn'),
+  ghostChatWrap: document.getElementById('ghost-chat-wrap'),
+  ghostChatList: document.getElementById('ghost-chat-list'),
+  ghostChatForm: document.getElementById('ghost-chat-form'),
+  ghostChatInput: document.getElementById('ghost-chat-input'),
+  ejectIcon: document.getElementById('eject-icon'),
+  ejectTitle: document.getElementById('eject-title'),
+  ejectSub: document.getElementById('eject-sub'),
+  ejectVotes: document.getElementById('eject-votes'),
+  btnSumLobby: document.getElementById('btn-sum-lobby'),
+  btnSumRematch: document.getElementById('btn-sum-rematch'),
+  sumGuestWait: document.getElementById('sum-guest-wait'),
+  sumWinners: document.getElementById('sum-winners'),
+  duckHint: document.getElementById('duck-hint'),
+  alertReporter: document.getElementById('alert-reporter'),
+  ejectSeal: document.getElementById('eject-seal'),
+  ejectDoor: document.getElementById('eject-door'),
+  ejectPortrait: document.getElementById('eject-portrait'),
+  coachHint: document.getElementById('coach-hint'),
+  coachHintClose: document.getElementById('coach-hint-close')
+};
+
+// Exact phrases agreed with the server's whisper interpreter (contract item 2) — do not reword.
+const ORB_PHRASE = {
+  kill: '找机会刀落单的人',
+  lights: '现在拉闸停电',
+  door: '锁门困住落单的人',
+  bell: '去拍铃开会',
+  bomb: '给落单的人埋炸弹',
+  morph: '变形成别人去嫁祸',
+  inspect: '去验最可疑的人',
+  swallow: '找落单的人吞掉',
+  tasks: '专心做任务'
+};
+
+const ROAM_INTENT_TAG = {
+  buddy_up: '🤝抱团',
+  escort_task: '🛡️放风',
+  check_alibi: '🔎对账',
+  warn_suspect: '⚠️提醒',
+  watch_cams: '📺监控',
+  split_search: '🧭分工',
+  keep_distance: '🚪避嫌',
+  lure_isolate: '🎭邀约',
+  rally_bell: '🔔摇人',
+  power_team: '⚡修灯',
+  team: '🤝抱团',
+  vouch: '🛡️放风',
+  power: '⚡修灯',
+  accuse: '🚪避嫌',
+  reply: '↩️回应'
+};
+
+let ws = null;
+let clientId = null;
+let latestState = null;
+let myColor = PLAYER_COLORS[0].hex;
+let whisperOpen = false;
+let detailOpen = false;
+let lastTranscriptKey = '';
+let lastSuspectGridKey = '';
+let lastEjectKey = '';
+let lastMyTasksKey = '';
+let lastSkillPillsKey = '';
+let lastHumansOnlineKey = '';
+let lastLobbyChatKey = '';
+let lastRoamChatKey = '';
+let lastGhostChatKey = '';
+let lastAlertKey = '';
+let coachHintChecked = false;
+let spokenIds = new Set();
+let lastSummaryAt = 0;
+const keys = new Set();
+
+function send(msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+function getSessionId() {
+  try {
+    let sid = sessionStorage.getItem(STORAGE_SID);
+    if (!sid) {
+      sid = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      sessionStorage.setItem(STORAGE_SID, sid);
+    }
+    return sid;
+  } catch {
+    return `u_${Math.random().toString(36).slice(2, 9)}`;
+  }
+}
+
+function loadMyLlm() {
+  try {
+    const raw = localStorage.getItem(STORAGE_LLM);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return {
+    enabled: false,
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    apiKey: ''
+  };
+}
+
+let myLlm = loadMyLlm();
+let myPersona = loadMyPersona();
+
+function loadMyPersona() {
+  try {
+    const saved = localStorage.getItem(STORAGE_PERSONA);
+    if (saved && saved.trim()) return saved.trim().slice(0, 64);
+  } catch {
+    // ignore
+  }
+  return PERSONA_PRESETS[0].style;
+}
+
+function saveMyLlm() {
+  try {
+    localStorage.setItem(STORAGE_LLM, JSON.stringify(myLlm));
+    localStorage.setItem(STORAGE_PERSONA, myPersona);
+  } catch {
+    // ignore
+  }
+}
+
+function syncHuman() {
+  saveMyLlm();
+  const skinName = getSkinByColor(myColor).name.split('·')[0] || 'AI娘';
+  send({
+    type: 'update_human',
+    config: {
+      name: skinName,
+      color: myColor,
+      hat: 'none',
+      persona: myPersona,
+      llmConfig: myLlm
+    }
+  });
+}
+
+function syncLobbyRules() {
+  if (!latestState?.isHost) return;
+  send({
+    type: 'update_lobby',
+    settings: {
+      totalPlayers: Number(els.totalPlayers.value || 6),
+      duckCount: Number(els.duckCount.value || 1),
+      enableSpecialRoles: els.toggleSpecial.checked,
+      shareHostLlmForBots: els.toggleShareHostLlm.checked
+    }
+  });
+}
+
+// 5–6 player games are 1-duck only on the server; grey the option instead of silently rewriting it.
+// Returns true when the selection had to be corrected.
+function syncDuckOption() {
+  const allow = Number(els.totalPlayers.value || 6) >= 7;
+  const opt2 = els.duckCount.querySelector('option[value="2"]');
+  if (opt2) opt2.disabled = !allow;
+  els.duckHint?.classList.toggle('hidden', allow);
+  if (!allow && els.duckCount.value === '2') {
+    els.duckCount.value = '1';
+    return true;
+  }
+  return false;
+}
+
+function esc(s) {
+  return String(s || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function renderColorPicker() {
+  const skin = getSkinByColor(myColor);
+  if (els.avatarPreviewImg) els.avatarPreviewImg.src = getCharacterUrl(myColor);
+  if (els.avatarPreviewName) els.avatarPreviewName.textContent = skin.name;
+  if (els.avatarPreviewTag) els.avatarPreviewTag.textContent = skin.tag || '';
+
+  els.colorPicker.innerHTML = PLAYER_COLORS.map(
+    (c) =>
+      `<button type="button" class="avatar-choice ${c.hex === myColor ? 'active' : ''}" data-color="${c.hex}" title="${c.name}"><img src="${getCharacterUrl(c.hex)}" alt="${c.name}" /></button>`
+  ).join('');
+  for (const btn of els.colorPicker.querySelectorAll('.avatar-choice')) {
+    btn.addEventListener('click', () => {
+      myColor = btn.dataset.color;
+      renderColorPicker();
+      syncHuman();
+    });
+  }
+}
+
+function renderPersonaPresets() {
+  els.personaPresets.innerHTML = PERSONA_PRESETS.map(
+    (p) =>
+      `<button type="button" class="preset-btn ${myPersona === p.style ? 'active' : ''}" data-style="${esc(p.style)}">${p.label}</button>`
+  ).join('');
+  for (const btn of els.personaPresets.querySelectorAll('.preset-btn')) {
+    btn.addEventListener('click', () => {
+      myPersona = btn.dataset.style;
+      els.playerPersona.value = myPersona;
+      renderPersonaPresets();
+      syncHuman();
+    });
+  }
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const sid = encodeURIComponent(getSessionId());
+  ws = new WebSocket(`${proto}//${location.host}/ws?sid=${sid}`);
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'welcome') {
+      clientId = msg.clientId;
+      if (msg.human) {
+        myColor = msg.human.color || myColor;
+        renderColorPicker();
+      }
+      syncHuman();
+    } else if (msg.type === 'event') {
+      handleEvent(msg.event);
+    } else if (msg.type === 'state') {
+      latestState = msg.state;
+      renderer.pushSnapshot(latestState, performance.now());
+      updateUI(latestState);
+    }
+  };
+  ws.onclose = () => setTimeout(connect, 1500);
+}
+
+function isEventAudible(ev, maxDist) {
+  if (!latestState || latestState.omniscient) return true;
+  if (typeof ev.x !== 'number' || typeof ev.y !== 'number') return true;
+  const selfEntity = latestState.players?.find((p) => p.id === clientId && p.visible);
+  if (!selfEntity) return false;
+  return Math.hypot(selfEntity.x - ev.x, selfEntity.y - ev.y) <= maxDist;
+}
+
+function handleEvent(ev) {
+  if (ev.type === 'meeting_alert') {
+    audio.stopSpeech();
+    audio.playAlarm();
+    lastTranscriptKey = '';
+    lastSuspectGridKey = '';
+    lastEjectKey = '';
+    spokenIds.clear();
+    els.transcriptList.innerHTML = '';
+    els.liveSpeechBox.classList.add('hidden');
+    els.alertIcon.textContent = ev.reason === 'body' ? '⚡' : '🔔';
+    const reporter = ev.reporterName || '有人';
+    els.alertTitle.textContent =
+      ev.reason === 'body'
+        ? `${reporter} 发现了 ${ev.victimName || '一名选手'} 断电倒地！`
+        : `${reporter} 拉响了庄园紧急铜铃！`;
+    els.alertSub.textContent = `事发地点：${ev.location || '庄园某处'} — 全员返回红毯圆桌对质！`;
+  } else if (ev.type === 'kill' || ev.type === 'sheriff_misfire') {
+    // Proximity-only kill SFX! Distant players across the manor hear NOTHING!
+    if (isEventAudible(ev, KILL_SOUND_RANGE)) {
+      audio.playKillSlash();
+      if (typeof ev.x === 'number') renderer.triggerKillFX(ev.x, ev.y, ev.color);
+    }
+  } else if (ev.type === 'morph_fx') {
+    // Server only sends this to viewers who could see it; ids may be aliases, so don't re-check them.
+    audio.playMorphPoof();
+    if (typeof ev.x === 'number') renderer.triggerMorphFX(ev.x, ev.y);
+  } else if (ev.type === 'inspect_fx') {
+    if (!ev.detectiveId || ev.detectiveId === clientId || latestState?.omniscient) {
+      audio.playInspectScan(Boolean(ev.hasBlood));
+      if (typeof ev.x === 'number') renderer.triggerInspectFX(ev.x, ev.y, Boolean(ev.hasBlood));
+    }
+  } else if (ev.type === 'bomb_planted') {
+    if (!ev.planterId || ev.planterId === clientId || latestState?.omniscient) {
+      audio.playBombPlant();
+    }
+  } else if (ev.type === 'bomb_armed') {
+    if (!ev.targetId || ev.targetId === clientId || latestState?.omniscient) {
+      audio.playBombPlant();
+    }
+  } else if (ev.type === 'bomb_passed') {
+    // Official hidden bomb rule: only the passer, the new recipient, or spectators hear bomb pass!
+    if (ev.fromId === clientId || ev.toId === clientId || latestState?.omniscient) {
+      audio.playBombPlant();
+    }
+  } else if (ev.type === 'bomb_exploded') {
+    if (isEventAudible(ev, KILL_SOUND_RANGE + 180)) {
+      audio.playExplosion();
+      if (typeof ev.x === 'number') renderer.triggerBombExplodeFX(ev.x, ev.y);
+    }
+  } else if (ev.type === 'pelican_swallow') {
+    audio.playSwallowGulp();
+    if (typeof ev.x === 'number') renderer.triggerSwallowFX(ev.x, ev.y);
+  } else if (ev.type === 'pelican_release') {
+    if (isEventAudible(ev, 650)) {
+      audio.playPelicanRelease();
+      if (typeof ev.x === 'number') renderer.triggerReleaseFX(ev.x, ev.y);
+    }
+  } else if (ev.type === 'door_locked') {
+    if (isEventAudible(ev, 650)) {
+      audio.playDoorSlam();
+      renderer.triggerDoorSlamFX();
+    }
+  } else if (ev.type === 'vent') {
+    // Server-filtered to actor + witnesses (contract item 3)
+    audio.playVent();
+  } else if (ev.type === 'lights_out') {
+    audio.playLightsOut();
+  } else if (ev.type === 'task_done' && ev.playerId === clientId) {
+    audio.playTaskDone();
+  } else if (ev.type === 'coach_whisper_sent' && ev.playerId === clientId) {
+    audio.playUiClick();
+  } else if (ev.type === 'meeting_speech') {
+    audio.playSpeechPop();
+  } else if (ev.type === 'vote_cast') {
+    audio.playVoteStamp();
+  } else if (ev.type === 'roam_resumed' || ev.type === 'match_ended') {
+    audio.stopSpeech();
+  }
+}
+
+function updateLobbyUI(state) {
+  const isHost = Boolean(state.isHost);
+  const meHuman = state.humans.find((h) => h.id === state.selfId);
+
+  els.hostRoleBadge.textContent = isHost ? '👑 你是房主（可调局数并开局）' : '🎧 联机教练（等待房主开局）';
+  els.hostRoleBadge.classList.toggle('is-host', isHost);
+
+  els.totalPlayers.disabled = !isHost;
+  els.duckCount.disabled = !isHost;
+  els.toggleSpecial.disabled = !isHost;
+  els.toggleShareHostLlm.disabled = !isHost;
+  if (!isHost) {
+    els.totalPlayers.value = String(state.totalPlayers);
+    els.duckCount.value = String(state.duckCount);
+    els.toggleSpecial.checked = Boolean(state.enableSpecialRoles);
+    els.toggleShareHostLlm.checked = Boolean(state.shareHostLlmForBots);
+  }
+  if (syncDuckOption() && isHost) syncLobbyRules();
+
+  const readyGuests = state.humans.filter((h) => !h.isHost);
+  const readyCount = readyGuests.filter((h) => h.ready).length;
+  els.btnStart.classList.toggle('hidden', !isHost);
+  els.btnReady.classList.toggle('hidden', isHost);
+  if (isHost) {
+    els.btnStart.textContent = readyGuests.length
+      ? `开始 AI 娘对决（就绪 ${readyCount}/${readyGuests.length}）`
+      : '开始 AI 娘对决';
+  } else if (meHuman) {
+    els.btnReady.textContent = meHuman.ready ? '✅ 已准备就绪（等待房主开局）' : '✋ 点击准备就绪';
+    els.btnReady.classList.toggle('ready-on', Boolean(meHuman.ready));
+  }
+
+  const humansKey = state.humans
+    .map((h) => `${h.id}:${h.name}:${h.color}:${h.hat}:${h.isHost}:${h.ready}:${h.llmLabel}`)
+    .join('|');
+  if (humansKey !== lastHumansOnlineKey) {
+    lastHumansOnlineKey = humansKey;
+    els.humansOnline.innerHTML =
+      `<div style="font-size:11px;color:#a8a29e;margin-bottom:5px">在线真人教练 (${state.humans.length}) · 空余席位由系统 AI 自动补满：</div>` +
+      `<div class="human-chips">` +
+      state.humans
+        .map((h) => {
+          const tag = h.isHost
+            ? '<span class="chip-tag host">👑 房主</span>'
+            : h.ready
+              ? '<span class="chip-tag ok">✅ 就绪</span>'
+              : '<span class="chip-tag wait">⏳ 未准备</span>';
+          return `<span class="human-chip">
+          <img class="mini-avatar" src="${getCharacterUrl(h.color)}" alt="" style="border-color:${h.color}" />
+          <span class="chip-text"><strong>${esc(h.name)}</strong><small>大脑：${esc(h.llmLabel || '内置瞬算')}</small></span>
+          ${tag}
+        </span>`;
+        })
+        .join('') +
+      `</div>`;
+  }
+
+  const chatKey = state.lobbyChat.map((c) => c.id).join(',');
+  if (chatKey !== lastLobbyChatKey) {
+    lastLobbyChatKey = chatKey;
+    els.lobbyChatList.innerHTML = state.lobbyChat.length
+      ? state.lobbyChat
+          .map(
+            (c) =>
+              `<div class="chat-line"><strong style="color:${c.color}">${esc(c.name)}</strong>：${esc(c.text)}</div>`
+          )
+          .join('')
+      : '<div class="chat-empty">💬 进房的教练们可以在这里打招呼、晒自己的模型再开局！</div>';
+    els.lobbyChatList.scrollTop = els.lobbyChatList.scrollHeight;
+  }
+}
+
+function updateUI(state) {
+  els.lobby.classList.toggle('hidden', state.phase !== 'lobby');
+  els.roamHud.classList.toggle('hidden', state.phase !== 'roam');
+  els.alertScreen.classList.toggle('hidden', state.phase !== 'alert');
+  els.meetingScreen.classList.toggle('hidden', state.phase !== 'discuss' && state.phase !== 'vote');
+  els.ejectScreen.classList.toggle('hidden', state.phase !== 'eject');
+  els.summaryScreen.classList.toggle('hidden', state.phase !== 'ended');
+
+  if (state.phase === 'lobby') {
+    updateLobbyUI(state);
+    return;
+  }
+  if (state.phase === 'roam') {
+    updateRoamHud(state);
+    return;
+  }
+  if (state.phase === 'alert') {
+    renderAlertReporter(state.meeting);
+    return;
+  }
+  if ((state.phase === 'discuss' || state.phase === 'vote') && state.meeting) {
+    updateMeetingUI(state);
+    return;
+  }
+  if (state.phase === 'eject' && state.ejectResult) {
+    renderEject(state.ejectResult);
+    return;
+  }
+  if (state.phase === 'ended' && state.summary) {
+    els.btnSumLobby.classList.toggle('hidden', !state.isHost);
+    els.btnSumRematch.classList.toggle('hidden', !state.isHost);
+    els.sumGuestWait.classList.toggle('hidden', Boolean(state.isHost));
+    if (state.summary.endedAt !== lastSummaryAt) {
+      lastSummaryAt = state.summary.endedAt;
+      renderSummary(state.summary);
+    }
+  }
+}
+
+function renderAlertReporter(m) {
+  const key = `${m?.reporterId || ''}|${m?.reporterColor || ''}`;
+  if (key === lastAlertKey) return;
+  lastAlertKey = key;
+  const show = Boolean(m?.reporterColor);
+  els.alertReporter.classList.toggle('hidden', !show);
+  if (show) {
+    els.alertReporter.src = getCharacterUrl(m.reporterColor);
+    els.alertReporter.style.borderColor = m.reporterColor;
+  }
+}
+
+function voterFaces(breakdown, targetId) {
+  return breakdown
+    .filter((b) => b.targetId === targetId)
+    .map(
+      (b) =>
+        `<img class="voter-face" src="${getCharacterUrl(b.voterColor)}" alt="" title="${esc(b.voterName)}" style="border-color:${b.voterColor}" />`
+    )
+    .join('');
+}
+
+function renderEject(r) {
+  const totals = r.voteTotals || [];
+  const breakdown = r.voteBreakdown || [];
+  const eKey = `${r.title}|${totals.map((v) => `${v.targetId}:${v.count}`).join(',')}`;
+  if (eKey === lastEjectKey) return;
+  lastEjectKey = eKey;
+  const showDoor = Boolean(r.ejected && r.victimColor);
+  // Re-adding the node restarts the "pushed out the door" CSS animation every ejection
+  els.ejectDoor.classList.add('hidden');
+  if (showDoor) {
+    els.ejectPortrait.src = getCharacterUrl(r.victimColor);
+    void els.ejectDoor.offsetWidth;
+    els.ejectDoor.classList.remove('hidden');
+  }
+  els.ejectSeal.classList.toggle('hidden', showDoor && r.roleId !== 'dodo');
+  els.ejectIcon.textContent = r.roleId === 'dodo' ? '🤡' : r.ejected ? '🚪' : '⚖️';
+  els.ejectTitle.textContent = r.title || '';
+  els.ejectSub.textContent = r.subtitle || '';
+  els.ejectVotes.innerHTML = totals
+    .map((v) => {
+      const faces = voterFaces(breakdown, v.targetId);
+      return `<div class="vote-chip"><strong style="color:${v.targetColor}">${esc(v.targetName)}</strong><span class="vote-count">${v.count} 票</span>${
+        faces ? `<span class="voter-faces">${faces}</span>` : ''
+      }</div>`;
+    })
+    .join('');
+}
+
+function updateWhisperWidgets(me) {
+  const canShow = Boolean(me && me.alive);
+  const left = Math.max(0, me?.whispersLeft ?? 0);
+  const per = me?.whispersPerRound ?? 1;
+  const used = Boolean(me && left <= 0);
+  const sent = me?.coachWhisper;
+  const label = used ? '✅ 密令已传达 · 下轮刷新' : `🎧 本轮密令 (${left}/${per})`;
+  const ack = sent
+    ? used
+      ? `${sent.ack || '已执行'}（“${sent.text}”）`
+      : `上轮密令：“${sent.text}”`
+    : '';
+
+  // Roam whisper floating dock
+  els.coachWhisperBar.classList.toggle('hidden', !canShow);
+  if (canShow) {
+    els.btnWhisperToggle.textContent = label;
+    els.btnWhisperToggle.classList.toggle('used', used);
+    els.whisperBadge.textContent = label;
+    els.whisperBadge.classList.toggle('used', used);
+    els.whisperAck.textContent = ack;
+    els.roamWhisperForm.classList.toggle('hidden', used);
+    els.whisperPopover.classList.toggle('hidden', !whisperOpen);
+  }
+
+  // Meeting whisper bar
+  els.meetWhisperWrap.classList.toggle('hidden', !canShow);
+  if (canShow) {
+    els.meetWhisperBadge.textContent = used ? label : `${label} · 可指点发言与投票`;
+    els.meetWhisperBadge.classList.toggle('used', used);
+    els.meetWhisperAck.textContent = ack;
+    els.meetWhisperForm.classList.toggle('hidden', used);
+  }
+}
+
+function cdOrb(ico, cdRaw, readyTxt, phrase) {
+  const cd = Math.ceil(cdRaw || 0);
+  return { ico, txt: cd > 0 ? `${cd}s` : readyTxt, cls: cd > 0 ? 'cooling' : 'ready', phrase };
+}
+
+function buildSkillOrbs(me) {
+  const orbs = [];
+  if (!me.alive || me.swallowedBy) return orbs;
+  if (me.canKill) {
+    const bomber = me.roleId === 'demolitionist';
+    const ico = bomber ? '💣' : me.roleId === 'sheriff' ? '⭐' : '🔪';
+    orbs.push(cdOrb(ico, me.killCd, '就绪', bomber ? ORB_PHRASE.bomb : ORB_PHRASE.kill));
+  }
+  if (me.roleId === 'morphling') {
+    if (me.morphedAs) orbs.push({ ico: '🎭', txt: `${me.morphedLeftSec}s`, cls: 'active', phrase: ORB_PHRASE.morph });
+    else if (!me.morphSampleName) orbs.push({ ico: '🧪', txt: '采样', cls: 'cooling', phrase: ORB_PHRASE.morph });
+    else orbs.push(cdOrb('🎭', me.morphCd, me.morphSampleName, ORB_PHRASE.morph));
+  }
+  if (me.roleId === 'detective') {
+    orbs.push(
+      me.inspectedThisRound
+        ? { ico: '🔍', txt: '已验', cls: 'cooling', phrase: ORB_PHRASE.inspect }
+        : cdOrb('🔍', me.inspectCd, '查验', ORB_PHRASE.inspect)
+    );
+  }
+  if (me.roleId === 'pelican') {
+    orbs.push(cdOrb('🦅', me.eatCd, '吞噬', ORB_PHRASE.swallow));
+    if (me.swallowedCount > 0) orbs.push({ ico: '🫄', txt: `${me.swallowedCount}人`, cls: 'active' });
+  }
+  if (isDuckRole(me.roleId)) {
+    orbs.push(cdOrb('⚡', me.sabotageCd, '停电', ORB_PHRASE.lights));
+    orbs.push(cdOrb('🚪', me.doorLockCd, '锁门', ORB_PHRASE.door));
+  } else {
+    orbs.push({ ico: '📋', txt: '做任务', cls: 'cooling', phrase: ORB_PHRASE.tasks });
+  }
+  orbs.push({ ico: '🔔', txt: `×${me.meetingsLeft ?? 0}`, cls: 'cooling', phrase: ORB_PHRASE.bell });
+  return orbs;
+}
+
+// Orbs are order shortcuts only while a whisper is available; otherwise they are display-only.
+function renderSkillOrbs(me, phase) {
+  const canOrder = Boolean(me.alive && !me.swallowedBy && (me.whispersLeft ?? 0) > 0 && phase === 'roam');
+  const orbs = buildSkillOrbs(me);
+  const key = `${canOrder}|${orbs.map((o) => `${o.ico}:${o.txt}:${o.cls}`).join('|')}`;
+  if (key === lastSkillPillsKey) return;
+  lastSkillPillsKey = key;
+  els.hudSkillPills.innerHTML = orbs
+    .map((o) => {
+      const click = canOrder && o.phrase;
+      const tip = click ? `点击填入密令：「${o.phrase}」` : o.phrase ? '本轮密令已用完，技能由 AI 自主释放' : '';
+      const attrs = click ? `role="button" tabindex="0" data-phrase="${esc(o.phrase)}"` : '';
+      return `<div class="skill-orb ${o.cls} ${click ? 'clickable' : 'locked'}" ${attrs} title="${esc(tip)}"><span class="orb-ico">${o.ico}</span><span class="orb-txt">${esc(o.txt)}</span></div>`;
+    })
+    .join('');
+}
+
+function prefillWhisper(phrase) {
+  audio.ensure();
+  audio.playUiClick();
+  els.roamWhisperInput.value = phrase;
+  whisperOpen = true;
+  els.whisperPopover?.classList.remove('hidden');
+  els.roamWhisperInput.focus();
+}
+
+function maybeShowCoachHint(me) {
+  if (coachHintChecked || !me?.alive) return;
+  coachHintChecked = true;
+  try {
+    if (localStorage.getItem(STORAGE_COACH_HINT)) return;
+  } catch {
+    // storage blocked: still show the hint once per page load
+  }
+  els.coachHint?.classList.remove('hidden');
+}
+
+function updateRoamHud(state) {
+  const pct = Math.round(state.taskRatio * 100);
+  els.hudTaskPct.textContent = `${pct}%`;
+  els.hudTaskFill.style.width = `${pct}%`;
+  els.lightsBanner.classList.toggle('hidden', !state.lightsOut);
+  if (els.duelBanner) els.duelBanner.classList.toggle('hidden', !state.finalDuel);
+  els.btnLobby.classList.toggle('hidden', !state.isHost);
+
+  const me = state.me;
+  const selfEntity = state.players.find((p) => p.id === state.selfId);
+  els.godHint.classList.toggle('hidden', !state.omniscient);
+  updateWhisperWidgets(me);
+
+  const chats = state.roamChats || [];
+  els.roamChatFeed.classList.toggle('hidden', chats.length === 0);
+  const rcKey = chats.map((c) => c.id).join(',');
+  if (rcKey !== lastRoamChatKey) {
+    lastRoamChatKey = rcKey;
+    els.roamChatFeed.innerHTML = chats
+      .map(
+        (c) =>
+          `<div class="roam-chat-item ${c.replyToId ? 'is-reply' : ''}" style="border-left-color:${c.color}">${
+            ROAM_INTENT_TAG[c.intent] ? `<span class="roam-intent-tag">${ROAM_INTENT_TAG[c.intent]}</span>` : ''
+          }<strong style="color:${c.color}">${esc(
+            c.speakerName
+          )}</strong>${
+            c.targetName ? `<span class="roam-chat-arrow"> → ${esc(c.targetName)}</span>` : ''
+          }<span class="roam-chat-room">[${esc(c.roomName)}]</span>：${esc(c.text)}</div>`
+      )
+      .join('');
+  }
+
+  if (me) {
+    if (els.hudAvatarImg && selfEntity) {
+      els.hudAvatarImg.src = getCharacterUrl(selfEntity.color);
+      els.hudAvatarImg.style.borderColor = me.roleColor;
+    }
+    els.hudRoleName.textContent = me.alive
+      ? `${me.name} · ${me.roleName}`
+      : `${me.name} · ${me.roleName} 👻`;
+    els.hudRoleName.style.color = me.roleColor;
+    els.hudRoomName.textContent = selfEntity?.roomName || '宴会厅';
+    els.hudRoomName.classList.toggle('hidden', !me.alive);
+    els.bombBanner.classList.toggle('hidden', !(me.alive && me.bombLeftSec > 0));
+    if (me.alive && me.bombLeftSec > 0) {
+      els.bombBanner.textContent = `💣 身上绑着定时炸弹（${me.bombLeftSec}s）！AI 正狂奔传弹！`;
+    }
+    els.bellyBanner.classList.toggle('hidden', !(me.alive && me.swallowedBy));
+    if (me.alive && me.swallowedBy) {
+      els.bellyBanner.textContent = `🦅 被鹈鹕（${me.swallowedByName || ''}）吞进肚中！杀掉它就能复活！`;
+    }
+
+    // Mobile-style circular skill orbs (bottom-right) — clickable order shortcuts
+    renderSkillOrbs(me, state.phase);
+    maybeShowCoachHint(me);
+
+    els.hudAiStatus.textContent = me.alive
+      ? me.swallowedBy
+        ? `🦅 困在鹈鹕（${me.swallowedByName || ''}）肚中，等待救援…`
+        : me.statusText || '🧭 AI 正在自主探索庄园…'
+      : '👻 你的 AI 已遇害，现在可以自由平移全图吃瓜！';
+    els.hudAiThought.textContent = me.thought ? me.thought : '💭 正在观察周围动静…';
+    els.hudAiPlaybook.textContent = me.playbookHint ? `🎭 ${me.playbookHint}` : '';
+
+    const myTasksKey = me.tasks.map((t) => `${t.id}:${t.done ? 1 : 0}`).join(',');
+    if (myTasksKey !== lastMyTasksKey) {
+      lastMyTasksKey = myTasksKey;
+      els.hudMyTasks.innerHTML = me.tasks
+        .map(
+          (t) =>
+            `<div class="task-row ${t.done ? 'done' : ''}">${t.done ? '✓' : t.icon} ${t.roomName} · ${t.label}</div>`
+        )
+        .join('');
+    }
+  } else {
+    els.bombBanner.classList.add('hidden');
+    els.bellyBanner.classList.add('hidden');
+    els.hudSkillPills.innerHTML = '';
+    lastSkillPillsKey = '';
+    els.hudRoleName.textContent = '👁️ 上帝吃瓜模式';
+    els.hudRoleName.style.color = '#fcd34d';
+    els.hudRoomName.textContent = '全庄园无迷雾';
+    els.hudAiStatus.textContent = '全员身份透明可见，安心围观各位教练的 AI 互飙演技！';
+    els.hudAiThought.textContent = '';
+    els.hudMyTasks.innerHTML = '';
+  }
+}
+
+function updateMeetingUI(state) {
+  const m = state.meeting;
+  const isVote = state.phase === 'vote';
+  els.meetTitle.textContent = m.reason === 'body' ? '⚡ 断电倒地案 · 圆桌对质' : '🔔 庄园紧急会议';
+  els.meetSub.textContent =
+    m.reason === 'body'
+      ? `报警人：${m.reporterName} · 被害者：${m.victimName} · 地点：${m.location}`
+      : `发起人：${m.reporterName}`;
+
+  els.meetPhasePill.textContent = isVote
+    ? m.votingBusy
+      ? `⚡ 全员 AI 并行定票中（剩 ${m.timeLeft}s）`
+      : `🗳️ AI 陆续落票中（剩 ${m.timeLeft}s）`
+    : '🎙️ AI 轮流辩论中';
+
+  const curSpeaker = state.players.find((p) => p.id === m.currentSpeakerId);
+  if (isVote) {
+    els.speakerBanner.textContent = m.votingBusy
+      ? '⚡ 全部 AI 发言完毕！正在综合全场证据并行定票…'
+      : '🗳️ 各位 AI 选手正在陆续落票，全员落票后立即公布放逐结果！';
+  } else if (curSpeaker) {
+    els.speakerBanner.textContent = `🎙️ 正在聆听【${curSpeaker.name}】发言${
+      m.liveSpeech ? '（实时流式输出中…）' : '…'
+    }`;
+  }
+
+  updateWhisperWidgets(state.me);
+
+  const gridKey = [
+    isVote ? 1 : 0,
+    m.currentSpeakerId || '',
+    m.votedIds.join(','),
+    ...state.players.map((p) => `${p.id}:${p.alive ? 1 : 0}:${p.talking ? 1 : 0}:${p.roleId}`)
+  ].join('|');
+
+  if (gridKey !== lastSuspectGridKey) {
+    lastSuspectGridKey = gridKey;
+    els.suspectGrid.innerHTML = state.players
+      .map((p) => {
+        const voted = m.votedIds.includes(p.id);
+        const isSpeaking = !isVote && m.currentSpeakerId === p.id;
+        const isMine = p.id === state.selfId;
+        const cls = `suspect-card ${p.alive ? '' : 'dead'} ${isSpeaking ? 'speaking' : ''} ${
+          isMine ? 'my-fighter' : ''
+        }`;
+        const roleBadge =
+          p.roleId !== 'unknown'
+            ? `<span style="font-size:11px;color:${
+                isDuckRole(p.roleId)
+                  ? '#fb7185'
+                  : p.roleId === 'pelican'
+                    ? '#c084fc'
+                    : p.roleId === 'dodo'
+                      ? '#fde047'
+                      : p.roleId === 'detective'
+                        ? '#34d399'
+                        : '#7dd3fc'
+              }">[${p.roleName}]</span>`
+            : '';
+        const statusText = !p.alive
+          ? '☠️ 已淘汰'
+          : p.id === m.reporterId
+            ? '📣 报警人'
+            : isSpeaking
+              ? '🎙️ 发言中…'
+              : voted
+                ? '✅ 已落票'
+                : isMine
+                  ? '🎧 我的 AI 选手'
+                  : '存活';
+        return `
+        <div class="${cls}">
+          <div style="display:flex;align-items:center;gap:7px">
+            <img class="mini-avatar" src="${getCharacterUrl(p.color)}" alt="" style="border-color:${p.color}" />
+            <strong style="font-size:13px">${p.talking ? '🎙️ ' : ''}${esc(p.name)}</strong>
+            ${roleBadge}
+          </div>
+          <div style="font-size:11px;color:#9389a1">${statusText}</div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  const tKey = m.transcript.map((t) => t.id).join(',');
+  if (tKey !== lastTranscriptKey) {
+    lastTranscriptKey = tKey;
+    els.transcriptList.innerHTML = m.transcript
+      .map((t) => {
+        const speedTag =
+          t.source === 'llm' && t.latencyMs
+            ? `<span class="speed-tag">⚡ ${(t.latencyMs / 1000).toFixed(1)}s</span>`
+            : t.source === 'local'
+              ? '<span class="speed-tag local">⚡ 瞬算</span>'
+              : '';
+        return `
+        <div class="speech-bubble" style="border-left-color:${t.color}">
+          <div class="speech-row">
+            <img class="mini-avatar" src="${getCharacterUrl(t.color)}" alt="" style="border-color:${t.color}" />
+            <div>
+              <div><strong style="color:${t.color}">${esc(t.speakerName)}</strong>${speedTag}：${esc(t.text)}</div>
+              ${t.thought ? `<div class="speech-thought">💭 ${esc(t.thought)}</div>` : ''}
+            </div>
+          </div>
+        </div>`;
+      })
+      .join('');
+    els.transcriptList.scrollTop = els.transcriptList.scrollHeight;
+
+    const newest = m.transcript.at(-1);
+    if (newest && !spokenIds.has(newest.id)) {
+      spokenIds.add(newest.id);
+      audio.speakAI(newest.speakerName, newest.text);
+    }
+  }
+
+  if (m.liveSpeech) {
+    els.liveSpeechBox.classList.remove('hidden');
+    els.liveSpeechBox.style.borderLeftColor = m.liveSpeech.color;
+    const text = m.liveSpeech.text ? esc(m.liveSpeech.text) : '快速组织语言中…';
+    els.liveSpeechBox.innerHTML = `<strong style="color:${m.liveSpeech.color}">${esc(
+      m.liveSpeech.speakerName
+    )}</strong>：${text}<span class="stream-cursor">▍</span>`;
+  } else {
+    els.liveSpeechBox.classList.add('hidden');
+  }
+
+  const showGhost = Boolean(state.omniscient);
+  els.ghostChatWrap.classList.toggle('hidden', !showGhost);
+  if (showGhost) {
+    const gKey = (state.ghostChat || []).map((g) => g.id).join(',');
+    if (gKey !== lastGhostChatKey) {
+      lastGhostChatKey = gKey;
+      els.ghostChatList.innerHTML = (state.ghostChat || []).length
+        ? state.ghostChat
+            .map(
+              (g) =>
+                `<div class="chat-line"><strong style="color:${g.color}">${esc(g.name)}</strong>：${esc(g.text)}</div>`
+            )
+            .join('')
+        : '<div class="chat-empty">👻 淘汰教练和上帝观战者可以在此悄悄吐槽…</div>';
+      els.ghostChatList.scrollTop = els.ghostChatList.scrollHeight;
+    }
+  }
+}
+
+function renderSummary(sum) {
+  const w = document.getElementById('sum-winner');
+  w.textContent =
+    sum.headline ||
+    (sum.winner === 'goose'
+      ? '✨ 好人阵营胜利！庄园重归安宁！'
+      : sum.winner === 'dodo'
+        ? '🤡 呆呆鸟单人截胡获胜！全场被耍得团团转！'
+        : sum.winner === 'pelican'
+          ? '🦅 鹈鹕锁定胜局！中立单人独赢！'
+          : '🦆 坏鸭阵营胜利！古典庄园沦陷！');
+  w.style.color =
+    sum.winner === 'goose'
+      ? '#38bdf8'
+      : sum.winner === 'dodo'
+        ? '#facc15'
+        : sum.winner === 'pelican'
+          ? '#a78bfa'
+          : '#fb7185';
+  document.getElementById('sum-reason').textContent = sum.reason;
+
+  const roster = sum.roster || [];
+  const winners = pickWinners(sum.winner, roster);
+  const mvp = pickMvp(winners);
+  renderWinnersRow(winners, mvp);
+
+  document.getElementById('sum-roster').innerHTML = roster
+    .map((p) => {
+      const parts = [p.alive ? '✅ 存活至终局' : `⚡ ${esc(p.deathReason || '已淘汰')}`];
+      if (p.roleId === 'pelican') {
+        parts.push(`吞过 ${p.swallowCount ?? 0}`);
+      } else if (p.faction === 'duck') {
+        parts.push(`击杀 ${p.kills}`);
+      } else if (p.faction === 'goose') {
+        if (p.roleId === 'sheriff' || p.kills > 0) parts.push(`击杀 ${p.kills}`);
+        parts.push(`任务 ${p.tasksDone}`);
+      }
+      const mvpTag = p === mvp ? '<span class="mvp-chip">🏆 MVP</span>' : '';
+      return `
+      <div class="sum-person ${p === mvp ? 'is-mvp' : ''}" style="border-left-color:${p.color}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <div style="display:flex;align-items:center;gap:7px;min-width:0">
+            <img class="mini-avatar" src="${getCharacterUrl(p.color)}" alt="" style="border-color:${p.color}" />
+            <strong style="color:${p.color};font-size:14px">${esc(p.name)}</strong>${mvpTag}
+          </div>
+          <span style="font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.08);color:${
+            p.faction === 'duck'
+              ? '#fda4af'
+              : p.roleId === 'pelican'
+                ? '#d8b4fe'
+                : p.faction === 'neutral'
+                  ? '#fff1cc'
+                  : '#6ee7b7'
+          }">${p.roleName}</span>
+        </div>
+        <div style="color:#9389a1;margin-top:6px;font-size:11.5px">${parts.join(' · ')}</div>
+      </div>`;
+    })
+    .join('');
+
+  document.getElementById('sum-quotes').innerHTML = sum.quotes.length
+    ? sum.quotes
+        .map(
+          (q) => `
+        <div class="speech-bubble" style="border-left-color:${q.color}">
+          <div><strong style="color:${q.color}">${esc(q.speakerName)}</strong>（${q.roleName}）：“${esc(q.text)}”</div>
+          <div class="speech-thought">💭 真实内心 OS：${esc(q.thought || '（无）')}</div>
+        </div>`
+        )
+        .join('')
+    : '<div style="font-size:12px;color:#a8a29e">本局尚未召开圆桌辩论就已分出胜负！</div>';
+}
+
+function pickWinners(winner, roster) {
+  if (winner === 'goose') return roster.filter((p) => p.faction === 'goose');
+  if (winner === 'pelican') return roster.filter((p) => p.roleId === 'pelican');
+  if (winner === 'dodo') return roster.filter((p) => p.roleId === 'dodo');
+  return roster.filter((p) => p.faction === 'duck');
+}
+
+// MVP heuristic from summary data only: kills/swallows weigh 3, each finished task 1, surviving 1.
+function mvpScore(p) {
+  if (p.roleId === 'pelican') return (p.swallowCount ?? 0) * 3 + (p.alive ? 1 : 0);
+  const tasks = p.faction === 'goose' ? p.tasksDone || 0 : 0;
+  return (p.kills || 0) * 3 + tasks + (p.alive ? 1 : 0);
+}
+
+function pickMvp(winners) {
+  let best = null;
+  for (const p of winners) if (!best || mvpScore(p) > mvpScore(best)) best = p;
+  return best;
+}
+
+function mvpReason(p) {
+  if (p.roleId === 'pelican') return `吞过 ${p.swallowCount ?? 0}`;
+  if (p.faction === 'goose' && !p.kills) return `任务 ${p.tasksDone || 0}`;
+  if (p.kills) return `击杀 ${p.kills}`;
+  return p.alive ? '存活到最后' : '关键贡献';
+}
+
+function renderWinnersRow(winners, mvp) {
+  if (!els.sumWinners) return;
+  els.sumWinners.innerHTML = winners
+    .map((p) => {
+      const isMvp = p === mvp;
+      return `<div class="winner-face ${isMvp ? 'mvp' : ''} ${p.alive ? '' : 'fallen'}" style="--c:${p.color}">
+        ${isMvp ? `<em class="mvp-tag">🏆 MVP · ${esc(mvpReason(p))}</em>` : ''}
+        <img src="${getCharacterUrl(p.color)}" alt="" />
+        <span>${esc(p.name)}</span>
+      </div>`;
+    })
+    .join('');
+}
+
+function submitCoachWhisper(inputEl) {
+  const txt = inputEl.value.trim();
+  if (!txt) return;
+  audio.ensure();
+  send({ type: 'coach_whisper', text: txt });
+  inputEl.value = '';
+  whisperOpen = false;
+  els.whisperPopover?.classList.add('hidden');
+}
+
+// Mobile Lobby Segmented Tabs & Clean HUD Popover Toggles
+for (const tabBtn of document.querySelectorAll('.seg-tab')) {
+  tabBtn.addEventListener('click', () => {
+    const target = tabBtn.dataset.tab;
+    for (const b of document.querySelectorAll('.seg-tab')) b.classList.toggle('active', b === tabBtn);
+    for (const p of document.querySelectorAll('.tab-pane')) p.classList.toggle('active', p.dataset.pane === target);
+  });
+}
+els.btnHudDetail?.addEventListener('click', () => {
+  detailOpen = !detailOpen;
+  els.hudDetailDrawer?.classList.toggle('hidden', !detailOpen);
+  els.btnHudDetail.classList.toggle('open', detailOpen);
+});
+els.btnWhisperToggle?.addEventListener('click', () => {
+  whisperOpen = !whisperOpen;
+  els.whisperPopover?.classList.toggle('hidden', !whisperOpen);
+  if (whisperOpen) els.roamWhisperInput?.focus();
+});
+els.hudSkillPills.addEventListener('click', (e) => {
+  const orb = e.target.closest('.skill-orb.clickable');
+  if (orb?.dataset.phrase) prefillWhisper(orb.dataset.phrase);
+});
+els.hudSkillPills.addEventListener('keydown', (e) => {
+  const orb = e.target.closest('.skill-orb.clickable');
+  if (orb?.dataset.phrase && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    prefillWhisper(orb.dataset.phrase);
+  }
+});
+els.coachHintClose?.addEventListener('click', () => {
+  els.coachHint.classList.add('hidden');
+  try {
+    localStorage.setItem(STORAGE_COACH_HINT, '1');
+  } catch {
+    // storage blocked: hint just reappears next session
+  }
+});
+
+// Lobby Events
+renderColorPicker();
+els.playerPersona.value = myPersona;
+renderPersonaPresets();
+els.playerPersona.addEventListener('input', () => {
+  myPersona = els.playerPersona.value.trim().slice(0, 64) || PERSONA_PRESETS[0].style;
+  renderPersonaPresets();
+  syncHuman();
+});
+els.totalPlayers.addEventListener('change', () => {
+  syncDuckOption();
+  syncLobbyRules();
+});
+els.duckCount.addEventListener('change', syncLobbyRules);
+els.toggleSpecial.addEventListener('change', syncLobbyRules);
+els.toggleShareHostLlm.addEventListener('change', syncLobbyRules);
+
+// Per-player independent Universal API (DeepSeek preset)
+els.myLlmToggle.checked = Boolean(myLlm.enabled);
+els.myLlmDrawer.classList.toggle('hidden', !myLlm.enabled);
+els.myBaseUrl.value = myLlm.baseUrl;
+els.myModel.value = myLlm.model;
+els.myApiKey.value = myLlm.apiKey;
+
+els.myLlmToggle.addEventListener('change', () => {
+  myLlm.enabled = els.myLlmToggle.checked;
+  els.myLlmDrawer.classList.toggle('hidden', !myLlm.enabled);
+  syncHuman();
+});
+els.myBaseUrl.addEventListener('input', () => {
+  myLlm.baseUrl = els.myBaseUrl.value;
+  syncHuman();
+});
+els.myModel.addEventListener('input', () => {
+  myLlm.model = els.myModel.value;
+  syncHuman();
+});
+els.myApiKey.addEventListener('input', () => {
+  myLlm.apiKey = els.myApiKey.value;
+  syncHuman();
+});
+
+for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
+  btn.addEventListener('click', () => {
+    myLlm.baseUrl = btn.dataset.url;
+    myLlm.model = btn.dataset.model;
+    els.myBaseUrl.value = myLlm.baseUrl;
+    els.myModel.value = myLlm.model;
+    syncHuman();
+  });
+}
+
+els.btnTestLlm.addEventListener('click', async () => {
+  els.btnTestLlm.disabled = true;
+  els.llmTestStatus.textContent = '⏳ 测速中…';
+  els.llmTestStatus.style.color = '#fcd34d';
+  try {
+    const res = await fetch('/api/test-llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(myLlm)
+    });
+    const data = await res.json();
+    if (data.ok) {
+      els.llmTestStatus.textContent = `✅ 连接成功！首响仅 ${data.latencyMs}ms`;
+      els.llmTestStatus.style.color = '#4ade80';
+    } else {
+      els.llmTestStatus.textContent = `❌ ${data.error}`;
+      els.llmTestStatus.style.color = '#fb7185';
+    }
+  } catch {
+    els.llmTestStatus.textContent = '❌ 测速请求失败';
+    els.llmTestStatus.style.color = '#fb7185';
+  } finally {
+    els.btnTestLlm.disabled = false;
+  }
+});
+
+els.btnCopyLink.addEventListener('click', async () => {
+  const inviteUrl = window.location.origin + window.location.pathname;
+  try {
+    await navigator.clipboard.writeText(inviteUrl);
+    els.btnCopyLink.textContent = '✅ 已复制链接';
+  } catch {
+    els.btnCopyLink.textContent = inviteUrl;
+  }
+  setTimeout(() => (els.btnCopyLink.textContent = '📋 复制房间链接'), 1800);
+});
+
+els.btnTts.addEventListener('click', () => {
+  audio.ttsEnabled = !audio.ttsEnabled;
+  if (!audio.ttsEnabled) audio.stopSpeech();
+  els.btnTts.textContent = audio.ttsEnabled ? '🗣️' : '🔇';
+});
+
+els.lobbyChatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const txt = els.lobbyChatInput.value.trim();
+  if (txt) {
+    send({ type: 'lobby_chat', text: txt });
+    els.lobbyChatInput.value = '';
+  }
+});
+
+els.btnReady.addEventListener('click', () => {
+  audio.ensure();
+  send({ type: 'toggle_ready' });
+});
+els.btnStart.addEventListener('click', () => {
+  audio.ensure();
+  syncHuman();
+  syncLobbyRules();
+  send({ type: 'start_match' });
+});
+els.btnLobby.addEventListener('click', () => send({ type: 'return_lobby' }));
+els.btnSumLobby.addEventListener('click', () => send({ type: 'return_lobby' }));
+els.btnSumRematch.addEventListener('click', () => send({ type: 'start_match' }));
+els.btnMute.addEventListener('click', () => {
+  audio.muted = !audio.muted;
+  if (audio.muted) audio.stopSpeech();
+  els.btnMute.textContent = audio.muted ? '🔇' : '🔊';
+});
+
+// Coach 1-Time Whisper Submit (Both Roam & Meeting)
+els.roamWhisperForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  submitCoachWhisper(els.roamWhisperInput);
+});
+els.meetWhisperForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  submitCoachWhisper(els.meetWhisperInput);
+});
+els.ghostChatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const txt = els.ghostChatInput.value.trim();
+  if (txt) {
+    send({ type: 'ghost_chat', text: txt });
+    els.ghostChatInput.value = '';
+  }
+});
+
+// God-view pan & zoom (when spectating or eliminated)
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  keys.add(e.code);
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if (latestState?.omniscient && latestState.phase === 'roam') {
+      renderer.specZoom = Math.max(0.45, Math.min(1.15, renderer.specZoom - Math.sign(e.deltaY) * 0.06));
+    }
+  },
+  { passive: true }
+);
+
+setInterval(() => {
+  if (!latestState) return;
+  if (latestState.phase === 'roam' && latestState.omniscient) {
+    const mx = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+    const my = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
+    renderer.specX = Math.max(200, Math.min(1800, renderer.specX + mx * 16));
+    renderer.specY = Math.max(200, Math.min(1280, renderer.specY + my * 16));
+  }
+}, 33);
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  renderer.render(latestState, now);
+}
+
+connect();
+requestAnimationFrame(loop);
