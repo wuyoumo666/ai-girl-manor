@@ -32,13 +32,16 @@ const SPEECH_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》圆桌会议�
 心声：8-18字简明盘算
 发言：18-42字极简干脆、一针见血的圆桌短句`;
 
-const FAST_VOTE_SYSTEM_PROMPT = `你是《AI娘庄园》圆桌投票决策器。看完所有发言后迅速定票！
+const FAST_VOTE_SYSTEM_PROMPT = `你是《AI娘庄园》圆桌投票决策器。看完所有发言后冷静定票！
 规则：
 1. 若有【教练绝密耳麦密令】明确点名投几号或别投几号，最高优先级遵从！
 2. 好人阵营若自己握有🚨【亲眼目睹铁证】（当面单杀/钻密道）且凶手存活，必须无条件投该凶手！
-3. 如果本轮有目击者明确指认了当面刀人凶手或【人群混刀嫌疑名单】，好人只能在案发现场嫌疑人里投票（或人太多分不清时投 skip），严禁去投完全不在案发现场的呆呆鸟！
-4. 坏鸭优先抱团投威胁最大的好人；呆呆鸟随便投或 skip。
-只输出1个存活玩家的号数（如 3号），或只输出 skip（不要解释）。`;
+3. **言行一致**：如果自己在刚才的发言里已经明确表态“投X号/出X号”，除非后面有铁证反转，必须投你表态的那个人，绝不能嘴上说投A手滑投B！
+4. **防鹈鹕拍铃消化**：如果有人主动拍紧急铃后立刻出现“无尸失踪”，拍铃者极可能是吞人后急着拍铃消化的鹈鹕，优先重锤拍铃人！
+5. **残局同行互保绝不分票**：只剩 3~4 人时，绝不能和本轮与你同行互保/路线互证/明跳警长的队友互投！必须集火把落单外置位嫌疑人投出去，否则平票散会必输！
+6. 如果本轮有目击者明确指认了当面刀人凶手或【人群混刀嫌疑名单】，好人只能在案发现场嫌疑人里投票（或人太多分不清时投 skip），严禁去投不在案发现场的呆呆鸟！
+7. 坏鸭优先抱团投威胁最大的好人；鹈鹕挑拨互投或冲票威胁者；呆呆鸟随便投或 skip。
+输出格式：先1句极简理由，最后一行只写「投票：X号」或「投票：skip」。`;
 
 function buildCompactContext(player, engine, aliveOthers) {
   const m = engine.meeting;
@@ -83,7 +86,13 @@ function buildCompactContext(player, engine, aliveOthers) {
 
   const contradictions = detectTranscriptContradictions(player, engine, now);
   const { summaryText: priorRoundsText, silencedAlerts } = buildPriorRoundsSummary(player, engine, aliveOthers);
-  const trustedNames = aliveOthers.filter((n) => (player.suspectScores.get(n) || 0) <= -18);
+  const coTravelNames = aliveOthers.filter((n) => (player.ai.coTravelCounts?.get(n) || 0) >= 3);
+  const trustedNames = [
+    ...new Set([
+      ...aliveOthers.filter((n) => (player.suspectScores.get(n) || 0) <= -14),
+      ...coTravelNames
+    ])
+  ];
   const exposedWitnesses = (player.ai.exposedTo || []).filter((n) => aliveOthers.includes(n));
 
   const deadPlayers = engine.players.filter((p) => !p.alive);
@@ -98,6 +107,12 @@ function buildCompactContext(player, engine, aliveOthers) {
   const hasMissingVictim = deadPlayers.some(
     (p) => p.name !== m.victimName && p.diedRound === (m.round || 1) && String(p.deathReason || '').includes('鹈鹕')
   );
+  const bellDigestionSuspect =
+    m.reason === 'bell' && hasMissingVictim && m.reporterName !== player.name && aliveOthers.includes(m.reporterName)
+      ? m.reporterName
+      : null;
+  const endgameCount = aliveOthers.length + 1;
+  const isGoodPlayer = ROLES[player.role].faction === 'goose';
   const queue = m.speakerQueue || [];
   const myQueueIdx = queue.indexOf(player.id);
   const remainingSpeakers = (myQueueIdx >= 0 ? queue.slice(myQueueIdx + 1) : [])
@@ -111,13 +126,21 @@ function buildCompactContext(player, engine, aliveOthers) {
     }`,
     deadLabels.length
       ? `💀【已阵亡/出局（死人不能发言不能投票！严禁点死人补路线/发言！）】${deadLabels.join('、')}${
-          hasMissingVictim ? '（注：有人无尸失踪，场上可能有鹈鹕！）' : ''
+          hasMissingVictim ? '（注：有人无尸失踪，场上极可能有鹈鹕！）' : ''
         }`
       : '',
     `【当前存活】${[player.name, ...aliveOthers].join('、')}`,
     remainingSpeakers.length
       ? `【发言顺位】已发言:${alreadySpoken.join('、') || '无'} | 后置位未发言:${remainingSpeakers.join('、')}（想听谁发言只能点这些后置位活人）`
       : `【发言顺位】我是末置位（最后一位发言！后面没人能补路线了，说完立刻投票，直接定票或弃票！）`,
+    bellDigestionSuspect && isGoodPlayer
+      ? `⚠️【拍铃消化警报】${bellDigestionSuspect}主动拍铃后立刻有人无尸失踪！鹈鹕吞人后最常立刻拍铃消化，${bellDigestionSuspect}是头号鹈鹕嫌疑人！`
+      : '',
+    isGoodPlayer && endgameCount <= 4
+      ? `⚠️【${endgameCount}人残局归票铁律】现在每票定生死！绝不和同行互保/路线互证的队友${
+          trustedNames.length ? `（${trustedNames.join('、')}）` : ''
+        }反手互投，必须集中票数投出落单外置位嫌疑人，平票散会直接输！`
+      : '',
     hardClues.length
       ? `🚨【我的永久铁证(绝对事实，第一句直接点号数说清地点和行为)】${hardClues.join('；')}`
       : '',
@@ -133,7 +156,7 @@ function buildCompactContext(player, engine, aliveOthers) {
     player.coachWhisper &&
     (player.coachWhisper.scope === 'meeting' ||
       (() => {
-        const h = parseCoachVoteHint(player.coachWhisper.text, aliveOthers);
+        const h = parseCoachVoteHint(player.coachWhisper, aliveOthers);
         return Boolean(h.pushTarget || h.avoidTarget || h.forceSkip);
       })())
       ? `🎧【教练绝密耳麦密令(最高优先级，自然融入不提教练)】“${player.coachWhisper.text}”`
@@ -149,7 +172,7 @@ function buildCompactContext(player, engine, aliveOthers) {
         ? '（你刚刀中了加拿大被迫1秒自动报警，注意圆谎！）'
         : ''
     }`,
-    `【我本轮走过的房间】${player.ai.roomHistory.slice(-4).join(' → ') || '红毯宴会厅'}`,
+    `【我本轮走过的房间】${player.ai.roomHistory.slice(-8).join(' → ') || '红毯宴会厅'}`,
     recentSightings.length ? `【我刚才见过的玩家】${recentSightings.join('，')}` : '',
     formattedClues.length ? `【我的重点见闻】${formattedClues.join('；')}` : '',
     trustedNames.length ? `【同走互保/较信任】${trustedNames.join('、')}` : '',
@@ -233,9 +256,12 @@ function matchNameOrSeat(text, names) {
   return null;
 }
 
-function parseCoachVoteHint(whisperText, aliveOthers) {
-  if (!whisperText) return { pushTarget: null, avoidTarget: null, forceSkip: false };
-  const text = String(whisperText);
+function parseCoachVoteHint(whisperInput, aliveOthers) {
+  if (!whisperInput) return { pushTarget: null, avoidTarget: null, forceSkip: false };
+  const isObj = typeof whisperInput === 'object';
+  const text = String(isObj ? whisperInput.text || '' : whisperInput);
+  if (!text) return { pushTarget: null, avoidTarget: null, forceSkip: false };
+  const isMeetingScope = !isObj || whisperInput.scope === 'meeting';
   const forceSkip = /弃票|别投人|跳过/.test(text);
   let pushTarget = null;
   let avoidTarget = null;
@@ -246,11 +272,74 @@ function parseCoachVoteHint(whisperText, aliveOthers) {
     const pat = num !== name ? `(?:${name}|${num})` : name;
     if (new RegExp(`(别投|不要投|呆呆鸟|保|好人).*${pat}|${pat}.*(别投|不要投|呆呆鸟|是好人|保)`).test(text)) {
       avoidTarget = name;
-    } else if (/投|出|踩|坏鸭|凶手|狼|刀/.test(text)) {
+    } else if ((isMeetingScope ? /投|出|踩|坏鸭|凶手|狼|刀/ : /投|出|踩|重点盘|坏鸭|凶手|狼/).test(text)) {
       pushTarget = name;
     }
   }
   return { pushTarget, avoidTarget, forceSkip };
+}
+
+/**
+ * Extracts who a speaker EXPLICITLY declared they are voting for (e.g. "我投1号", "出2号").
+ * Never confuses "见4号，投1号" or "别投错" with accusing 4号!
+ */
+export function extractDeclaredVote(text, candidateNames) {
+  const s = String(text || '');
+  for (const name of candidateNames) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const negRe = new RegExp(`(?:别|不要|先不|暂不)(?:投|出)(?:给)?${esc}`);
+    if (negRe.test(s)) continue;
+    const posRe = new RegExp(`(?:我|直接|这轮|优先|归票|跟票|还是)?(?:投|出|冲)(?:给|掉)?${esc}`);
+    if (posRe.test(s)) return name;
+  }
+  return null;
+}
+
+/**
+ * Clause-level accusation extractor: only flags a candidate when the SAME clause directly
+ * connects that candidate to an accusation or vote (prevents "礼拜堂见4号，投1号" blaming 4号!).
+ */
+export function extractAccusedTargets(text, candidateNames) {
+  const clauses = String(text || '').split(/[，,。！？!?;；\n]+/);
+  const hits = new Map();
+  for (const clause of clauses) {
+    if (!clause.trim()) continue;
+    for (const name of candidateNames) {
+      if (!clause.includes(name)) continue;
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`(?:别|不要|先不)(?:投|出)(?:给)?${esc}`).test(clause)) continue;
+      const strong = new RegExp(
+        `${esc}[^，。！？]{0,8}(?:钻密道|当面刀|刀人|刀了|吞人|是坏鸭|是狼|是鹈鹕|血手印|假做任务|纯属编|撒谎)|(?:亲眼|铁证|查杀|验出)[^，。！？]{0,8}${esc}`
+      ).test(clause);
+      const normal =
+        strong ||
+        new RegExp(
+          `(?:投|出|踩|冲)(?:给|掉)?${esc}|${esc}[^，。！？]{0,6}(?:可疑|嫌疑|最像|偏狼|像鹈鹕|没抱团)`
+        ).test(clause);
+      if (normal) {
+        hits.set(name, Math.max(hits.get(name) || 0, strong ? 45 : 22));
+      }
+    }
+  }
+  return hits;
+}
+
+function getAlibiPartners(player, engine, aliveOthers) {
+  const set = new Set();
+  for (const name of aliveOthers) {
+    if ((player.suspectScores.get(name) || 0) <= -14) set.add(name);
+    if ((player.ai.coTravelCounts?.get(name) || 0) >= 3) set.add(name);
+  }
+  // Also recognize mutual same-room corroboration spoken at the current Round Table!
+  const myRoomSet = new Set(player.ai.roomHistory.slice(-8));
+  for (const entry of engine.meeting?.transcript || []) {
+    if (!aliveOthers.includes(entry.speakerName)) continue;
+    if (entry.text.includes(player.name) && /(?:见过|见|一起|抱团|互保|同场|作证)/.test(entry.text)) {
+      const iSawThem = (player.ai.sightings || []).some((s) => s.name === entry.speakerName && myRoomSet.has(s.room));
+      if (iSawThem) set.add(entry.speakerName);
+    }
+  }
+  return [...set];
 }
 
 export class ManorMeetingBrain {
@@ -365,11 +454,31 @@ export class ManorMeetingBrain {
             { role: 'system', content: FAST_VOTE_SYSTEM_PROMPT },
             { role: 'user', content: ctx }
           ],
-          { maxTokens: 16, temperature: 0.35, timeoutMs: FAST_VOTE_TIMEOUT_MS }
+          { maxTokens: 40, temperature: 0.25, timeoutMs: FAST_VOTE_TIMEOUT_MS }
         );
         const clean = String(content || '').trim();
-        const matched = matchNameOrSeat(clean, aliveOthers);
-        const targetName = /skip|弃票/i.test(clean) && !matched ? 'skip' : matched || fallbackName;
+        const voteLine = clean.match(/投票[:：]\s*([^\n]+)/)?.[1] || clean.split(/\r?\n/).pop() || clean;
+        const matched = matchNameOrSeat(voteLine, aliveOthers);
+        let targetName = /skip|弃票/i.test(voteLine) && !matched ? 'skip' : matched || fallbackName;
+
+        // Consistency & 3-player endgame sanity guard for Good players:
+        // Never contradict your own declared vote to vote out a corroborated alibi buddy!
+        if (ROLES[player.role].faction === 'goose' && engine.meeting) {
+          const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
+          if (!hint.pushTarget && !hint.forceSkip) {
+            const myEntries = engine.meeting.transcript.filter((t) => t.speakerId === player.id);
+            const myDeclared = myEntries.length
+              ? extractDeclaredVote(myEntries[myEntries.length - 1].text, aliveOthers)
+              : null;
+            const buddies = getAlibiPartners(player, engine, aliveOthers);
+            if (myDeclared && targetName !== myDeclared && (buddies.includes(targetName) || targetName === 'skip')) {
+              targetName = myDeclared;
+            } else if (aliveOthers.length === 2 && buddies.length === 1 && targetName === buddies[0]) {
+              const outsider = aliveOthers.find((n) => n !== buddies[0]);
+              if (outsider && !hint.avoidTarget) targetName = outsider;
+            }
+          }
+        }
         return { playerId: player.id, targetName, latencyMs, source: 'llm' };
       } catch {
         return { playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' };
@@ -384,7 +493,7 @@ export class ManorMeetingBrain {
     const role = player.role;
 
     // Respect Coach's per-round secret whisper with highest priority!
-    const hint = parseCoachVoteHint(player.coachWhisper?.text, aliveOthers);
+    const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
     if (hint.pushTarget) return hint.pushTarget;
     if (hint.forceSkip) return 'skip';
 
@@ -401,15 +510,10 @@ export class ManorMeetingBrain {
       if (/说漏嘴|千万别投我|忘了按报警|投我/.test(entry.text)) {
         dodoNames.add(entry.speakerName);
       }
-      for (const candidate of aliveOthers) {
-        if (
-          entry.speakerName !== candidate &&
-          entry.text.includes(candidate) &&
-          /坏鸭|凶手|可疑|投|自爆|密道|站尸体|刀|出|假做任务/.test(entry.text)
-        ) {
-          const weight = /警长|铁证|密道|亲眼|烤鹅腿旁边|假做任务/.test(entry.text) ? 45 : 22;
-          crowdHeat.set(candidate, (crowdHeat.get(candidate) || 0) + weight);
-        }
+      const targets = aliveOthers.filter((c) => c !== entry.speakerName);
+      const accused = extractAccusedTargets(entry.text, targets);
+      for (const [candidate, weight] of accused.entries()) {
+        crowdHeat.set(candidate, (crowdHeat.get(candidate) || 0) + weight);
       }
     }
 
@@ -443,11 +547,36 @@ export class ManorMeetingBrain {
     );
     if (caughtLiar) return caughtLiar.targetName;
 
+    // Pelican bell-digestion tell: ringing emergency bell right as someone vanished without a corpse!
+    const hasMissingVictim = engine.players.some(
+      (p) => !p.alive && p.name !== meeting.victimName && p.diedRound === (meeting.round || 1) && String(p.deathReason || '').includes('鹈鹕')
+    );
+    if (meeting.reason === 'bell' && hasMissingVictim && aliveOthers.includes(meeting.reporterName) && !dodoNames.has(meeting.reporterName)) {
+      crowdHeat.set(meeting.reporterName, (crowdHeat.get(meeting.reporterName) || 0) + 55);
+    }
+
+    // 3-player endgame buddy-pair lock: NEVER split-vote against your corroborated walking buddy!
+    const buddies = getAlibiPartners(player, engine, aliveOthers);
+    if (aliveOthers.length === 2 && buddies.length === 1) {
+      const outsider = aliveOthers.find((n) => n !== buddies[0]);
+      if (outsider && !dodoNames.has(outsider)) return outsider;
+    }
+
+    // Honor own declared vote in speech unless someone else clearly overtook with hard proof
+    const myEntries = meeting.transcript.filter((t) => t.speakerId === player.id);
+    const myDeclared = myEntries.length
+      ? extractDeclaredVote(myEntries[myEntries.length - 1].text, aliveOthers)
+      : null;
+    if (myDeclared && !dodoNames.has(myDeclared) && !buddies.includes(myDeclared)) {
+      return myDeclared;
+    }
+
     let best = 'skip';
     let bestScore = 26;
     for (const name of aliveOthers) {
       if (dodoNames.has(name)) continue;
-      const total = (player.suspectScores.get(name) || 0) + (crowdHeat.get(name) || 0);
+      const buddyPenalty = buddies.includes(name) ? -35 : 0;
+      const total = (player.suspectScores.get(name) || 0) + (crowdHeat.get(name) || 0) + buddyPenalty;
       if (total > bestScore) {
         bestScore = total;
         best = name;
@@ -464,7 +593,7 @@ export class ManorMeetingBrain {
       .reverse()
       .find((s) => aliveOthers.includes(s.name));
     const sightText = recentSighting ? `，在${recentSighting.room}碰见过${recentSighting.name}` : '';
-    const hint = parseCoachVoteHint(player.coachWhisper?.text, aliveOthers);
+    const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
 
     if (hint.pushTarget) {
       return {

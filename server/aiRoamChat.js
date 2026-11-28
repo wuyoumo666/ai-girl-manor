@@ -34,6 +34,11 @@ const ROAM_INIT_PROMPT = `你是《AI娘庄园·推理对决》跑图时的真�
 严格按格式只输出一行：编号|8~20字的一句大白话（直呼对方号数，不废话、不自曝身份、无引号换行）。
 示例：1|3号咱俩抱团互保走一轮？`;
 
+const ROAM_COMPANION_PROMPT = `你是《AI娘庄园·推理对决》跑图时的真人玩家，已经和眼前的搭档一起走了一段路（绝不要当成刚偶遇！绝不要再问“要不要抱团”或“你刚从哪过来”！）。
+请基于你们正在同行/刚才的行动，从系统给的沿途续聊方式里选 1 种，自然搭一句大白话。
+严格按格式只输出一行：编号|8~20字的一句大白话（直呼对方号数，不废话、不自曝身份、无引号换行）。
+示例：1|3号这边清完了，下一站顺路去厨房？`;
+
 const ROAM_REPLY_PROMPT = `你是《AI娘庄园·推理对决》跑图时的真人玩家，正在回应眼前玩家对你的互动。
 请从系统给的回应态度里选 1 种（符合你的职业、人设和真实打算），自然回复一句。
 严格按格式只输出一行：编号|8~20字的一句大白话（直呼对方号数，不废话、不自曝身份、无引号换行）。
@@ -112,12 +117,25 @@ function getOtherTopSuspect(player, target, engine) {
   return best;
 }
 
+export function isAlreadyTogether(player, target, now = Date.now()) {
+  const myTac = player.ai?.tactical;
+  const tgTac = target.ai?.tactical;
+  if (myTac?.action === 'follow' && myTac.targetId === target.id && now < (myTac.expiresAt || 0)) return true;
+  if (tgTac?.action === 'follow' && tgTac.targetId === player.id && now < (tgTac.expiresAt || 0)) return true;
+  const lastTalk = player.ai?.chattedWithAt?.get(target.id) || 0;
+  if (lastTalk > 0 && now - lastTalk < 70000) return true;
+  const coCnt = player.ai?.coTravelCounts?.get(target.name) || 0;
+  return coCnt >= 3;
+}
+
 /**
  * Builds 3~4 context-aware social interaction choices for character-to-character roaming dialogue.
+ * Automatically switches to companion continuation options when two AIs are ALREADY walking together!
  */
-export function buildRoamInteractionOptions(player, target, roomName, engine) {
+export function buildRoamInteractionOptions(player, target, roomName, engine, now = Date.now()) {
   const role = player.role;
-  const sus = player.suspectScores.get(target.name) || 0;
+  const targetName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+  const sus = player.suspectScores.get(targetName) || 0;
   const prevRoom = player.ai?.roomHistory?.slice(-2, -1)[0] || '红毯宴会厅';
   const nextTask = player.tasks
     .filter((id) => !player.completedTasks.has(id))
@@ -128,15 +146,91 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
   const otherSus = getOtherTopSuspect(player, target, engine);
   const aliveNames = engine.players.filter((p) => p.alive && !p.swallowedBy && p.id !== player.id).map((p) => p.name);
   const hasHardProof = Boolean(player.getTopHardSuspect?.(aliveNames, 95));
+  const alreadyWalking = isAlreadyTogether(player, target, now);
   const opts = [];
 
   if (engine.lightsOut && !isDuckRole(role)) {
     opts.push({
       intent: 'power_team',
       label: '组队修电闸',
-      hint: `约${target.name}一起冲配电室修灯防被偷袭`,
-      sample: pickOne([`${target.name}停电了，一起冲配电室修灯！`, `${target.name}贴紧我，结伴去配电室。`])
+      hint: `约${targetName}一起冲配电室修灯防被偷袭`,
+      sample: pickOne([`${targetName}停电了，一起冲配电室修灯！`, `${targetName}贴紧我，结伴去配电室。`])
     });
+  }
+
+  // Companion continuation menu when already walking/chatted together — NO amnesia re-introductions!
+  if (alreadyWalking && role !== 'dodo') {
+    if (hasHardProof && sus < 30 && (player.meetingsLeft ?? 0) > 0 && !engine.lightsOut) {
+      opts.push({
+        intent: 'rally_bell',
+        label: '拉搭档回宴会厅拍铃',
+        hint: `握有铁证，让一路同行的${targetName}护送你回去拍铃`,
+        sample: `${targetName}出大事了，别逛了快跟我回宴会厅拍铃！`
+      });
+    }
+    if (sus >= 30) {
+      opts.push({
+        intent: 'keep_distance',
+        label: '突然警觉要求分开',
+        hint: `觉得同行的${targetName}举动不对劲，提出先分开走`,
+        sample: `${targetName}你一路老贴着我，先分开走一段吧。`
+      });
+    }
+    if (player.doingTaskId || target.doingTaskId) {
+      opts.push({
+        intent: 'escort_task',
+        label: '继续互相放风',
+        hint: `在${roomName}继续替搭档${targetName}看门口`,
+        sample: player.doingTaskId
+          ? `${targetName}先帮我盯会儿门，做完咱接着走。`
+          : `${targetName}你安心清这个点，门口我替你看着。`
+      });
+    }
+    if (player.ai?.heardSound) {
+      const sr = player.ai.heardSound.roomName;
+      opts.push({
+        intent: 'warn_suspect',
+        label: `提醒搭档去查${sr}`,
+        hint: `告诉一路同行的${targetName}，刚才${sr}那边有动静`,
+        sample: `${targetName}听见没，${sr}那边有响动，过去瞧一眼？`
+      });
+    } else if (otherSus) {
+      opts.push({
+        intent: 'warn_suspect',
+        label: `跟搭档互通情报(${otherSus.name})`,
+        hint: `一路走着顺口提醒${targetName}注意${otherSus.name}`,
+        sample: `${targetName}待会开会留心下${otherSus.name}，刚才行踪有点怪。`
+      });
+    }
+    opts.push(
+      {
+        intent: 'buddy_up',
+        label: `商量下一站去${myDest}`,
+        hint: `沿着当前同行节奏，问${targetName}下一站要不要顺路去${myDest}`,
+        sample: pickOne([
+          `${targetName}这边看完没？下一站顺路去${myDest}？`,
+          `${targetName}清完${roomName}咱直接转去${myDest}吧。`
+        ])
+      },
+      {
+        intent: 'split_search',
+        label: '商量分头查相邻房',
+        hint: `问同行的${targetName}要不要在这分头查${splitAlt}和${myDest}`,
+        sample: pickOne([
+          `${targetName}咱俩别一直挤一块，你去${splitAlt}我去${myDest}？`,
+          `${targetName}这里没异常，咱分开搜下左右两边？`
+        ])
+      }
+    );
+    if (!engine.lightsOut && roomName !== '壁炉书房' && opts.length < 4) {
+      opts.push({
+        intent: 'watch_cams',
+        label: '顺路去壁炉书房瞄监控',
+        hint: `提议搭档一起顺路去壁炉书房看一眼监控`,
+        sample: `${targetName}顺路去壁炉书房扫一眼监控不？`
+      });
+    }
+    return opts.slice(0, 4);
   }
 
   if (role === 'dodo') {
@@ -144,20 +238,20 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
       {
         intent: 'bait',
         label: '阴阳怪气钓鱼',
-        hint: `故意显得鬼祟让${target.name}怀疑你`,
-        sample: pickOne([`${target.name}别盯着我，我就路过。`, `${target.name}我在找东西，别跟着我！`])
+        hint: `故意显得鬼祟让${targetName}怀疑你`,
+        sample: pickOne([`${targetName}别盯着我，我就路过。`, `${targetName}我在找东西，别跟着我！`])
       },
       {
         intent: 'keep_distance',
         label: '刻意撇清独行',
         hint: `拒绝抱团自己乱逛制造嫌疑`,
-        sample: `${target.name}别贴我太近，我先走了。`
+        sample: `${targetName}别贴我太近，我先走了。`
       },
       {
         intent: 'check_alibi',
         label: '反问套话',
-        hint: `反问${target.name}行踪搅浑水`,
-        sample: `${target.name}你鬼鬼祟祟从哪过来的？`
+        hint: `反问${targetName}行踪搅浑水`,
+        sample: `${targetName}你鬼鬼祟祟从哪过来的？`
       }
     );
     return opts;
@@ -170,26 +264,35 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
       {
         intent: 'lure_isolate',
         label: `诱骗去偏房(${isolatedRoom})`,
-        hint: `找借口把${target.name}骗去偏僻的${isolatedRoom}制造落单机会`,
-        sample: `${target.name}，${isolatedRoom}好像有动静，一起去看看？`
+        hint: `找借口把${targetName}骗去偏僻的${isolatedRoom}制造落单机会`,
+        sample: pickOne([
+          `${targetName}，${isolatedRoom}好像有动静，一起去看看？`,
+          `${targetName}陪我去趟${isolatedRoom}不？一个人有点虚。`
+        ])
       },
       {
         intent: 'buddy_up',
         label: '装好人套近乎抱团',
-        hint: `先和${target.name}结伴建立假信任`,
-        sample: `${target.name}刚从${fakeRoom}来，咱俩抱团走一段？`
+        hint: `先和${targetName}结伴建立假信任`,
+        sample: pickOne([
+          `${targetName}刚从${fakeRoom}过来，咱俩抱团走一段？`,
+          `${targetName}别单走呀，跟我绑一块清任务互保呗。`
+        ])
       },
       {
         intent: 'check_alibi',
         label: '装正经盘问路线',
-        hint: `打听${target.name}刚从哪来、有没有看到别人`,
-        sample: `${target.name}你刚从哪边来？路上碰见谁了？`
+        hint: `打听${targetName}刚从哪来、有没有看到别人`,
+        sample: pickOne([
+          `${targetName}这附近看着挺静，你刚在哪边逛呢？`,
+          `${targetName}一路过来有撞见其他人没？`
+        ])
       },
       {
         intent: 'split_search',
         label: '提议分头脱身',
-        hint: `找借口去${fakeRoom}和${target.name}分开`,
-        sample: `${target.name}你查这边，我去${fakeRoom}转一圈。`
+        hint: `找借口去${fakeRoom}和${targetName}分开`,
+        sample: `${targetName}你查这边，我去${fakeRoom}转一圈。`
       }
     );
     return opts.slice(0, 4);
@@ -200,8 +303,8 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
     opts.push({
       intent: 'rally_bell',
       label: '喊队友护送拍铃',
-      hint: `握有铁证，叫${target.name}一起冲红毯宴会厅拍铃开会`,
-      sample: `${target.name}有大情况！快跟我回宴会厅拍铃！`
+      hint: `握有铁证，叫${targetName}一起冲红毯宴会厅拍铃开会`,
+      sample: `${targetName}有大情况！快跟我回宴会厅拍铃！`
     });
   }
 
@@ -209,10 +312,10 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
     opts.push({
       intent: 'escort_task',
       label: '互相放风看任务',
-      hint: player.doingTaskId ? `请${target.name}在门口替你放风` : `主动替正在做任务的${target.name}看门放风`,
+      hint: player.doingTaskId ? `请${targetName}在门口替你放风` : `主动替正在做任务的${targetName}看门放风`,
       sample: player.doingTaskId
-        ? `${target.name}帮我看下门口，做完一起走。`
-        : `${target.name}安心做任务，我站门口帮你放风。`
+        ? `${targetName}帮我看下门口，做完一起走。`
+        : `${targetName}安心做任务，我站门口帮你放风。`
     });
   }
 
@@ -221,24 +324,24 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
       {
         intent: 'keep_distance',
         label: '警告保持距离',
-        hint: `觉得${target.name}可疑，警告对方别贴身尾随`,
-        sample: pickOne([`${target.name}别贴我后面，保持点距离！`, `${target.name}你有点可疑，各自走吧。`])
+        hint: `觉得${targetName}可疑，警告对方别贴身尾随`,
+        sample: pickOne([`${targetName}别贴我后面，保持点距离！`, `${targetName}你有点可疑，各自走吧。`])
       },
       {
         intent: 'check_alibi',
         label: '当面盘问行踪',
-        hint: `追问${target.name}刚才在哪、为什么在${roomName}`,
-        sample: `${target.name}你刚从哪个房间来？路上见过谁？`
+        hint: `追问${targetName}刚才在哪、为什么在${roomName}`,
+        sample: `${targetName}你怎么突然出现在${roomName}？刚去哪了？`
       }
     );
   } else {
     opts.push({
       intent: 'buddy_up',
       label: '邀请组队抱团',
-      hint: `拉${target.name}双人抱团做任务互相作证防单杀`,
+      hint: `拉${targetName}双人抱团做任务互相作证防单杀`,
       sample: pickOne([
-        `${target.name}别落单，咱俩抱团互保走一轮？`,
-        `${target.name}一起抱团去${myDest}清任务吧！`
+        `${targetName}别落单，咱俩抱团互保走一轮？`,
+        `${targetName}一起抱团去${myDest}清任务吧！`
       ])
     });
   }
@@ -248,15 +351,15 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
     opts.push({
       intent: 'warn_suspect',
       label: `通报${sr}响动`,
-      hint: `提醒${target.name}刚才${sr}方向传来惨叫/爆炸声`,
-      sample: `${target.name}小心，刚才${sr}那边有惨叫，快去看看！`
+      hint: `提醒${targetName}刚才${sr}方向传来惨叫/爆炸声`,
+      sample: `${targetName}小心，刚才${sr}那边有惨叫，快去看看！`
     });
   } else if (otherSus) {
     opts.push({
       intent: 'warn_suspect',
       label: `悄悄提醒提防${otherSus.name}`,
-      hint: `私下提醒${target.name}注意${otherSus.name}行为可疑`,
-      sample: `${target.name}留个心眼，${otherSus.name}刚才挺可疑的。`
+      hint: `私下提醒${targetName}注意${otherSus.name}行为可疑`,
+      sample: `${targetName}留个心眼，${otherSus.name}刚才挺可疑的。`
     });
   }
 
@@ -264,8 +367,11 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
     opts.push({
       intent: 'check_alibi',
       label: '路上互相报路线对账',
-      hint: `先报自己从${prevRoom}来，顺手问${target.name}刚从哪来`,
-      sample: `${target.name}我刚从${prevRoom}过来，你刚在哪边？`
+      hint: `先报自己从${prevRoom}来，顺手问${targetName}刚从哪来`,
+      sample: pickOne([
+        `${targetName}我刚从${prevRoom}过来，你刚在哪边清任务？`,
+        `${targetName}报下坐标，我刚逛完${prevRoom}，这边安不安全？`
+      ])
     });
   }
 
@@ -273,8 +379,8 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
     opts.push({
       intent: 'watch_cams',
       label: '约去壁炉书房看监控',
-      hint: `拉${target.name}结伴去壁炉书房盯监控抓钻管`,
-      sample: `${target.name}走，咱俩去壁炉书房盯会儿监控？`
+      hint: `拉${targetName}结伴去壁炉书房盯监控抓钻管`,
+      sample: `${targetName}走，咱俩去壁炉书房盯会儿监控？`
     });
   }
 
@@ -282,31 +388,35 @@ export function buildRoamInteractionOptions(player, target, roomName, engine) {
     opts.push({
       intent: 'split_search',
       label: '分工查房清任务',
-      hint: `约定你去${myDest}、${target.name}去${splitAlt}分头查`,
-      sample: `${target.name}你查${splitAlt}，我去${myDest}，有事马上报。`
+      hint: `约定你去${myDest}、${targetName}去${splitAlt}分头查`,
+      sample: `${targetName}你查${splitAlt}，我去${myDest}，有事马上报。`
     });
   }
 
   return opts.slice(0, 4);
 }
 
-function pickLocalInitiation(player, target, roomName, engine) {
-  const opts = buildRoamInteractionOptions(player, target, roomName, engine);
+function pickLocalInitiation(player, target, roomName, engine, now = Date.now()) {
+  const opts = buildRoamInteractionOptions(player, target, roomName, engine, now);
   const persona = player.persona || '';
-  const sus = player.suspectScores.get(target.name) || 0;
-  // Weighted pick respecting urgency & personality (keeps variety high instead of repeating one line!)
+  const targetName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+  const sus = player.suspectScores.get(targetName) || 0;
+  const lastIntent = player.ai?.lastRoamIntent || '';
+  // Weighted pick respecting urgency & personality while avoiding repeating the exact same intent back-to-back!
   if (engine.lightsOut && opts[0]?.intent === 'power_team') return opts[0];
   if (opts[0]?.intent === 'rally_bell' || opts[0]?.intent === 'escort_task') return opts[0];
   if (sus >= 30 && opts[0]?.intent === 'keep_distance') return opts[0];
+  const freshOpts = opts.filter((o) => o.intent !== lastIntent);
+  const pool = freshOpts.length ? freshOpts : opts;
   if (/抱团|稳健/.test(persona)) {
-    const buddy = opts.find((o) => o.intent === 'buddy_up');
+    const buddy = pool.find((o) => o.intent === 'buddy_up');
     if (buddy) return buddy;
   }
   if (/冷静|推理|细节/.test(persona)) {
-    const alibi = opts.find((o) => o.intent === 'check_alibi' || o.intent === 'warn_suspect' || o.intent === 'watch_cams');
+    const alibi = pool.find((o) => o.intent === 'check_alibi' || o.intent === 'warn_suspect' || o.intent === 'watch_cams');
     if (alibi && Math.random() < 0.7) return alibi;
   }
-  return pickOne(opts);
+  return pickOne(pool);
 }
 
 function buildReplyOptions(player, incoming, roomName, engine) {
@@ -570,13 +680,21 @@ function generateChatText(player, target, roomName, engine, options, defaultPick
   player.ai.chatBusy = true;
   chatInflight++;
 
+  const targetDispName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+  const alreadyWalking = !incoming && isAlreadyTogether(player, target, now);
   const myActivity = describeActivity(player, roomName, engine);
   const targetActivity = describeActivity(target, getRoomAt(target.x, target.y).name, engine);
-  const sus = player.suspectScores.get(target.name) || 0;
-  const relation = sus >= 30 ? '怀疑对方可能是坏鸭' : sus <= -15 ? '觉得对方偏可信' : '暂不清楚对方身份';
+  const sus = player.suspectScores.get(targetDispName) || 0;
+  const relation = alreadyWalking
+    ? '正一路同行中（已认识，别装作刚偶遇）'
+    : sus >= 30
+      ? '怀疑对方可能是坏鸭'
+      : sus <= -14
+        ? '觉得对方偏可信'
+        : '暂不清楚对方身份';
   const menuText = options.map((o, i) => `${i + 1}.【${o.label}】${o.hint || o.sample}`).join('\n');
 
-  const systemPrompt = incoming ? ROAM_REPLY_PROMPT : ROAM_INIT_PROMPT;
+  const systemPrompt = incoming ? ROAM_REPLY_PROMPT : alreadyWalking ? ROAM_COMPANION_PROMPT : ROAM_INIT_PROMPT;
   const userMsg = incoming
     ? [
         `我是${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}`,
@@ -588,9 +706,9 @@ function generateChatText(player, target, roomName, engine, options, defaultPick
     : [
         `我是${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}`,
         `此刻行动:${myActivity} | 当前房间:${roomName} | 停电:${engine.lightsOut ? '是' : '否'}`,
-        `眼前玩家:${target.name}（${targetActivity}，我对他印象:${relation}）`,
+        `眼前玩家:${targetDispName}（${targetActivity}，关系:${relation}）`,
         `【可选互动方式】\n${menuText}`,
-        `请按你的职业与性格选 1 项，输出「编号|一句自然口语」（直呼${target.name}）！`
+        `请按你的职业与性格选 1 项，输出「编号|一句自然口语」（直呼${targetDispName}，换个自然说法别复读）！`
       ].join('\n');
 
   fastSingleCompletion(
@@ -603,19 +721,34 @@ function generateChatText(player, target, roomName, engine, options, defaultPick
   )
     .then(({ content }) => {
       if (engine.phase !== 'roam' || !player.alive) return;
-      const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(Date.now()) : [];
+      const doneNow = Date.now();
+      const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(doneNow) : [];
       if (!canChatMutually(player, target, engine, closedDoors)) return;
+      // Live Morphling check: if target just demorphed right in front of us mid-chat, catch the frame instead of calling the wrong seat name!
+      const curDispName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, doneNow).name : target.name;
+      if (curDispName !== targetDispName) {
+        if (!isDuckRole(player.role)) {
+          const rm = getRoomAt(target.x, target.y).name;
+          player.addClue(`亲眼看见 ${target.name} 在 ${rm} 当面解除变身露出真容（铁变形鸭！）`, target.name, 100, doneNow);
+        }
+        return;
+      }
       const { picked, line } = parseChoiceLine(content, options, 26);
       const finalIntent = incoming ? 'reply' : picked.intent || fallbackIntent;
-      engine.postRoamChat(player, target, line, finalIntent, Date.now(), Boolean(incoming), incoming?.chatId || null);
-      syncActionWithChat(player, target, line, incoming, engine, Date.now(), picked.intent || finalIntent);
+      if (!incoming) player.ai.lastRoamIntent = finalIntent;
+      engine.postRoamChat(player, target, line, finalIntent, doneNow, Boolean(incoming), incoming?.chatId || null);
+      syncActionWithChat(player, target, line, incoming, engine, doneNow, picked.intent || finalIntent);
     })
     .catch(() => {
       if (engine.phase !== 'roam' || !player.alive) return;
-      const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(Date.now()) : [];
+      const doneNow = Date.now();
+      const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(doneNow) : [];
       if (!canChatMutually(player, target, engine, closedDoors)) return;
-      engine.postRoamChat(player, target, fallbackText, fallbackIntent, Date.now(), Boolean(incoming), incoming?.chatId || null);
-      syncActionWithChat(player, target, fallbackText, incoming, engine, Date.now(), defaultPick.intent || fallbackIntent);
+      const curDispName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, doneNow).name : target.name;
+      if (curDispName !== targetDispName) return;
+      if (!incoming) player.ai.lastRoamIntent = fallbackIntent;
+      engine.postRoamChat(player, target, fallbackText, fallbackIntent, doneNow, Boolean(incoming), incoming?.chatId || null);
+      syncActionWithChat(player, target, fallbackText, incoming, engine, doneNow, defaultPick.intent || fallbackIntent);
     })
     .finally(() => {
       player.ai.chatBusy = false;
@@ -645,6 +778,8 @@ export function stepAIRoamChat(player, engine, now) {
     const sender = engine.players.find((p) => p.id === incoming.fromId && p.alive && !p.swallowedBy);
     if (!sender || !canChatMutually(player, sender, engine, closedDoors)) return;
     ai.lastChatAt = now;
+    if (!ai.chattedWithAt) ai.chattedWithAt = new Map();
+    ai.chattedWithAt.set(sender.id, now);
     const replyOpts = buildReplyOptions(player, incoming, roomName, engine);
     generateChatText(player, sender, roomName, engine, replyOpts, replyOpts[0], incoming, now);
     return;
@@ -656,19 +791,19 @@ export function stepAIRoamChat(player, engine, now) {
   if (isDuckRole(player.role) && now < ai.fleeAfterKillUntil) return;
 
   if (!ai.chattedWithAt) ai.chattedWithAt = new Map();
-  const target = engine.players.find(
-    (o) =>
-      o.alive &&
-      o.id !== player.id &&
-      canChatMutually(player, o, engine, closedDoors) &&
-      (!o.ai?.lastChatAt || now - o.ai.lastChatAt >= 5500) &&
-      (!ai.chattedWithAt.get(o.id) || now - ai.chattedWithAt.get(o.id) >= 28000)
-  );
+  const target = engine.players.find((o) => {
+    if (!o.alive || o.id === player.id) return false;
+    if (!canChatMutually(player, o, engine, closedDoors)) return false;
+    if (o.ai?.lastChatAt && now - o.ai.lastChatAt < 5500) return false;
+    const pairGap = isAlreadyTogether(player, o, now) ? 45000 : 28000;
+    const lastPair = Math.max(ai.chattedWithAt.get(o.id) || 0, o.ai?.chattedWithAt?.get(player.id) || 0);
+    return !lastPair || now - lastPair >= pairGap;
+  });
   if (!target) return;
 
+  const initOpts = buildRoamInteractionOptions(player, target, roomName, engine, now);
+  const defaultPick = pickLocalInitiation(player, target, roomName, engine, now);
   ai.lastChatAt = now;
   ai.chattedWithAt.set(target.id, now);
-  const initOpts = buildRoamInteractionOptions(player, target, roomName, engine);
-  const defaultPick = pickLocalInitiation(player, target, roomName, engine);
   generateChatText(player, target, roomName, engine, initOpts, defaultPick, null, now);
 }

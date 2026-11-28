@@ -28,12 +28,18 @@ import {
   resolveWallCollision
 } from '../server/physics.js';
 import { findPath2D, updateWitnessLog } from '../server/aiMotion.js';
-import { extractLiveSpeechPreview, sanitizeDeadRouteRequests } from '../server/aiMeeting.js';
+import {
+  extractAccusedTargets,
+  extractDeclaredVote,
+  extractLiveSpeechPreview,
+  sanitizeDeadRouteRequests
+} from '../server/aiMeeting.js';
 import { initRoundPlaybook } from '../server/aiMemory.js';
 import {
   buildRoamInteractionOptions,
   canChatMutually,
   cleanCompleteRoamLine,
+  isAlreadyTogether,
   syncActionWithChat
 } from '../server/aiRoamChat.js';
 import {
@@ -1943,4 +1949,64 @@ test('Fair AI perception removes CCTV/exit-vent/corner wallhacks, and whispers s
 
   const votes = await e.meetingBrain.decideAllVotesParallel([me], e);
   assert.equal(votes[0].targetName, duck.name, 'Fresh meeting whisper overrides earlier roam task order');
+});
+
+test('3-player buddy pair votes out bell-digesting Pelican (zero false clause accusations), walking buddies never repeat first-encounter chat, roam "刀" does not force vote', () => {
+  // 1. Clause-level accusation parser must NOT accuse 4号 when sentence says "礼拜堂见4号，投1号验"
+  const acc = extractAccusedTargets('我玻璃花房礼拜堂来回，礼拜堂见4号，5号无尸像鹈鹕，投1号验。', ['1号', '4号']);
+  assert.equal(acc.has('4号'), false, 'Seeing 4号 in another clause must NEVER accuse 4号');
+  assert.ok((acc.get('1号') || 0) >= 22, 'Explicit 投1号 must accuse 1号');
+  assert.equal(extractDeclaredVote('礼拜堂见4号，投1号验。', ['1号', '4号']), '1号');
+
+  // 2. Exact playtest scenario: 4号 (Sheriff) & 6号 (Canadian) walked together; 1号 (Pelican) ate 5号 and rang bell!
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_3p', { name: '残局验证' });
+  e.startMatch('sid_3p', 1000);
+  const [peli, deadDuck, deadDet, sheriff, eatenGoose, canadian] = e.players;
+  peli.role = 'pelican';
+  deadDuck.role = 'morphling';
+  deadDet.role = 'detective';
+  sheriff.role = 'sheriff';
+  eatenGoose.role = 'goose';
+  canadian.role = 'canadian';
+  deadDuck.alive = false;
+  deadDet.alive = false;
+
+  // Sheriff & Canadian co-traveled together in 玻璃花房 & 古堡礼拜堂
+  sheriff.ai.coTravelCounts = new Map([[canadian.name, 5]]);
+  canadian.ai.coTravelCounts = new Map([[sheriff.name, 5]]);
+  sheriff.ai.roomHistory = ['红毯宴会厅', '玻璃花房', '古堡礼拜堂'];
+  canadian.ai.roomHistory = ['红毯宴会厅', '玻璃花房', '古堡礼拜堂'];
+  sheriff.ai.sightings = [{ name: canadian.name, room: '古堡礼拜堂', at: 20000 }];
+  canadian.ai.sightings = [{ name: sheriff.name, room: '古堡礼拜堂', at: 20000 }];
+
+  // Pelican eats 5号 and immediately rings emergency bell -> 5号 digested without body!
+  peli.x = 1280;
+  peli.y = 900;
+  eatenGoose.x = 1300;
+  eatenGoose.y = 900;
+  assert.equal(e.pelicanSwallow(peli, eatenGoose, 25000), true);
+  e.startMeeting(peli, 'bell', '', '红毯宴会厅', 26000);
+  e.phase = 'vote';
+  e.meeting.transcript.push(
+    { id: 's1', speakerId: peli.id, speakerName: peli.name, text: '我在礼拜堂见4号6号，5号无尸像鹈鹕，先听4号说。' },
+    { id: 's2', speakerId: sheriff.id, speakerName: sheriff.name, text: '我警长明跳，玻璃花房礼拜堂见6号，5号无尸是鹈鹕吞的，6号别投错。' },
+    { id: 's3', speakerId: canadian.id, speakerName: canadian.name, text: '我玻璃花房礼拜堂来回，礼拜堂见4号，5号无尸像鹈鹕，投1号验。' }
+  );
+  const sheriffVote = e.meetingBrain.decideLocalVote(sheriff, e, [peli.name, canadian.name]);
+  const canadianVote = e.meetingBrain.decideLocalVote(canadian, e, [peli.name, sheriff.name]);
+  assert.equal(sheriffVote, peli.name, `Sheriff must vote bell-digesting Pelican 1号, not split onto buddy ${sheriffVote}`);
+  assert.equal(canadianVote, peli.name, `Canadian must follow own declared vote 1号, not vote buddy ${canadianVote}`);
+
+  // 3. Companion anti-amnesia: two AIs already walking together get continuation options, NOT "邀请组队抱团" / "你刚从哪来"
+  sheriff.ai.tactical = { action: 'follow', targetId: canadian.id, expiresAt: 40000 };
+  assert.equal(isAlreadyTogether(sheriff, canadian, 30000), true);
+  const compOpts = buildRoamInteractionOptions(sheriff, canadian, '古堡礼拜堂', e, 30000);
+  assert.equal(compOpts.some((o) => o.label.includes('邀请组队抱团') || o.label.includes('互相报路线')), false, 'Walking companions must not get first-encounter prompts');
+  assert.ok(compOpts.some((o) => o.label.includes('下一站') || o.label.includes('分头')), 'Walking companions should get continuation options');
+
+  // 4. Roam whisper containing "刀" (e.g. "提防6号刀人") must NOT force Round-Table vote when scope is 'roam'
+  sheriff.coachWhisper = { text: `防${canadian.name}刀你`, at: 15000, scope: 'roam' };
+  const voteWithRoamWarn = e.meetingBrain.decideLocalVote(sheriff, e, [peli.name, canadian.name]);
+  assert.equal(voteWithRoamWarn, peli.name, 'Roam whisper mentioning 刀 must not hijack Round-Table vote onto buddy');
 });

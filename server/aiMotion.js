@@ -141,8 +141,10 @@ export function updateWitnessLog(player, engine, now) {
   const myRoom = getRoomAt(player.x, player.y).name;
   if (ai.roomHistory[ai.roomHistory.length - 1] !== myRoom) {
     ai.roomHistory.push(myRoom);
-    if (ai.roomHistory.length > 6) ai.roomHistory.shift();
+    if (ai.roomHistory.length > 12) ai.roomHistory.shift();
   }
+  if (!ai.coTravelCounts) ai.coTravelCounts = new Map();
+  if (!ai.coTravelCleared) ai.coTravelCleared = new Set();
 
   for (const other of engine.players) {
     if (!other.alive || other.swallowedBy || other.id === player.id) continue;
@@ -152,6 +154,15 @@ export function updateWitnessLog(player, engine, now) {
     const disp = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(other, now) : { name: other.name };
     const seenName = disp.name;
     const rName = getRoomAt(other.x, other.y).name;
+    // Track sustained co-travel so paired players genuinely remember walking together as mutual alibi!
+    if (dist2D(player.x, player.y, other.x, other.y) <= 270) {
+      const cnt = (ai.coTravelCounts.get(seenName) || 0) + 1;
+      ai.coTravelCounts.set(seenName, cnt);
+      if (cnt === 4 && !ai.coTravelCleared.has(seenName) && ROLES[player.role].faction === 'goose') {
+        ai.coTravelCleared.add(seenName);
+        player.addClue(`本轮与 ${seenName} 长时间同行互保（在 ${rName} 等处一直一起走）`, seenName, -14, now);
+      }
+    }
     // Record timestamped room sighting for automatic Round-Table lie detection!
     if (!ai.sightings) ai.sightings = [];
     const lastS = ai.sightings.at(-1);

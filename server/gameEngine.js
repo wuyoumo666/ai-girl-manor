@@ -1819,6 +1819,11 @@ export class ManorGameEngine {
             p.ai.fleeBombUntil = 0;
             p.ai.fleeBombFromId = null;
             p.ai.sightings = [];
+            p.ai.roomHistory = ['红毯宴会厅'];
+            p.ai.coTravelCounts = new Map();
+            p.ai.coTravelCleared = new Set();
+            p.ai.chattedWithAt = new Map();
+            p.ai.lastRoamIntent = '';
             p.ai.nextTaskAt = now + 8000 + i * 2500;
             // A round is one roam + its meeting: refresh the coach whisper and drop last round's order.
             p.whispersLeft = COACH_WHISPERS_PER_ROUND;

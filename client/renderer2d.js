@@ -691,6 +691,24 @@ export class ManorRenderer2D {
       this.drawDynamicShadowOverlay(pos.x, pos.y, visRadius, zoom, state.lightsOut, closedDoors);
     }
 
+    // 7.5 Overhead speech bubbles drawn ABOVE fog-of-war shadow so bubbles are never darkened at vision edges!
+    const speakingPlayers = drawPlayers.filter(({ p }) => p.bubbleText);
+    if (speakingPlayers.length) {
+      ctx.save();
+      ctx.translate(w / 2 + shakeX, h / 2 + shakeY);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-this.camX, -this.camY);
+      for (const { p, pos } of speakingPlayers) {
+        ctx.save();
+        ctx.translate(pos.x, pos.y - 82);
+        ctx.scale(this.labelScale, this.labelScale);
+        const top = p.bombLeftSec > 0 && p.alive ? -46 : -24;
+        this.drawSpeechBubble(ctx, p.bubbleText, top, pos.x);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
     // 8. Minimap
     this.renderMinimap(state, myTaskIds, closedDoors);
   }
@@ -1212,14 +1230,14 @@ export class ManorRenderer2D {
     }
 
     // Lively chibi gait + idle breathing sway so characters never look like frozen cutouts
-    const idleBreath = Math.sin(now * 0.0032 + anim.phase * 0.25) * 0.022 * (1 - w);
-    const idleSway = Math.sin(now * 0.0021 + x * 0.01) * 0.018 * (1 - w);
-    const chatNod = p.bubbleText ? Math.sin(now * 0.016) * 0.028 : 0;
-    const taskSway = p.doingTask ? Math.sin(now * 0.009) * 0.045 : 0;
-    const tilt = s * 0.076 * w + idleSway + chatNod + taskSway;
-    const stepLift = Math.abs(c) * 4.8 * w + Math.max(0, idleBreath * 80);
-    const strideShiftX = s * 2.4 * w;
-    const squashY = 1 - Math.abs(s) * 0.038 * w + Math.abs(c) * 0.024 * w + idleBreath;
+    const idleBreath = Math.sin(now * 0.0032 + anim.phase * 0.25) * 0.015 * (1 - w);
+    const idleSway = Math.sin(now * 0.0021 + x * 0.01) * 0.012 * (1 - w);
+    const chatNod = p.bubbleText ? Math.sin(now * 0.014) * 0.02 : 0;
+    const taskSway = p.doingTask ? Math.sin(now * 0.008) * 0.032 : 0;
+    const tilt = s * 0.048 * w + idleSway + chatNod + taskSway;
+    const stepLift = Math.abs(c) * 2.6 * w + Math.max(0, idleBreath * 55);
+    const strideShiftX = s * 1.1 * w;
+    const squashY = 1 - Math.abs(s) * 0.016 * w + Math.abs(c) * 0.012 * w + idleBreath;
 
     ctx.save();
     ctx.translate(strideShiftX, 24 - stepLift);
@@ -1275,13 +1293,13 @@ export class ManorRenderer2D {
       ctx.restore();
     }
 
-    // Labels anchored just above the sprite's head, counter-scaled for zoomed-out ghost view
+    // Labels anchored just above the sprite's head, counter-scaled for zoomed-out ghost view (bubbles drawn post-fog!)
     ctx.save();
     ctx.translate(0, -82);
     ctx.scale(this.labelScale, this.labelScale);
     let top = this.drawNameplate(ctx, p, godView);
     if (p.bombLeftSec > 0 && p.alive) top = this.drawBombPill(ctx, p.bombLeftSec, top);
-    if (p.bubbleText) this.drawSpeechBubble(ctx, p.bubbleText, top, x);
+    void top;
     ctx.restore();
 
     if (p.doingTask) {
@@ -1544,17 +1562,33 @@ export class ManorRenderer2D {
       ctx.stroke();
     }
 
-    ctx.font = 'bold 9px "Microsoft YaHei", sans-serif';
+    const SHORT_ROOM = {
+      星空观象台: '观象台',
+      古典图书馆: '图书馆',
+      庄园厨房: '厨房',
+      玻璃花房: '花房',
+      肖像画廊: '画廊',
+      红毯宴会厅: '宴会厅',
+      雪茄会客厅: '会客厅',
+      古堡礼拜堂: '礼拜堂',
+      壁炉书房: '书房',
+      月光后花园: '后花园',
+      幽暗地窖: '地窖',
+      配电室: '配电室'
+    };
+    ctx.font = 'bold 8.5px "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.lineWidth = 2.6;
-    ctx.strokeStyle = 'rgba(8, 6, 12, 0.92)';
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+    ctx.strokeStyle = 'rgba(8, 6, 12, 0.94)';
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.95)';
     for (const r of ROOMS) {
-      const lx = (r.x + r.w / 2) * sx;
-      const ly = (r.y + r.h / 2) * sy;
-      const name = r.name.slice(-3);
+      const zones = r.zones || [r];
+      const mainZ = zones.reduce((best, z) => (z.w * z.h > best.w * best.h ? z : best), zones[0]);
+      const lx = Math.max(18, Math.min(mw - 18, (mainZ.x + mainZ.w / 2) * sx));
+      const ly = Math.max(10, Math.min(mh - 10, (mainZ.y + mainZ.h / 2) * sy));
+      const name = SHORT_ROOM[r.name] || r.name.slice(0, 3);
       ctx.strokeText(name, lx, ly);
       ctx.fillText(name, lx, ly);
     }

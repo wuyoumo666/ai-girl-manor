@@ -1248,7 +1248,8 @@ select option {
 }
 
 .whisper-popover {
-  width: min(460px, 86vw);
+  width: min(410px, 50vw);
+  margin-bottom: 4px;
   background: var(--glass-strong);
   border: 1px solid var(--line-gold);
   border-radius: 18px;
@@ -1272,6 +1273,8 @@ select option {
 .whisper-badge {
   color: var(--gold-bright);
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .whisper-badge.used {
@@ -1857,7 +1860,7 @@ select option {
   width: 170px;
   height: 170px;
   object-fit: contain;
-  animation: ejectPush 3.4s ease-in-out forwards;
+  animation: ejectPush 4.2s ease-in-out forwards;
 }
 
 .voter-faces {
@@ -2135,16 +2138,16 @@ select option {
 @keyframes ejectPush {
   0% {
     opacity: 0;
-    transform: translateX(-50%) scale(0.7);
+    transform: translateX(-50%) scale(0.72);
   }
-  15%,
-  45% {
+  12%,
+  60% {
     opacity: 1;
     transform: translateX(-50%) scale(1);
   }
   100% {
-    opacity: 0;
-    transform: translateX(60%) rotate(18deg) scale(0.85);
+    opacity: 0.12;
+    transform: translateX(48%) rotate(16deg) scale(0.84);
   }
 }
 

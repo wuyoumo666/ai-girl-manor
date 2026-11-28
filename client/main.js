@@ -659,7 +659,7 @@ function buildSkillOrbs(me) {
   if (isDuckRole(me.roleId)) {
     orbs.push(cdOrb('⚡', me.sabotageCd, '停电', ORB_PHRASE.lights));
     orbs.push(cdOrb('🚪', me.doorLockCd, '锁门', ORB_PHRASE.door));
-  } else {
+  } else if (me.roleId !== 'pelican' && me.roleId !== 'dodo') {
     orbs.push({ ico: '📋', txt: '做任务', cls: 'cooling', phrase: ORB_PHRASE.tasks });
   }
   orbs.push({ ico: '🔔', txt: `×${me.meetingsLeft ?? 0}`, cls: 'cooling', phrase: ORB_PHRASE.bell });
@@ -843,8 +843,8 @@ function updateMeetingUI(state) {
     els.suspectGrid.innerHTML = state.players
       .map((p, idx) => {
         const ang = -Math.PI / 2 + (idx / total) * Math.PI * 2;
-        const lx = (50 + Math.cos(ang) * 39).toFixed(1);
-        const ly = (50 + Math.sin(ang) * 38).toFixed(1);
+        const lx = (50 + Math.cos(ang) * 38).toFixed(1);
+        const ly = (50 + Math.sin(ang) * 36).toFixed(1);
         const voted = m.votedIds.includes(p.id);
         const isSpeaking = !isVote && m.currentSpeakerId === p.id;
         const isMine = p.id === state.selfId;
@@ -1300,8 +1300,8 @@ setInterval(() => {
   if (latestState.phase === 'roam' && latestState.omniscient) {
     const mx = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
     const my = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
-    renderer.specX = Math.max(200, Math.min(1800, renderer.specX + mx * 16));
-    renderer.specY = Math.max(200, Math.min(1280, renderer.specY + my * 16));
+    renderer.specX = Math.max(200, Math.min(2400, renderer.specX + mx * 16));
+    renderer.specY = Math.max(200, Math.min(1660, renderer.specY + my * 16));
   }
 }, 33);
 
