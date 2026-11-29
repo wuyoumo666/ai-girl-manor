@@ -16,6 +16,7 @@ import {
   BOMB_FUSE_SEC,
   EMERGENCY_COOLDOWN_SEC,
   isDuckRole,
+  MODEL_TEST_TIMEOUT_MS,
   OPENING_KILL_LOCK_SEC,
   PLAYER_COLORS,
   PLAYER_RADIUS,
@@ -23,16 +24,18 @@ import {
 } from '../shared/protocol.js';
 import {
   canPlayerSeePoint,
+  dist2D,
   isSegmentClear,
   resolveBodyCollisions,
   resolveWallCollision
 } from '../server/physics.js';
-import { findPath2D, updateWitnessLog } from '../server/aiMotion.js';
+import { findPath2D, stepAIRoam, updateWitnessLog } from '../server/aiMotion.js';
 import {
   extractAccusedTargets,
   extractDeclaredVote,
   extractLiveSpeechPreview,
-  sanitizeDeadRouteRequests
+  sanitizeDeadRouteRequests,
+  sanitizeSelfConfession
 } from '../server/aiMeeting.js';
 import { initRoundPlaybook } from '../server/aiMemory.js';
 import {
@@ -40,6 +43,7 @@ import {
   canChatMutually,
   cleanCompleteRoamLine,
   isAlreadyTogether,
+  stepAIRoamChat,
   syncActionWithChat
 } from '../server/aiRoamChat.js';
 import {
@@ -52,6 +56,56 @@ import {
 } from '../server/aiMemory.js';
 import { buildTacticalOptions, interpretWhisperOrder } from '../server/aiTactical.js';
 import { ManorGameEngine } from '../server/gameEngine.js';
+import { detectThinkingSupport, fetchLlmModels, streamChatCompletion, testLlmLatency } from '../server/fastLlm.js';
+
+test('Model connection test and streamed gameplay accept a pasted Bearer prefix', async t => {
+  const cfg = { baseUrl: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', apiKey: '  Bearer fixture-token  ' };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ url: String(url), stream: body.stream, thinking: body.thinking });
+    if (options.headers.Authorization !== 'Bearer fixture-token') return new Response(null, { status: 401 });
+    if (body.stream) return new Response('data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: [DONE]\n\n');
+    return Response.json({ choices: [{ message: { content: '好' } }] });
+  });
+  const check = await testLlmLatency(cfg);
+  assert.equal(check.ok, true, check.error);
+  assert.equal((await streamChatCompletion(cfg, [])).content, '好');
+  assert.deepEqual(calls.map(c => c.stream), [false, true]);
+  assert.ok(calls.every(c => c.url === cfg.baseUrl && c.thinking?.type === 'disabled'));
+});
+
+test('Connection check explains a rejected key and rejects empty success responses', async t => {
+  const cfg = { baseUrl: 'https://example.invalid/v1', model: 'fixture', apiKey: 'fixture-token' };
+  const responses = [new Response('fixture-token', { status: 401 }), Response.json({ choices: [] })];
+  t.mock.method(globalThis, 'fetch', async () => responses.shift());
+  const denied = await testLlmLatency(cfg);
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /401.*密钥/);
+  assert.doesNotMatch(denied.error, /fixture-token/);
+  const empty = await testLlmLatency(cfg);
+  assert.equal(empty.ok, false);
+});
+
+test('Model check accepts a slow reply and distinguishes its deadline from a gateway timeout', async t => {
+  const cfg = { baseUrl: 'http://fixture.invalid/v1', model: 'fixture', apiKey: 'fixture' };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fetchMock = t.mock.method(globalThis, 'fetch', (_url, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    setTimeout(() => resolve(Response.json({ choices: [{ message: { content: '好' } }] })), 8000);
+  }));
+  const slow = testLlmLatency(cfg);
+  t.mock.timers.tick(8000);
+  assert.equal((await slow).sample, '好');
+  fetchMock.mock.mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  const stalled = testLlmLatency(cfg);
+  t.mock.timers.tick(MODEL_TEST_TIMEOUT_MS);
+  assert.match((await stalled).error, /游戏已等待 30 秒/);
+  fetchMock.mock.mockImplementation(async () => new Response(null, { status: 504 }));
+  assert.match((await testLlmLatency(cfg)).error, /HTTP 504.*网关/);
+});
 
 test('Every Manor waypoint edge is 100% obstacle-free (clears walls and central round table)', () => {
   const map = new Map(WAYPOINTS.map((w) => [w.id, w]));
@@ -639,11 +693,12 @@ test('Duck NEVER face-kills with a witness in vision (420px lights-on OR 120px l
     'LLM still sees risk-annotated strike option to judge autonomously by personality'
   );
 
-  // Even stepping roam 1.5s while standing right next to prey -> Duck must NOT face-kill!
+  // Hold the sightline fixed while the duck makes its normal decisions for 1.5 seconds.
+  // A full simulation lets the witness walk away, making a later unwitnessed kill legitimate.
   let t = now;
   for (let i = 0; i < 45; i++) {
     t += 33;
-    engine.step(0.033, t);
+    stepAIRoam(duck, engine, 0, t);
   }
   assert.equal(prey.alive, true, 'Duck AI must refuse to face-kill in front of a visible witness');
 
@@ -1119,18 +1174,22 @@ test('Morphling samples non-Duck, disguises for 14s, and frames the mimicked inn
     p.y = 1280;
   });
 
-  // Sample framedGoose -> move away -> activate morph -> kill victim in front of witness (open Dining Hall y=710)!
+  // Sample framedGoose -> move away out of sight -> activate morph -> kill victim in front of witness (open Dining Hall y=710)!
   morphling.x = 1220;
   morphling.y = 710;
   framedGoose.x = 1260;
   framedGoose.y = 710;
+  witness.x = 2400;
+  witness.y = 1700;
+  victim.x = 2400;
+  victim.y = 1700;
   const tSample = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
   assert.equal(engine.sampleForMorph(morphling, framedGoose, tSample), true);
-  assert.equal(engine.activateMorph(morphling, tSample + 500), true);
-
-  // Move framedGoose far away so only disguised Morphling is at the crime scene
+  // Move framedGoose far away BEFORE morphing so nobody sees the live transformation!
   framedGoose.x = 200;
   framedGoose.y = 1400;
+  assert.equal(engine.activateMorph(morphling, tSample + 500), true);
+
   victim.x = 1260;
   victim.y = 710;
   witness.x = 1060;
@@ -2009,4 +2068,1627 @@ test('3-player buddy pair votes out bell-digesting Pelican (zero false clause ac
   sheriff.coachWhisper = { text: `防${canadian.name}刀你`, at: 15000, scope: 'roam' };
   const voteWithRoamWarn = e.meetingBrain.decideLocalVote(sheriff, e, [peli.name, canadian.name]);
   assert.equal(voteWithRoamWarn, peli.name, 'Roam whisper mentioning 刀 must not hijack Round-Table vote onto buddy');
+});
+
+test('Smart Morphling AI: stealth-morphs proactively before kill, avoids morphing into own victim, and executes framing kills in front of third-party witnesses', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_sm', { name: '聪明变形鸭' });
+  e.startMatch('sid_sm', 1000);
+  const [morph, framed, victim, witness] = e.players;
+  morph.role = 'morphling';
+  framed.role = 'goose';
+  victim.role = 'goose';
+  witness.role = 'goose';
+  e.players.slice(4).forEach((p) => {
+    p.role = 'goose';
+    p.x = 2400;
+    p.y = 1700;
+  });
+
+  // 1. Stealth proactive morph: Morphling sampled `framed`, moved to empty Observatory, kill lock <= 4.5s left -> proactively morphs!
+  morph.x = 240;
+  morph.y = 180;
+  framed.x = 260;
+  framed.y = 180;
+  assert.equal(e.sampleForMorph(morph, framed, 5000), true);
+  framed.x = 1280;
+  framed.y = 900;
+  victim.x = 1280;
+  victim.y = 950;
+  witness.x = 1240;
+  witness.y = 900;
+  const tSoon = 1000 + (OPENING_KILL_LOCK_SEC - 3) * 1000;
+  e.step(0.033, tSoon);
+  assert.ok(morph.morph && morph.morph.targetId === framed.id, 'Morphling must proactively stealth-morph in empty room when kill is almost ready');
+
+  // 2. Framing kill safety check: disguised as `framed`, killing `victim` in front of 3rd-party `witness` IS allowed!
+  morph.x = 1200;
+  morph.y = 710;
+  victim.x = 1240;
+  victim.y = 710;
+  witness.x = 1060;
+  witness.y = 710;
+  framed.x = 2400;
+  framed.y = 1700;
+  const tKill = tSoon + 3500;
+  assert.equal(isSafeDuckKill(morph, victim, e, tKill), true, 'Disguised Morphling should take framing kill on 3rd victim in front of 1 bystander');
+  // Never kill in front of the REAL `framed` player (would expose twin!), nor kill `framed` themselves as a framing kill!
+  assert.equal(isSafeDuckKill(morph, framed, e, tKill), false, 'Disguised Morphling must not treat killing the mimicked player in front of a witness as a framing kill');
+  framed.x = 1120;
+  framed.y = 710;
+  assert.equal(isSafeDuckKill(morph, victim, e, tKill), false, 'Disguised Morphling must not face-kill when the REAL mimicked player is watching');
+
+  // 3. Never waste morph turning into the exact isolated victim we are about to stab!
+  morph.morph = null;
+  morph.lastMorphAt = 0;
+  morph.morphSample = { targetId: victim.id, name: victim.name, color: victim.color, hat: victim.hat, at: tKill };
+  witness.x = 2400;
+  witness.y = 1700;
+  framed.x = 2400;
+  framed.y = 1700;
+  morph.x = 1200;
+  morph.y = 710;
+  victim.x = 1240;
+  victim.y = 710;
+  e.step(0.033, tKill + 4000);
+  assert.equal(victim.alive, false, 'Morphling kills isolated victim cleanly');
+  assert.equal(morph.morph, null, 'Morphling must NOT waste morph turning into the victim it is killing');
+
+  // 4. Local stack-kill debate speech must NEVER chop off the suspect name mid-sentence!
+  const e3 = new ManorGameEngine();
+  e3.registerHuman('sid_st', { name: '混刀台词' });
+  e3.startMatch('sid_st', 1000);
+  const [w3, v3, s3] = e3.players;
+  w3.role = 'goose';
+  v3.role = 'goose';
+  s3.role = 'duck';
+  w3.addClue(
+    `当面亲眼看见${v3.name}在「古典图书馆」遭遇人群混刀！案发瞬间贴在${v3.name}身边的只有：${s3.name}（凶手必在其中）`,
+    s3.name,
+    120,
+    5000,
+    true
+  );
+  v3.alive = false;
+  e3.startMeeting(w3, 'body', v3.name, '古典图书馆', 6000);
+  const stRes = e3.meetingBrain.runLocalDebate(w3, e3, e3.players.filter((p) => p.alive && p.id !== w3.id).map((p) => p.name));
+  assert.equal(stRes.speech.includes('身边的！'), false, `Stack-kill speech must not truncate mid-sentence: ${stRes.speech}`);
+  assert.ok(stRes.speech.includes(`只有${s3.name}`), `Stack-kill speech must include complete suspect name: ${stRes.speech}`);
+});
+
+function openCoachMeeting() {
+  const game = new ManorGameEngine();
+  game.registerHuman('coach');
+  game.startMatch(1000);
+  const [player] = game.players;
+  game.players.forEach((p, i) => { p.role = i === 1 ? 'duck' : 'goose'; });
+  game.startMeeting(player, 'bell', '', '红毯宴会厅', 20000);
+  game.phase = 'discuss';
+  return { game, player };
+}
+
+test('Sheriff distinguishes witnessed rescues from denials, questions and hearsay', async t => {
+  const { game, player } = openCoachMeeting();
+  player.role = 'sheriff';
+  player.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let prompt;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    prompt = JSON.parse(options.body).messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: '投票：skip' } }] });
+  });
+  const others = game.players.slice(1).map(p => p.name);
+  const speaker = game.players[3];
+  for (const [text, confirmed] of [
+    ['没人看见2号刀了鹈鹕救人。', false],
+    ['我看见2号刀了鹈鹕救人了吗？', false],
+    ['我没亲眼看见2号刀了鹈鹕救人。', false],
+    ['听说2号刀了鹈鹕救人。', false],
+    ['我猜是2号刀了鹈鹕救人。', false],
+    ['6号是鹈鹕。我看见2号刀了3号。', false],
+    ['6号是鹈鹕，2号刀了6号把我救出来。', true],
+    ['我在礼拜堂亲眼看见2号刀死鹈鹕救人。', true]
+  ]) {
+    game.meeting.transcript = [{ speakerId: speaker.id, speakerName: speaker.name, text }];
+    await game.meetingBrain.decideAllVotesParallel([player], game);
+    assert.equal(prompt.includes('警长交叉核实'), confirmed, text);
+    const speech = game.meetingBrain.runLocalDebate(player, game, others).speech;
+    assert.equal(speech.includes('带刀杀鹈鹕'), confirmed, text);
+    if (!text.includes('刀了3号')) {
+      assert.equal(game.meetingBrain.decideLocalVote(player, game, others) === '2号', confirmed, text);
+    }
+  }
+  game.meeting.transcript = [{ speakerId: speaker.id, speakerName: speaker.name, text: '我没亲眼看见2号刀了鹈鹕救人。' }];
+  recordRoundMemory(game, { ejected: false });
+  assert.deepEqual(game.meetingHistory.at(-1).hardAccusations, []);
+});
+
+test('Chat route and warning memories identify a speaker by their visible seat', () => {
+  const { game, player } = openCoachMeeting();
+  const [, listener, face, suspect] = game.players;
+  listener.role = 'goose';
+  player.role = 'morphling';
+  player.morph = { name: face.name, expiresAt: 40000 };
+  syncActionWithChat(player, listener, '我刚从庄园厨房来', null, game, 30000, 'chat');
+  syncActionWithChat(player, listener, suspect.name + '可疑', null, game, 30000, 'warn_suspect');
+  for (const clue of listener.clues.slice(-2)) {
+    assert.ok(clue.text.includes(face.name) && !clue.text.includes(player.name), clue.text);
+  }
+});
+
+test('Agreeing to walk together records the same promise for every faction, without an alibi', () => {
+  for (const role of ['goose', 'morphling', 'pelican']) {
+    const { game, player } = openCoachMeeting();
+    const [, partner, face] = game.players;
+    player.role = role;
+    partner.role = 'goose';
+    if (role === 'morphling') player.morph = { name: face.name, expiresAt: 40000 };
+    syncActionWithChat(player, partner, '行，咱们一起走', { intent: 'buddy_up' }, game, 30000, 'reply');
+    for (const [seat, name] of [[partner, role === 'morphling' ? face.name : player.name], [player, partner.name]]) {
+      assert.ok(seat.clues.some(c => c.text.includes(name) && c.text.includes('约定抱团')));
+      assert.equal(seat.suspectScores.get(name) || 0, 0);
+    }
+  }
+});
+
+test('On-site and CCTV witnesses can identify only bystanders visible to them', () => {
+  const { game } = openCoachMeeting();
+  const [actor, victim, direct, remote, bystander] = game.players;
+  const cam = CCTV_CAMERAS[0];
+  game.players.forEach(p => Object.assign(p, { role: 'goose', x: 2300, y: 1200 }));
+  actor.role = bystander.role = 'duck';
+  for (const p of [actor, victim, direct, bystander]) Object.assign(p, { x: cam.x, y: cam.y });
+  Object.assign(remote, { x: SECURITY_DESK.x, y: SECURITY_DESK.y, watchingCamIndex: 0 });
+  game.recordInstantWitnesses('vent', actor, null, cam.x, cam.y, cam.name, 30000);
+  const atScene = direct.hardClues.at(-1).text;
+  const fromCam = remote.hardClues.at(-1).text;
+  assert.ok(!atScene.includes(remote.name) && atScene.includes(bystander.name), atScene);
+  assert.ok(fromCam.includes('监控') && fromCam.includes(direct.name), fromCam);
+});
+
+test('A witness recognizes their own double without learning the disguised seat', () => {
+  for (const distance of [35, 200]) {
+    const { game, player } = openCoachMeeting();
+    const [, duck, victim] = game.players;
+    for (const seat of game.players) Object.assign(seat, { x: 200, y: 140 });
+    Object.assign(player, { x: 1280 - distance, y: 1110 });
+    Object.assign(duck, { role: 'morphling', x: 1275, y: 1110, morph: { name: player.name, expiresAt: 50000 } });
+    Object.assign(victim, { x: 1280, y: 1110 });
+    game.recordInstantWitnesses('duck_kill', duck, victim, victim.x, victim.y, '古堡礼拜堂', 30000);
+    const clue = player.hardClues.at(-1);
+    assert.match(clue.text, /我的样子/);
+    assert.ok(clue.text.includes(victim.name) && !clue.text.includes(duck.name));
+    assert.equal(clue.target, null);
+    assert.equal(player.suspectScores.get(player.name) || 0, 0);
+  }
+});
+
+test('A three-seat model vote may accuse a former walking partner', async t => {
+  const { game, player } = openCoachMeeting();
+  const buddy = game.players[1];
+  game.players.slice(3).forEach(p => { p.alive = false; });
+  player.ai.coTravelCounts = new Map([[buddy.name, 5]]);
+  game.phase = 'vote';
+  game.meeting.transcript.push({ speakerId: player.id, speakerName: player.name, text: '我投' + buddy.name });
+  player.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ choices: [{ message: { content: '投票：' + buddy.name } }] }));
+  const [vote] = await game.meetingBrain.decideAllVotesParallel([player], game);
+  assert.equal(vote.source, 'llm');
+  assert.equal(vote.targetName, buddy.name);
+});
+
+test('Standing together at spawn gives no walking alibi; sustained movement together does', () => {
+  const { game, player } = openCoachMeeting();
+  const partner = game.players[2];
+  game.players.slice(1).forEach(p => Object.assign(p, ROOM_ANCHORS['庄园厨房']));
+  Object.assign(player, { x: 1000, y: 230 });
+  Object.assign(partner, { x: 1060, y: 230 });
+  for (let i = 0; i < 6; i++) updateWitnessLog(player, game, 21000 + i * 1000);
+  assert.equal(player.ai.coTravelCounts.get(partner.name) || 0, 0);
+  for (let i = 0; i < 5; i++) {
+    player.x += 35;
+    partner.x += 35;
+    updateWitnessLog(player, game, 27000 + i * 1000);
+  }
+  assert.ok(player.ai.coTravelCounts.get(partner.name) >= 4);
+  assert.ok(player.clues.some(c => c.target === partner.name && c.text.includes('同行')));
+});
+
+test('The voting prompt includes eyewitness memories of the victim and closes the speaking queue', async t => {
+  const { game, player } = openCoachMeeting();
+  const victim = game.players.at(-1);
+  victim.alive = false;
+  game.phase = 'vote';
+  game.meeting.victimName = victim.name;
+  player.ai.sightings = [{ name: victim.name, room: '肖像画廊', at: Date.now() }];
+  player.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let prompt;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    prompt = JSON.parse(options.body).messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: '投票：skip' } }] });
+  });
+  await game.meetingBrain.decideAllVotesParallel([player], game);
+  assert.ok(prompt.includes('在肖像画廊见过' + victim.name));
+  assert.doesNotMatch(prompt, /后置位未发言|我是末置位/);
+});
+
+test('A stack-kill witness reports the original victim and room at a later bell or body meeting', () => {
+  const { game, player } = openCoachMeeting();
+  const [, victim, suspect, secondSuspect, otherVictim] = game.players;
+  victim.alive = false;
+  const names = game.players.filter(p => p.alive && p !== player).map(p => p.name);
+  for (const suspects of [[suspect], [suspect, secondSuspect]]) {
+    player.clues = [];
+    player.hardClues = [];
+    const seats = suspects.map(p => p.name).join('、');
+    player.addClue(`通过保安室监控亲眼看见${victim.name}在「古典图书馆」遭遇人群混刀！案发瞬间贴在${victim.name}身边的只有：${seats}（凶手必在其中）`,
+      suspects.length === 1 ? suspect.name : null, suspects.length === 1 ? 120 : 0, 15000, true);
+    for (const reason of ['bell', 'body']) {
+      Object.assign(game.meeting, { reason, location: '红毯宴会厅', victimName: reason === 'body' ? otherVictim.name : '' });
+      const { speech } = game.meetingBrain.runLocalDebate(player, game, names);
+      assert.ok(speech.includes('古典图书馆') && speech.includes(victim.name) && speech.includes(seats), speech);
+      assert.ok(!speech.includes('红毯宴会厅') && !speech.includes(otherVictim.name), speech);
+    }
+  }
+});
+
+test('A closed door blocks morph sampling until it opens', () => {
+  const { game, player } = openCoachMeeting();
+  game.phase = 'roam';
+  const target = game.players[1];
+  Object.assign(player, { role: 'morphling', x: 1290, y: 420 });
+  Object.assign(target, { role: 'goose', x: 1290, y: 505 });
+  game.doorLocks.set('door_lib', 30000);
+  assert.equal(game.sampleForMorph(player, target, 25000), false);
+  assert.equal(game.sampleForMorph(player, target, 30001), true);
+});
+
+test('Moving unseen opponents cannot change the room chosen by a hunting duck', t => {
+  const { game, player } = openCoachMeeting();
+  game.phase = 'roam';
+  player.role = 'duck';
+  Object.assign(player, ROOM_ANCHORS['星空观象台']);
+  t.mock.method(Math, 'random', () => 0.42);
+  function patrolWithOpponentsIn(room) {
+    for (const p of game.players.slice(1)) Object.assign(p, ROOM_ANCHORS[room], { role: 'goose' });
+    player.ai.roamTarget = null;
+    stepAIRoam(player, game, 0, 30000);
+    return player.ai.roamTarget?.roomName;
+  }
+  const first = patrolWithOpponentsIn('庄园厨房');
+  assert.ok(first);
+  assert.equal(patrolWithOpponentsIn('月光后花园'), first);
+  player.ai.sightings = [{ name: game.players[1].name, room: '古典图书馆', at: 26000 }];
+  assert.equal(patrolWithOpponentsIn('月光后花园'), '古典图书馆');
+});
+
+test('A reported sighting and an accusation in the same speech have different targets', () => {
+  const { game, player } = openCoachMeeting();
+  const [, seen, accused, listener] = game.players;
+  seen.role = 'dodo';
+  game.meeting.transcript.push({ speakerId: player.id, speakerName: player.name,
+    text: `我在花园碰见过${seen.name}。这轮我直接出${accused.name}。` });
+  const speechFor = p => game.meetingBrain.runLocalDebate(p, game, game.players.filter(q => q !== p).map(q => q.name)).speech;
+  assert.doesNotMatch(speechFor(seen), /别乱踩/);
+  assert.match(speechFor(accused), /盘错了/);
+  assert.ok(speechFor(listener).includes(accused.name), 'Follow-up refers to the accused seat');
+});
+
+test('Meeting orders distinguish a mentioned seat from the intended vote', async () => {
+  for (const [text, expected] of [
+    ['先听2号报路线，这轮先弃票', 'skip'],
+    ['别投4号，出2号！', '2号'],
+    ['出2号，听4号报路线', '2号'],
+    ['别弃票，投给4号', '4号']
+  ]) {
+    const { game, player } = openCoachMeeting();
+    assert.equal(game.sendCoachWhisper(player.id, text).ok, true);
+    const [vote] = await game.meetingBrain.decideAllVotesParallel([player], game);
+    assert.equal(vote.targetName, expected, text);
+  }
+});
+
+test('A vote already being decided cannot consume a coach whisper', () => {
+  const { game, player } = openCoachMeeting();
+  game.phase = 'vote';
+  assert.equal(game.sendCoachWhisper(player.id, '投给2号').ok, false);
+  assert.equal(player.whispersLeft, 1);
+});
+
+test('A model-backed seat follows explicit vote, skip and protection instructions', async t => {
+  const { game, player } = openCoachMeeting();
+  player.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ choices: [{ message: { content: '投票：4号' } }] }));
+  for (const [text, expected] of [['别投4号，出2号', '2号'], ['先听4号，先弃票', 'skip'], ['别投4号', 'skip']]) {
+    player.coachWhisper = { scope: 'meeting', text };
+    const [vote] = await game.meetingBrain.decideAllVotesParallel([player], game);
+    assert.equal(vote.targetName, expected, text);
+  }
+});
+
+test('The final good speaker announces the actual built-in three-seat decision', async () => {
+  const { game, player } = openCoachMeeting();
+  const [buddy, outsider] = game.players.slice(1);
+  game.players.slice(3).forEach(p => { p.alive = false; });
+  player.ai.coTravelCounts = new Map([[buddy.name, 4]]);
+  game.meeting.speakerQueue = [buddy.id, outsider.id, player.id];
+  const result = await game.meetingBrain.generateSpeechStream(player, game);
+  const [vote] = await game.meetingBrain.decideAllVotesParallel([player], game);
+  assert.equal(vote.targetName, outsider.name);
+  assert.equal(extractDeclaredVote(result.speech, [buddy.name, outsider.name]), vote.targetName, result.speech);
+});
+
+test('An unreported death does not disclose its hidden cause to meeting brains', async t => {
+  const { game, player } = openCoachMeeting();
+  const [, reporter, missing] = game.players;
+  game.meeting.reporterName = reporter.name;
+  missing.alive = false;
+  missing.diedRound = game.meeting.round;
+  const others = game.players.filter(p => p.alive && p !== player).map(p => p.name);
+  const prompts = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    prompts.push(JSON.parse(options.body).messages.at(-1).content);
+    return Response.json({ choices: [{ message: { content: '投票：skip' } }] });
+  });
+  player.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  const localVotes = [];
+  for (const reason of ['被刀杀', '被鹈鹕吞食消化']) {
+    missing.deathReason = reason;
+    localVotes.push(game.meetingBrain.decideLocalVote(player, game, others));
+    await game.meetingBrain.decideAllVotesParallel([player], game);
+  }
+  assert.equal(prompts[0], prompts[1], 'Public evidence is identical');
+  assert.equal(localVotes[0], localVotes[1]);
+});
+
+test('A model returning only private thoughts cannot expose them as public speech', async t => {
+  const { game, player } = openCoachMeeting();
+  player.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ choices: [{ message: { content: '心声：藏好身份\n准备甩锅给报警人' } }] }));
+  const previews = [];
+  const result = await game.meetingBrain.generateSpeechStream(player, game, s => previews.push(s));
+  assert.ok(result.speech);
+  assert.doesNotMatch([result.speech, ...previews].join(' '), /藏好身份|准备甩锅/);
+});
+
+test('Morphling multi-face memory, stealth morph, live morph/revert witness reaction, twin detection, and instant 1v1 wolf-vs-civilian settlement', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_mf', { name: '记忆变身' });
+  e.startMatch('sid_mf', 1000);
+  const [morph, g1, g2, witness] = e.players;
+  morph.role = 'morphling';
+  g1.role = 'goose';
+  g2.role = 'goose';
+  witness.role = 'goose';
+  e.players.slice(4).forEach((p) => {
+    p.role = 'goose';
+    p.x = 2400;
+    p.y = 1700;
+  });
+
+  // 1. Multi-face memory: spending ~2.5s near g1 AND ~2.5s near g2 memorizes BOTH faces!
+  morph.x = 1200;
+  morph.y = 710;
+  g1.x = 1280;
+  g1.y = 710;
+  g2.x = 2400;
+  g2.y = 1700;
+  witness.x = 2400;
+  witness.y = 1700;
+  for (let i = 0; i < 6; i++) e.updateMorphMemory(morph, 0.5, 5000 + i * 500);
+  g1.x = 2400;
+  g1.y = 1700;
+  g2.x = 1280;
+  g2.y = 710;
+  for (let i = 0; i < 6; i++) e.updateMorphMemory(morph, 0.5, 9000 + i * 500);
+  const remembered = e.getRememberedMorphTargets(morph).map((m) => m.targetId);
+  assert.ok(remembered.includes(g1.id) && remembered.includes(g2.id), 'Morphling must memorize multiple living faces over time');
+
+  // 2. Tactical morph order MUST NOT transform in front of watching bystander!
+  morph.ai.tactical = { action: 'morph', targetId: g1.id, expiresAt: 60000 };
+  witness.x = 1270;
+  witness.y = 710;
+  g2.x = 2400;
+  g2.y = 1700;
+  e.step(0.033, 30000);
+  assert.equal(morph.morph, null, 'Morphling must NOT transform right in front of a watching bystander');
+
+  // 3. If Morphling DOES transform (or revert) in front of witness -> instant 120 hard clue + bubble + bell reaction!
+  assert.equal(e.activateMorph(morph, 31000, g1.id), true);
+  assert.equal(morph.morph.targetId, g1.id);
+  assert.ok(witness.hardClues.some((c) => c.target === morph.name && c.text.includes('当面变身')), 'Witness must catch live transform with hard clue');
+  assert.ok(witness.bubbleText.includes('变身'), 'Witness must react visibly with shock bubble');
+
+  // Live demorph right in front of another witness (g2) -> caught immediately!
+  g2.x = 1270;
+  g2.y = 710;
+  witness.x = 2400;
+  witness.y = 1700;
+  e.step(0.033, morph.morph.expiresAt + 100);
+  assert.equal(morph.morph, null);
+  assert.ok(g2.hardClues.some((c) => c.target === morph.name && c.text.includes('现出真身')), 'Witness must catch live demorph with hard clue');
+
+  // 4. Twin / Own-Double detection: seeing TWO copies of g1 OR seeing your OWN face alerts AIs immediately!
+  morph.lastMorphAt = 0;
+  morph.x = 240;
+  morph.y = 180;
+  g1.x = 2400;
+  g1.y = 1700;
+  g2.x = 2400;
+  g2.y = 1700;
+  assert.equal(e.activateMorph(morph, 65000, g1.id), true); // morph silently into g1 in empty Observatory
+  // Place disguised morph + real g1 + witness together in Dining Hall -> witness sees TWO g1s, and g1 sees OWN double!
+  morph.x = 1150;
+  morph.y = 710;
+  g1.x = 1230;
+  g1.y = 710;
+  witness.x = 1190;
+  witness.y = 710;
+  witness.ai.lastScanAt = 0;
+  g1.ai.lastScanAt = 0;
+  updateWitnessLog(witness, e, 66000);
+  updateWitnessLog(g1, e, 66000);
+  assert.ok(witness.ai.spottedFakeOf.has(g1.name), 'Bystander seeing two identical seats must flag Morphling twin');
+  assert.ok(witness.hardClues.some((c) => c.text.includes(`两个【${g1.name}】`)), 'Twin hard clue must be recorded');
+  assert.ok(g1.ai.spottedFakeOf.has(g1.name), 'Player seeing their OWN face must flag Morphling imposter');
+  assert.ok(g1.hardClues.some((c) => c.text.includes(`假冒我(${g1.name})`)), 'Own-double hard clue must be recorded');
+
+  // 5. 1 Morphling vs 1 Civilian settles IMMEDIATELY on kill & accelerates eject transition after vote!
+  const eWin = new ManorGameEngine();
+  eWin.registerHuman('sid_1v1', { name: '一狼一民' });
+  eWin.startMatch('sid_1v1', 1000);
+  const [wolf, civ1, civ2] = eWin.players;
+  wolf.role = 'morphling';
+  civ1.role = 'goose';
+  civ2.role = 'goose';
+  eWin.players.slice(3).forEach((p) => (p.alive = false));
+  wolf.x = 1200;
+  wolf.y = 710;
+  civ2.x = 1230;
+  civ2.y = 710;
+  assert.equal(eWin.tryKill(wolf, civ2, 25000), true);
+  assert.equal(eWin.phase, 'ended', '1 Morphling vs 1 Civilian after kill must settle IMMEDIATELY');
+  assert.equal(eWin.summary.winner, 'duck');
+
+  const eVote = new ManorGameEngine();
+  eVote.registerHuman('sid_1v1v', { name: '放逐一狼一民' });
+  eVote.startMatch('sid_1v1v', 1000);
+  const [vw, vc1, vc2] = eVote.players;
+  vw.role = 'morphling';
+  vc1.role = 'goose';
+  vc2.role = 'goose';
+  eVote.players.slice(3).forEach((p) => (p.alive = false));
+  eVote.startMeeting(vc1, 'bell', '', '红毯宴会厅', 25000);
+  eVote.phase = 'vote';
+  eVote.castVote(vw.id, vc2.id, 26000);
+  eVote.castVote(vc1.id, vc2.id, 26000);
+  eVote.castVote(vc2.id, vw.id, 26000);
+  assert.equal(eVote.phase, 'eject');
+  assert.ok(eVote.ejectResult.subtitle.includes('胜负已定'), 'Decided 1v1 eject announces imminent settlement');
+  assert.ok(eVote.phaseEndsAt - 26000 <= 2300, 'Decided 1v1 eject shortens transition delay');
+  eVote.step(0.033, eVote.phaseEndsAt + 50);
+  assert.equal(eVote.phase, 'ended');
+  assert.equal(eVote.summary.winner, 'duck');
+});
+
+test('Special role AI concepts: Pelican swallow triggers Sheriff hunt (not bell) & Goose flee, Pelican rescue records clue, Bomber arm recalls close contact without framing passer', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_roles', { name: '全职业概念' });
+  e.startMatch('sid_roles', 1000);
+  const [peli, victim, sheriff, goose, bomber, passer] = e.players;
+  peli.role = 'pelican';
+  victim.role = 'goose';
+  sheriff.role = 'sheriff';
+  goose.role = 'goose';
+  bomber.role = 'demolitionist';
+  passer.role = 'goose';
+
+  // 1. Pelican swallows victim in front of Sheriff & Goose: Sheriff hunts Pelican (NOT bell!), Goose flees & bubbles!
+  peli.x = 1200;
+  peli.y = 710;
+  victim.x = 1230;
+  victim.y = 710;
+  sheriff.x = 1100;
+  sheriff.y = 710;
+  goose.x = 1120;
+  goose.y = 710;
+  bomber.x = 2400;
+  bomber.y = 1700;
+  passer.x = 2400;
+  passer.y = 1700;
+  const tEat = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
+  assert.equal(e.pelicanSwallow(peli, victim, tEat), true);
+  assert.equal(sheriff.ai.tactical.action, 'strike', 'Sheriff seeing Pelican swallow MUST hunt Pelican to rescue belly victim, not ring bell');
+  assert.equal(sheriff.ai.tactical.targetId, peli.id);
+  assert.equal(goose.ai.tactical.action, 'avoid', 'Unarmed Goose seeing Pelican swallow flees to avoid being eaten next');
+  assert.ok(goose.bubbleText.includes('吞了'), 'Witness pops visible reaction bubble on Pelican swallow');
+
+  // 2. Sheriff kills Pelican -> victim freed with survival clue + relief bubble + Sheriff trust!
+  sheriff.x = 1190;
+  sheriff.y = 710;
+  assert.equal(e.tryKill(sheriff, peli, tEat + 500), true);
+  assert.equal(victim.swallowedBy, null);
+  assert.ok(victim.hardClues.some((c) => c.text.includes('救出来复活')), 'Freed belly victim remembers Pelican & rescue');
+  assert.ok(victim.bubbleText.includes('死里逃生'), 'Freed victim pops relief bubble');
+
+  // 3. Bomber plants bomb on passer while standing right next to passer -> 1.8s later passer recalls close contact `bomber`!
+  bomber.x = 600;
+  bomber.y = 600;
+  passer.x = 640;
+  passer.y = 600;
+  goose.x = 2400;
+  goose.y = 1700;
+  passer.ai.lastScanAt = 0;
+  updateWitnessLog(passer, e, tEat + 1000);
+  assert.equal(e.plantBomb(bomber, passer, tEat + 1200), true);
+  e.stepBombs(tEat + 3200);
+  assert.ok(passer.clues.some((c) => c.target === bomber.name && c.text.includes('刚贴近过我的只有')), 'Initial bomb victim recalls close contact when bomb arms');
+
+  // Passing bomb to goose must NOT falsely add positive bomber suspicion onto panicked passer!
+  goose.x = 660;
+  goose.y = 600;
+  const preSus = goose.suspectScores.get(passer.name) || 0;
+  assert.equal(e.tryPassBomb(passer, goose, tEat + 3400), true);
+  assert.equal(goose.suspectScores.get(passer.name) || 0, preSus, 'Hot-potato bomb pass must not falsely frame panicked Good passer');
+});
+
+test('Audit regression fixes: eyewitness callouts never trigger false route-lie flags, twin sighting overrides framed hard clue, and Bomber flees cleanly after plant', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_audit', { name: '对局审计' });
+  e.startMatch('sid_audit', 1000);
+  const [checker, eyewitness, framedGoose, morphling, bomber, victim] = e.players;
+  checker.role = 'sheriff';
+  eyewitness.role = 'detective';
+  framedGoose.role = 'goose';
+  morphling.role = 'morphling';
+  bomber.role = 'demolitionist';
+  victim.role = 'goose';
+
+  // 1. Eyewitness reporting a crime scene room must NOT be flagged as "报假路线" just because checker saw them in Dining Hall earlier!
+  const tNow = 30000;
+  checker.ai.sightings = [{ name: eyewitness.name, room: '红毯宴会厅', at: tNow - 10000 }];
+  e.startMeeting(eyewitness, 'bell', '', '壁炉书房', tNow);
+  e.meeting.transcript.push(
+    { speakerId: eyewitness.id, speakerName: eyewitness.name, text: `我当面亲眼看见 ${bomber.name} 在「壁炉书房」张大嘴整只吞掉了 ${victim.name}！铁票出${bomber.name}。` },
+    { speakerId: victim.id, speakerName: victim.name, text: `我警长，${bomber.name}报假路线，我在庄园厨房见过他！这轮出${bomber.name}。` }
+  );
+  assert.equal(
+    detectTranscriptContradictions(checker, e, tNow + 500).length,
+    0,
+    'Crime eyewitness & sighting callouts must NEVER trigger false route-lie accusations'
+  );
+
+  // 2. If eyewitness saw TWO copies of framedGoose (spottedFakeOf) AND saw "framedGoose" (Morphling!) kill,
+  //    they MUST warn of Morphling framing instead of shouting "铁票出framedGoose" or hard-voting framedGoose!
+  eyewitness.ai.spottedFakeOf = new Set([framedGoose.name]);
+  eyewitness.addClue(`当面亲眼看见 ${framedGoose.name} 在「月光后花园」一刀杀了 ${victim.name}！`, framedGoose.name, 115, tNow - 2000, true);
+  const aliveOthers = e.players.filter((p) => p.alive && p.id !== eyewitness.id).map((p) => p.name);
+  const deb = e.meetingBrain.runLocalDebate(eyewitness, e, aliveOthers);
+  assert.ok(deb.speech.includes('变形鸭') && deb.speech.includes(`别投真${framedGoose.name}`), `Expected Morphling framing warning, got: ${deb.speech}`);
+  const vote = e.meetingBrain.decideLocalVote(eyewitness, e, aliveOthers);
+  assert.notEqual(vote, framedGoose.name, 'Eyewitness who spotted twins must NOT hard-vote the framed innocent');
+
+  // 3. Bomber planting bomb sets both fleeBombUntil (7s) and fleeAfterKillUntil (7s)
+  e.phase = 'roam';
+  bomber.x = 1200;
+  bomber.y = 710;
+  victim.x = 1230;
+  victim.y = 710;
+  const tPlant = 1000 + (OPENING_KILL_LOCK_SEC + 3) * 1000;
+  assert.equal(e.plantBomb(bomber, victim, tPlant), true);
+  assert.equal(bomber.ai.fleeBombFromId, victim.id);
+  assert.ok(bomber.ai.fleeBombUntil >= tPlant + 7000);
+  assert.ok(bomber.ai.fleeAfterKillUntil >= tPlant + 7000);
+
+  // 4. Hard eyewitness callout outweighs a culprit's empty counter-attack in Round-Table consensus!
+  const e2 = new ManorGameEngine();
+  e2.registerHuman('sid_acc', { name: '强证压反咬' });
+  e2.startMatch('sid_acc', 1000);
+  const [p1, p2, p3, p4] = e2.players;
+  p1.role = 'goose';
+  p2.role = 'pelican';
+  p3.role = 'sheriff';
+  p4.role = 'goose';
+  e2.startMeeting(p1, 'bell', '', '玻璃花房', 30000);
+  e2.meeting.transcript.push(
+    { speakerId: p1.id, speakerName: p1.name, text: `我当面亲眼看见 ${p2.name} 在「玻璃花房」张大嘴整只吞掉了 ${p4.name}！铁票出${p2.name}。` },
+    { speakerId: p2.id, speakerName: p2.name, text: `${p1.name}别乱泼脏水，我走幽暗地窖很干净，反手投${p1.name}。` }
+  );
+  const p3Others = e2.players.filter((p) => p.alive && p.id !== p3.id).map((p) => p.name);
+  const p3Speech = e2.meetingBrain.runLocalDebate(p3, e2, p3Others);
+  assert.ok(p3Speech.speech.includes(p2.name) && !p3Speech.speech.includes(`跟投${p1.name}`), `Sheriff should follow eyewitness hard proof on ${p2.name}, got: ${p3Speech.speech}`);
+
+  // 5. Pelican tactical eat aborts when a witness is right beside target (never swallows in public!)
+  const e3 = new ManorGameEngine();
+  e3.registerHuman('sid_peli_safe', { name: '鹈鹕避目击' });
+  e3.startMatch('sid_peli_safe', 1000);
+  const [peli3, prey3, wit3] = e3.players;
+  peli3.role = 'pelican';
+  prey3.role = 'goose';
+  wit3.role = 'goose';
+  peli3.x = 1200;
+  peli3.y = 710;
+  prey3.x = 1230;
+  prey3.y = 710;
+  wit3.x = 1120;
+  wit3.y = 710;
+  const tSafe = 1000 + (OPENING_KILL_LOCK_SEC + 3) * 1000;
+  peli3.ai.tactical = { action: 'pelican_eat', targetId: prey3.id, expiresAt: tSafe + 8000, source: 'local' };
+  stepAIRoam(peli3, e3, 0.05, tSafe);
+  assert.equal(prey3.swallowedBy, null, 'Pelican tactical eat must abort when witness is standing right there');
+});
+
+test('Killing Pelican frees belly victim without falsely triggering crowd stack-kill ("混刀"), and Round Table exposes armed Duck via Sheriff cross-check', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_peli_pop', { name: '刀鹈鹕救人' });
+  e.startMatch('sid_peli_pop', 1000);
+  const [duck, peli, victim, bystander, sheriff, goose] = e.players;
+  duck.role = 'duck';
+  peli.role = 'pelican';
+  victim.role = 'goose';
+  bystander.role = 'detective';
+  sheriff.role = 'sheriff';
+  goose.role = 'goose';
+
+  // Pelican swallows victim out of sight, then Duck kills Pelican in front of bystander (Sheriff is away)
+  peli.x = 1200;
+  peli.y = 710;
+  victim.x = 1220;
+  victim.y = 710;
+  duck.x = 2400;
+  duck.y = 1700;
+  bystander.x = 2400;
+  bystander.y = 1700;
+  sheriff.x = 2400;
+  sheriff.y = 1700;
+  goose.x = 2400;
+  goose.y = 1700;
+  const tEat = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
+  assert.equal(e.pelicanSwallow(peli, victim, tEat), true);
+
+  // Duck and bystander arrive at Pelican -> Duck kills Pelican -> victim pops out right on top of Pelican!
+  duck.x = 1230;
+  duck.y = 710;
+  bystander.x = 1060;
+  bystander.y = 710;
+  assert.equal(e.tryKill(duck, peli, tEat + 500), true);
+  assert.equal(victim.swallowedBy, null);
+
+  // 1. Neither freed victim nor bystander may record a bogus "人群混刀" clue!
+  assert.equal(victim.hardClues.some((c) => c.text.includes('人群混刀')), false, 'Freed belly victim must NEVER record 人群混刀');
+  assert.equal(bystander.hardClues.some((c) => c.text.includes('人群混刀')), false, 'Bystander seeing belly pop-out must NEVER record 人群混刀');
+  assert.ok(bystander.hardClues.some((c) => c.text.includes('刀死了鹈鹕') && c.text.includes(victim.name)), 'Bystander recognizes Pelican dead & victim rescued');
+
+  // 2. At Round Table, freed victim & bystander clearly state Pelican rescue (NOT 混刀), and real Sheriff immediately deduces armed Duck!
+  e.startMeeting(bystander, 'body', peli.name, '红毯宴会厅', tEat + 1500);
+  const vicOthers = e.players.filter((p) => p.alive && p.id !== victim.id).map((p) => p.name);
+  const vicSpeech = e.meetingBrain.runLocalDebate(victim, e, vicOthers);
+  assert.ok(vicSpeech.speech.includes('鹈鹕') && vicSpeech.speech.includes('不是混刀') && vicSpeech.speech.includes(duck.name), `Victim speech should report Pelican rescue, got: ${vicSpeech.speech}`);
+
+  const byOthers = e.players.filter((p) => p.alive && p.id !== bystander.id).map((p) => p.name);
+  const bySpeech = e.meetingBrain.runLocalDebate(bystander, e, byOthers);
+  assert.ok(bySpeech.speech.includes('鹈鹕') && bySpeech.speech.includes('不是混刀') && bySpeech.speech.includes(duck.name), `Bystander speech should report Pelican rescue, got: ${bySpeech.speech}`);
+
+  // Once victim reports `duck` knifed Pelican, real Sheriff (who wasn't even there!) realizes `duck` has a knife -> MUST be Duck!
+  e.meeting.transcript.push({ speakerId: victim.id, speakerName: victim.name, text: vicSpeech.speech });
+  const shOthers = e.players.filter((p) => p.alive && p.id !== sheriff.id).map((p) => p.name);
+  const shSpeech = e.meetingBrain.runLocalDebate(sheriff, e, shOthers);
+  assert.ok(shSpeech.speech.includes('真警长') && shSpeech.speech.includes(duck.name), `Real Sheriff must expose armed Duck ${duck.name}, got: ${shSpeech.speech}`);
+  assert.equal(e.meetingBrain.decideLocalVote(sheriff, e, shOthers), duck.name, 'Real Sheriff must vote out armed Duck who knifed Pelican');
+});
+
+test('LLM-connected intelligence upgrades: Pelican avoids public-eat #1 option, voting prompt includes Sheriff cross-check & twin warning, and Duck LLM guard blocks unexposed teammate friendly-fire', async t => {
+  // 1. Pelican with witnesses present must NOT put witnessed pelican_eat as priority #1 option
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_llm_iq', { name: '模型智商' });
+  e.startMatch('sid_llm_iq', 1000);
+  const [peli, prey, wit] = e.players;
+  peli.role = 'pelican';
+  prey.role = 'goose';
+  wit.role = 'goose';
+  peli.x = 1200;
+  peli.y = 710;
+  prey.x = 1240;
+  prey.y = 710;
+  wit.x = 1100;
+  wit.y = 710;
+  const tNow = 1000 + (OPENING_KILL_LOCK_SEC + 3) * 1000;
+  const radar = buildSpatialRadar(peli, e, tNow);
+  const opts = buildTacticalOptions(peli, e, radar, tNow);
+  assert.notEqual(opts[0].action, 'pelican_eat', 'Pelican must NOT rank public witnessed eat as #1 option');
+
+  // 2. LLM prompt includes Sheriff cross-check, table-wide twin alert, and own speech consistency reminder
+  const { game, player } = openCoachMeeting();
+  const [sheriff, duck1, duck2, goose] = game.players;
+  sheriff.role = 'sheriff';
+  duck1.role = 'duck';
+  duck2.role = 'morphling';
+  goose.role = 'goose';
+  game.phase = 'vote';
+  game.meeting.transcript.push(
+    { speakerId: goose.id, speakerName: goose.name, text: `倒地的5号是鹈鹕！我刚被${duck1.name}刀死5号从肚子里救出来，而且我见过两个${goose.name}！` },
+    { speakerId: sheriff.id, speakerName: sheriff.name, text: `我才是真警长！我投${duck1.name}。` }
+  );
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    capturedPrompt = body.messages.at(-1).content;
+    // Simulate Duck LLM mistakenly trying to vote its own unexposed Duck teammate duck2!
+    if (capturedPrompt.includes(`【我是谁】${duck1.name}`)) {
+      return Response.json({ choices: [{ message: { content: `投票：${duck2.name}` } }] });
+    }
+    return Response.json({ choices: [{ message: { content: `理由清晰\n投票：${duck1.name}` } }] });
+  });
+  sheriff.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  duck1.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+
+  const [shVote] = await game.meetingBrain.decideAllVotesParallel([sheriff], game);
+  assert.equal(shVote.targetName, duck1.name);
+  assert.ok(capturedPrompt.includes('警长交叉核实'), 'Sheriff voting prompt must highlight Pelican-killer cross-check');
+  assert.ok(capturedPrompt.includes('我刚才的发言表态'), 'Voting prompt must remind model of its own declared speech');
+
+  const [dkVote] = await game.meetingBrain.decideAllVotesParallel([duck1], game);
+  assert.notEqual(dkVote.targetName, duck2.name, 'Duck LLM guard must block accidental friendly-fire on unexposed Duck mate');
+});
+
+test('Real-API audit fixes: Pelican/Duck remember their exact own victims in private Round-Table context, and doorway near-body sightings preserve actual body room', async t => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_self_mem', { name: '私密记忆' });
+  e.startMatch('sid_self_mem', 1000);
+  const [peli, eaten, otherVictim, duck, reporter, witness] = e.players;
+  peli.role = 'pelican';
+  eaten.role = 'duck';
+  otherVictim.role = 'detective';
+  duck.role = 'morphling';
+  reporter.role = 'sheriff';
+  witness.role = 'goose';
+
+  // 1. Pelican swallows `eaten` in Chapel, then later reports `otherVictim`'s body in Garden -> Pelican's LLM prompt explicitly reminds Pelican it swallowed `eaten` (NOT `otherVictim`)!
+  const t0 = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
+  Object.assign(peli, ROOM_ANCHORS['古堡礼拜堂']);
+  Object.assign(eaten, { x: peli.x + 25, y: peli.y });
+  assert.equal(e.pelicanSwallow(peli, eaten, t0), true);
+
+  Object.assign(duck, ROOM_ANCHORS['月光后花园']);
+  Object.assign(otherVictim, { x: duck.x + 25, y: duck.y });
+  assert.equal(e.tryKill(duck, otherVictim, t0 + 500), true);
+
+  // 2. Doorway near-body sighting: body in 玻璃花房, suspect stepped across into 庄园厨房 -> clue preserves actual body room 玻璃花房!
+  e.bodies.push({
+    id: 'b_door',
+    victimId: 'fake_v',
+    victimName: '9号',
+    color: '#fff',
+    x: 2050,
+    y: 440,
+    roomName: '玻璃花房'
+  });
+  witness.x = 1880;
+  witness.y = 440;
+  reporter.x = 1930;
+  reporter.y = 440;
+  witness.ai.lastScanAt = 0;
+  updateWitnessLog(witness, e, t0 + 900);
+  const bodyClue = witness.clues.find((c) => c.text.includes('9号'));
+  assert.ok(bodyClue && bodyClue.text.includes('玻璃花房'), `Doorway near-body clue must cite actual body room 玻璃花房, got: ${bodyClue?.text}`);
+
+  // Verify Pelican's Round-Table LLM prompt contains exact private swallow record for `eaten`, NOT `otherVictim`
+  e.startMeeting(peli, 'body', otherVictim.name, '月光后花园', t0 + 1200);
+  peli.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let peliPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    peliPrompt = JSON.parse(options.body).messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: '心声：我吞的是2号不是3号\n发言：我在花园发现3号倒地，先听后置位报路线。' } }] });
+  });
+  await e.meetingBrain.generateSpeechStream(peli, e);
+  assert.ok(peliPrompt.includes(`亲口吞掉了 ${eaten.name}`), `Pelican prompt must record exact swallowed victim ${eaten.name}`);
+  assert.ok(peliPrompt.includes('我的本轮私密行动'), 'Private self-action section must appear for Pelican');
+});
+
+test('Real-API round-2 audit fixes: uninspected Detective prompt bans fake blood-checks, passive victim mentions never trigger false silencedAlerts, and Sheriff catches natural Pelican-kill & fake-claim wording', async t => {
+  const { game, player } = openCoachMeeting();
+  const [det, sheriff, duck, victim, goose] = game.players;
+  det.role = 'detective';
+  sheriff.role = 'sheriff';
+  duck.role = 'duck';
+  victim.role = 'canadian';
+  goose.role = 'goose';
+  det.inspectedThisRound = false;
+
+  // 1. Uninspected Detective prompt explicitly tells LLM it has NOT inspected anyone and forbids inventing blood-checks!
+  det.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let detPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    detPrompt = JSON.parse(options.body).messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: '心声：本轮没来得及验人\n发言：我这轮还没来得及验人，先听后置位报路线。' } }] });
+  });
+  await game.meetingBrain.generateSpeechStream(det, game);
+  assert.ok(detPrompt.includes('尚未查验任何人') && detPrompt.includes('严禁编造'), 'Uninspected Detective must get explicit anti-hallucination warning');
+
+  // 2. Passive-voice sentence "4号被吞蹦出属实" must NEVER record 4号 as a hardAccusation or fire a bogus silencedAlert!
+  game.meeting.round = 1;
+  game.meeting.transcript = [
+    { speakerId: goose.id, speakerName: goose.name, text: `${victim.name}被吞蹦出属实，${duck.name}刀的是鹈鹕不算混刀。先听${victim.name}补路线。` }
+  ];
+  recordRoundMemory(game, { ejected: false, title: '多数弃票' });
+  const r1Hard = game.meetingHistory.at(-1).hardAccusations;
+  assert.equal(r1Hard.some((a) => a.target === victim.name), false, `Passive victim ${victim.name} must NEVER be logged as hardAccusation`);
+
+  // 3. Natural LLM wording "6号是鹈鹕，吞了我，3号在观象台刀了6号把我救出来" + fake Sheriff claim "我警长" BOTH alert real Sheriff!
+  game.meeting.round = 2;
+  game.meeting.transcript = [
+    { speakerId: victim.id, speakerName: victim.name, text: `6号是鹈鹕，吞了我，${duck.name}在观象台刀了6号把我救出来。${duck.name}带刀，请说清是不是警长。` },
+    { speakerId: duck.id, speakerName: duck.name, text: `我警长，刚才是我刀鹈鹕救人的。` }
+  ];
+  sheriff.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let shPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    shPrompt = JSON.parse(options.body).messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: `心声：我是真警长\n发言：我才是真警长！投${duck.name}！` } }] });
+  });
+  await game.meetingBrain.generateSpeechStream(sheriff, game);
+  assert.ok(shPrompt.includes('警长交叉核实') && shPrompt.includes(duck.name), 'Sheriff prompt must catch natural Pelican-killer phrasing');
+  assert.ok(shPrompt.includes('警长抓假跳') && shPrompt.includes(duck.name), 'Sheriff prompt must catch fake Sheriff claim');
+  const shOthers = game.players.filter((p) => p.alive && p.id !== sheriff.id).map((p) => p.name);
+  assert.equal(game.meetingBrain.decideLocalVote(sheriff, game, shOthers), duck.name);
+});
+
+test('Real-API round-3 audit fixes: LLM Pelican aborts eat if witnesses walk in before arrival, and latecomers 2s after vent close do not get phantom vent catches', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_r3', { name: '第三轮审计' });
+  e.startMatch('sid_r3', 1000);
+  const [peli, prey, wit, duck, latecomer] = e.players;
+  peli.role = 'pelican';
+  prey.role = 'goose';
+  wit.role = 'goose';
+  duck.role = 'duck';
+  latecomer.role = 'sheriff';
+
+  // 1. Even LLM-sourced pelican_eat aborts cleanly if a witness walked into vision right before arrival
+  const tNow = 1000 + (OPENING_KILL_LOCK_SEC + 3) * 1000;
+  peli.x = 1200;
+  peli.y = 710;
+  prey.x = 1230;
+  prey.y = 710;
+  wit.x = 1100;
+  wit.y = 710;
+  peli.ai.tactical = { action: 'pelican_eat', targetId: prey.id, expiresAt: tNow + 8000, source: 'llm', fromWhisper: false };
+  stepAIRoam(peli, e, 0.05, tNow);
+  assert.equal(prey.swallowedBy, null, 'LLM pelican_eat must abort when witness enters sight before swallow');
+
+  // 2. Latecomer arriving 2s after a Duck finished venting must NOT receive a phantom "亲眼看见钻地下密道" clue!
+  duck.x = 2400;
+  duck.y = 1400;
+  duck.lastVentedAt = tNow - 2000;
+  latecomer.x = 2320;
+  latecomer.y = 1400;
+  latecomer.ai.lastScanAt = 0;
+  updateWitnessLog(latecomer, e, tNow);
+  assert.equal(
+    latecomer.clues.some((c) => c.text.includes('钻地下密道')),
+    false,
+    'Arriving 2s after vent closed must NOT trigger a phantom vent catch'
+  );
+});
+
+test('Real-API round-4 audit fixes: seeing a dead seat vent flags Morphling disguise (and strips dead-seat vote calls), and Pelican self-confession guard blocks accidental "在我肚子里" leak', async t => {
+  const { game } = openCoachMeeting();
+  const [det, deadSeat, peli, goose] = game.players;
+  det.role = 'detective';
+  deadSeat.role = 'sheriff';
+  deadSeat.alive = false;
+  peli.role = 'pelican';
+  goose.role = 'goose';
+
+  // 1. Detective saw a morphed Duck wearing now-dead `deadSeat`'s face vent -> prompt MUST flag Morphling disguise instead of raw "铁狼实锤", and sanitizeDeadRouteRequests strips "先出2号"!
+  det.addClue(`当面亲眼看见 ${deadSeat.name} 在「庄园厨房」钻了地下密道（100%铁狼实锤！）`, deadSeat.name, 105, 19000, true);
+  det.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let detPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    detPrompt = JSON.parse(options.body).messages.at(-1).content;
+    return Response.json({
+      choices: [{ message: { content: `心声：坏了\n发言：${deadSeat.name}在厨房钻密道，先出${deadSeat.name}。` } }]
+    });
+  });
+  const detRes = await game.meetingBrain.generateSpeechStream(det, game);
+  assert.ok(detPrompt.includes('死人现身＝变形鸭顶包'), 'Prompt must teach Detective that seeing a dead player vent means Morphling disguise');
+  assert.equal(detRes.speech.includes(`先出${deadSeat.name}`), false, `Dead-seat vote call must be stripped: ${detRes.speech}`);
+
+  // 2. Pelican LLM accidentally blurting "6号在我肚子里" in public speech is safely intercepted!
+  peli.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      choices: [{ message: { content: `心声：藏好身份\n发言：6号在我肚子里，谁落单我盯谁。` } }]
+    })
+  );
+  const peliRes = await game.meetingBrain.generateSpeechStream(peli, game);
+  assert.equal(peliRes.speech.includes('在我肚子里'), false, `Pelican self-confession must be blocked: ${peliRes.speech}`);
+  assert.equal(peliRes.speech.includes('谁落单我盯谁'), false, `Pelican predator slip must be blocked: ${peliRes.speech}`);
+});
+
+test('Model list fetcher, thinking-effort probe/params (DeepSeek low thinking + token headroom), and Pelican disguise meetingSummary work cleanly', async t => {
+  // 1. fetchLlmModels fetches /models and strips Bearer prefix
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const href = String(url);
+    assert.equal(options.headers.Authorization, 'Bearer tok');
+    if (href.endsWith('/models')) {
+      return Response.json({ data: [{ id: 'deepseek-reasoner' }, { id: 'deepseek-flash' }, { id: 'deepseek-chat' }] });
+    }
+    const body = JSON.parse(options.body);
+    assert.equal(body.thinking?.type, 'enabled');
+    assert.equal(body.reasoning_effort, 'low');
+    assert.equal(body.temperature, undefined, 'DeepSeek thinking mode must omit temperature');
+    assert.ok(body.max_tokens >= 600, `Low thinking must include reasoning token headroom, got ${body.max_tokens}`);
+    if (body.stream) {
+      return new Response('data: {"choices":[{"delta":{"reasoning_content":"先分析"}}]}\n\ndata: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: [DONE]\n\n');
+    }
+    return Response.json({ choices: [{ message: { content: '45', reasoning_content: '17+28=45' } }] });
+  });
+
+  const cfg = { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'Bearer tok', thinkingEffort: 'low' };
+  const list = await fetchLlmModels(cfg);
+  assert.equal(list.ok, true);
+  assert.deepEqual(list.models.map((m) => m.id), ['deepseek-chat', 'deepseek-flash', 'deepseek-reasoner']);
+
+  const probe = await detectThinkingSupport(cfg);
+  assert.equal(probe.ok, true);
+  assert.equal(probe.supported, true);
+  assert.equal(probe.observedReasoning, true);
+  assert.equal(probe.recommended, 'low');
+
+  const streamed = await streamChatCompletion(cfg, [{ role: 'user', content: 'hi' }], { maxTokens: 120 });
+  assert.equal(streamed.content, '好', 'Streaming must output only final content and keep reasoning_content hidden');
+
+  // 2. Pelican Round-Table prompt receives disguise meetingSummary (NOT roam "专找落单者")
+  const { game } = openCoachMeeting();
+  const peli = game.players[0];
+  peli.role = 'pelican';
+  initRoundPlaybook(peli, game);
+  peli.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let peliPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_u, opts) => {
+    peliPrompt = JSON.parse(opts.body).messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: '心声：装好人\n发言：我路线正常，先听后置位。' } }] });
+  });
+  await game.meetingBrain.generateSpeechStream(peli, game);
+  assert.ok(peliPrompt.includes('圆桌伪装成普通好人'), 'Pelican meeting prompt must use disguise meetingSummary');
+  assert.equal(peliPrompt.includes('专找落单者整只吞进肚子'), false, 'Pelican meeting prompt must NOT inject roam hunt wording');
+});
+
+test('High-thinking audit fixes: Bomber planting marks bloody hands, Duck avoids fresh crime room, 2-Duck team sync + 90%-truth alibi appear in prompt, Sheriff Pelican kill never triggers false Morphling dead-face alert, and 85-char speech is not chopped', async t => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_iq80', { name: '狼队提智' });
+  e.totalPlayers = 8;
+  e.duckCount = 2;
+  e.startMatch('sid_iq80', 1000);
+  const [duck1, duck2, sheriff, det, peli, goose1, goose2, dodo] = e.players;
+  duck1.role = 'duck';
+  duck2.role = 'demolitionist';
+  sheriff.role = 'sheriff';
+  det.role = 'detective';
+  peli.role = 'pelican';
+  goose1.role = 'goose';
+  goose2.role = 'goose';
+  dodo.role = 'dodo';
+
+  // 1. Bomber planting a bomb sets killedThisRound = true so Detective detects bloody hands!
+  const t0 = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
+  Object.assign(duck2, ROOM_ANCHORS['庄园厨房']);
+  Object.assign(goose1, { x: duck2.x + 25, y: duck2.y });
+  Object.assign(det, { x: duck2.x + 60, y: duck2.y });
+  assert.equal(e.plantBomb(duck2, goose1, t0), true);
+  assert.equal(duck2.killedThisRound, true, 'Planting bomb must mark Bomber bloody for Detective');
+  const insp = e.inspectPlayer(det, duck2, t0 + 100);
+  assert.equal(insp.hasBlood, true, 'Detective inspecting Bomber after plant must detect blood');
+  assert.equal(duck2.ai.avoidRoom?.roomName, '庄园厨房', 'Bomber sets avoidRoom on fresh crime scene');
+
+  // 2. Sheriff sees Pelican swallow goose2 and shoots Pelican -> Sheriff must NOT get bogus "死人现身＝变形鸭顶包" alert!
+  Object.assign(peli, ROOM_ANCHORS['幽暗地窖']);
+  Object.assign(goose2, { x: peli.x + 20, y: peli.y });
+  Object.assign(sheriff, { x: peli.x - 80, y: peli.y });
+  assert.equal(e.pelicanSwallow(peli, goose2, t0 + 200), true);
+  Object.assign(sheriff, { x: peli.x + 25, y: peli.y });
+  assert.equal(e.tryKill(sheriff, peli, t0 + 400), true);
+
+  // 3. Round-Table prompt checks: Sheriff gets NO bogus dead-face Morphling alert; Duck2 gets 90%-truth witnessed rooms + 2-Duck team sync; 85-char speech preserved!
+  e.startMeeting(sheriff, 'body', peli.name, '幽暗地窖', t0 + 1000);
+  duck2.ai.sightings = [{ name: goose1.name, room: '庄园厨房', at: Date.now() - 3000 }];
+  e.meeting.transcript.push({ speakerId: duck1.id, speakerName: duck1.name, text: `我在肖像画廊做任务，${goose1.name}动线最可疑，这轮我投${goose1.name}。` });
+
+  const prompts = {};
+  const longSpeech = '我在红毯宴会厅和庄园厨房都见过活人，4号路线明显有断层而且刚和被害者分开，大家顺着这个矛盾盘清再定票，这轮我投6号。';
+  t.mock.method(globalThis, 'fetch', async (_u, opts) => {
+    const p = JSON.parse(opts.body).messages.at(-1).content;
+    if (p.includes(`【我是谁】${sheriff.name}`)) prompts.sheriff = p;
+    if (p.includes(`【我是谁】${duck2.name}`)) prompts.duck2 = p;
+    return Response.json({ choices: [{ message: { content: `心声：顺着队友节奏推进\n发言：${longSpeech}` } }] });
+  });
+  sheriff.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  duck2.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+
+  await e.meetingBrain.generateSpeechStream(sheriff, e);
+  const dkRes = await e.meetingBrain.generateSpeechStream(duck2, e);
+  assert.equal(prompts.sheriff.includes('死人现身＝变形鸭顶包'), false, 'Sheriff killing Pelican must NOT trigger bogus Morphling dead-face alert');
+  assert.ok(prompts.duck2.includes('坏鸭九真一假圆谎铁律') && prompts.duck2.includes('庄园厨房'), 'Duck prompt must list rooms where living Geese saw it');
+  assert.ok(prompts.duck2.includes('双狼协同作战') && prompts.duck2.includes(duck1.name), '2-Duck prompt must sync teammate speech & target');
+  assert.equal(dkRes.speech, longSpeech, 'Substantive ~58-90 char reasoned speech must NOT be truncated prematurely');
+});
+
+test('Locked-door detour pathfinding avoids closed iron bars, and nearby bystanders/teammates flee armed ticking bombs', () => {
+  // 1. findPath2D with `door_lib` closed detours around the locked Library<->Dining doorway instead of walking straight through it!
+  const doorLib = DOORS.find((d) => d.id === 'door_lib');
+  assert.ok(doorLib, 'door_lib exists');
+  const openPath = findPath2D(1290, 320, 1290, 620, []);
+  const detourPath = findPath2D(1290, 320, 1290, 620, [doorLib]);
+  assert.ok(detourPath.length >= 2, `Detour path around locked door_lib must route via alternate room, got ${detourPath.length} pts`);
+  for (let i = 0; i < detourPath.length; i++) {
+    const a = i === 0 ? { x: 1290, y: 320 } : detourPath[i - 1];
+    const b = detourPath[i];
+    assert.equal(
+      isSegmentClear(a.x, a.y, b.x, b.y, PLAYER_RADIUS * 0.45, true, [doorLib]),
+      true,
+      'No detour path segment may cross the locked door!'
+    );
+  }
+  assert.ok(openPath.length <= detourPath.length);
+
+  // 2. Nearby bystander (<= 280px, clear sight) hearing an armed ticking bomb panics and flees away instead of standing still!
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_bmb_run', { name: '躲炸弹' });
+  e.startMatch('sid_bmb_run', 1000);
+  const [demo, carrier, bystander] = e.players;
+  demo.role = 'demolitionist';
+  carrier.role = 'goose';
+  bystander.role = 'goose';
+  const t0 = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
+  const garden = ROOM_ANCHORS['月光后花园'];
+  demo.x = garden.x - 100;
+  demo.y = garden.y;
+  carrier.x = garden.x - 70;
+  carrier.y = garden.y;
+  bystander.x = garden.x + 120;
+  bystander.y = garden.y;
+  assert.equal(e.plantBomb(demo, carrier, t0), true);
+  e.stepBombs(t0 + 2000); // Bomb arms!
+  const dBefore = dist2D(bystander.x, bystander.y, carrier.x, carrier.y);
+  for (let i = 0; i < 12; i++) {
+    stepAIRoam(bystander, e, 0.05, t0 + 2050 + i * 50);
+  }
+  const dAfter = dist2D(bystander.x, bystander.y, carrier.x, carrier.y);
+  assert.ok(dAfter > dBefore + 40, `Nearby bystander must flee armed ticking bomb (${Math.round(dBefore)} -> ${Math.round(dAfter)})`);
+  assert.ok(bystander.statusText.includes('炸弹') || bystander.bubbleText.includes('炸弹'), 'Bystander shows panic reaction to ticking bomb');
+});
+
+test('Two companions walking in together to discover a corpse record mutual co-discovery instead of accusing each other of standing over the body', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_codisc', { name: '同见尸体' });
+  e.startMatch('sid_codisc', 1000);
+  const [p1, p3, victim, killer] = e.players;
+  p1.role = 'goose';
+  p3.role = 'sheriff';
+  victim.role = 'goose';
+  victim.alive = false;
+  killer.role = 'duck';
+
+  const garden = ROOM_ANCHORS['月光后花园'];
+  e.bodies.push({
+    id: 'body_co_1',
+    victimId: victim.id,
+    victimName: victim.name,
+    color: victim.color,
+    x: garden.x,
+    y: garden.y,
+    roomName: '月光后花园'
+  });
+
+  // p1 and p3 walk side-by-side from 300px away into 150px of the corpse -> co-discovery, NOT mutual "+40 standing over corpse"!
+  p1.x = garden.x - 320;
+  p1.y = garden.y;
+  p3.x = garden.x - 280;
+  p3.y = garden.y;
+  killer.x = 2400;
+  killer.y = 200;
+  p1.ai.lastScanAt = 0;
+  p3.ai.lastScanAt = 0;
+  updateWitnessLog(p1, e, 25000);
+  updateWitnessLog(p3, e, 25000);
+
+  // Move both together up to the body
+  p1.x = garden.x - 160;
+  p3.x = garden.x - 130;
+  p1.ai.lastScanAt = 0;
+  p3.ai.lastScanAt = 0;
+  updateWitnessLog(p1, e, 26000);
+  updateWitnessLog(p3, e, 26000);
+
+  assert.ok(p1.clues.some((c) => c.text.includes('共同发现') && c.target === p3.name), 'p1 must recognize p3 arrived together');
+  assert.ok(p3.clues.some((c) => c.text.includes('共同发现') && c.target === p1.name), 'p3 must recognize p1 arrived together');
+  assert.equal(p1.clues.some((c) => c.text.includes('倒地现场旁边') && c.target === p3.name), false, 'p1 must NOT accuse co-discoverer p3');
+  assert.ok((p1.suspectScores.get(p3.name) || 0) <= 0, 'Co-discoverer p3 must NOT gain +40 suspicion');
+
+  // By contrast, someone ALREADY standing over the corpse (even an ex-buddy from earlier in the round!) IS still flagged suspicious!
+  p1.ai.coTravelCounts.set(killer.name, 4);
+  killer.x = garden.x + 60;
+  killer.y = garden.y;
+  p1.ai.lastScanAt = 0;
+  updateWitnessLog(p1, e, 27000);
+  assert.ok(p1.clues.some((c) => c.text.includes('倒地现场旁边') && c.target === killer.name), 'Ex-buddy already hovering over body must still be flagged');
+
+  // Also verify reportBody immediately records co-discovery even if it fires between 950ms witness scans!
+  const e2 = new ManorGameEngine();
+  e2.registerHuman('sid_codisc2', { name: '快报同见' });
+  e2.startMatch('sid_codisc2', 1000);
+  const [a1, a3, v2] = e2.players;
+  a1.role = 'goose';
+  a3.role = 'goose';
+  v2.alive = false;
+  const body2 = {
+    id: 'body_co_2',
+    victimId: v2.id,
+    victimName: v2.name,
+    color: v2.color,
+    x: garden.x,
+    y: garden.y,
+    roomName: '月光后花园'
+  };
+  e2.bodies.push(body2);
+  a1.x = garden.x - 280;
+  a1.y = garden.y;
+  a3.x = garden.x - 240;
+  a3.y = garden.y;
+  a1.ai.lastScanAt = 0;
+  a3.ai.lastScanAt = 0;
+  updateWitnessLog(a1, e2, 30000);
+  updateWitnessLog(a3, e2, 30000);
+  // Jump to report range 400ms later (before next 950ms scan!) and report immediately
+  a1.x = garden.x - 160;
+  a3.x = garden.x - 120;
+  assert.equal(e2.reportBody(a3, body2, 30400), true);
+  assert.ok(a1.clues.some((c) => c.text.includes('共同发现') && c.target === a3.name), 'a1 gets co-discovery on immediate report');
+  assert.ok(a3.clues.some((c) => c.text.includes('共同发现') && c.target === a1.name), 'a3 gets co-discovery on immediate report');
+});
+
+test('Playtest round-5 fixes: thinking empty-content auto-retry, twin clause no false accusation, dead Morphling reveal accuracy, Round-2 twin reset, and Detective uninspected preference', async (t) => {
+  // 1. Thinking mode returning empty content (token starvation) automatically retries once with thinking disabled!
+  let fetchCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    fetchCalls++;
+    const body = JSON.parse(options.body);
+    if (fetchCalls === 1) {
+      assert.equal(body.reasoning_effort, 'medium');
+      assert.ok(body.max_tokens >= 2800, `Medium thinking must have generous headroom, got ${body.max_tokens}`);
+      return new Response('data: {"choices":[{"delta":{"reasoning_content":"长思考把预算用完"}}]}\n\ndata: [DONE]\n\n');
+    }
+    assert.equal(body.thinking?.type, 'disabled', 'Auto-retry must switch to fast non-thinking completion');
+    return new Response('data: {"choices":[{"delta":{"content":"心声：抓到漏洞\\n发言：我走图书馆，5号动线对不上，投5号。"}}]}\n\ndata: [DONE]\n\n');
+  });
+  const res = await streamChatCompletion(
+    { enabled: true, apiKey: 'k', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', thinkingEffort: 'medium' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 240, timeoutMs: 8000 }
+  );
+  assert.equal(fetchCalls, 2);
+  assert.ok(res.content.includes('投5号'), 'Auto-retry recovers real LLM content instead of blank fallback');
+
+  // 2. Twin defense ("亲眼看见两个1号...1号不是凶手，先别投1号") must NEVER accuse 1号!
+  const hits = extractAccusedTargets(
+    '我在古典图书馆亲眼看见两个1号，其中一个当场现出真身，是变形鸭顶脸嫁祸。1号跟我一起赶到3号尸体旁，不是凶手，全场先别投1号。',
+    ['1号', '4号']
+  );
+  assert.equal(hits.has('1号'), false, 'Seeing two copies of 1号 and defending 1号 must NOT mark 1号 as accused');
+
+  // 3. Sheriff killing a revealed Morphling records private kill, does NOT trigger "变形鸭顶着3号的脸", and Round-2 clears Round-1 twin alert!
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_r5', { name: '五轮修复' });
+  e.startMatch('sid_r5', 1000);
+  const [g1, sheriff, morph, det, other1, other2] = e.players;
+  g1.role = 'goose';
+  sheriff.role = 'sheriff';
+  morph.role = 'morphling';
+  det.role = 'detective';
+  other1.role = 'goose';
+  other2.role = 'duck';
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  g1.x = lib.x - 40; g1.y = lib.y;
+  sheriff.x = lib.x; sheriff.y = lib.y;
+  morph.x = lib.x + 40; morph.y = lib.y;
+  sheriff.addClue(`🚨 在「古典图书馆」同屏亲眼看见两个【${g1.name}】！场上确定有变形鸭冒充${g1.name}，别盲投${g1.name}！`, null, 0, 22000, true);
+  sheriff.addClue(`亲眼看见 伪装成 ${g1.name} 的人在「古典图书馆」当面解除变身现出真身 ${morph.name}（100%铁变形鸭实锤！）`, morph.name, 120, 22100, true);
+  assert.equal(e.tryKill(sheriff, morph, 22200), true);
+  assert.ok(sheriff.hardClues.some((c) => c.text.includes('当面拔刀正法了') && c.text.includes(morph.name)));
+  e.startMeeting(sheriff, 'body', morph.name, '古典图书馆', 22300);
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedPrompt = JSON.parse(options.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: '心声：已除掉变形鸭\n发言：我警长已经刀掉变形鸭3号。' } }] });
+  });
+  sheriff.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(sheriff, e);
+  assert.equal(capturedPrompt.includes(`顶着${morph.name}的脸`), false, 'Revealed dead Morphling must NOT be framed as someone else wearing its face');
+
+  // Round-2 roam resume must clear Round-1 twin alerts from hardClues
+  e.phase = 'eject';
+  e.ejectResult = { ejected: null };
+  e.phaseEndsAt = 30000;
+  e.step(0.05, 30050);
+  assert.equal(e.phase, 'roam');
+  assert.equal(sheriff.hardClues.some((c) => c.text.includes('同屏亲眼看见两个')), false, 'Round 2 must clear stale Round-1 twin alerts');
+
+  // 4. Detective prefers inspecting an uninspected player over re-inspecting an already-cleared seat!
+  const garden = ROOM_ANCHORS['月光后花园'];
+  det.x = garden.x; det.y = garden.y;
+  other1.x = garden.x + 70; other1.y = garden.y;
+  other2.x = garden.x + 85; other2.y = garden.y;
+  e.roamStartedAt = 30000;
+  det.lastInspectAt = 0;
+  det.inspectedThisRound = false;
+  assert.ok(e.inspectPlayer(det, other1, 50000).ok);
+  assert.ok(det.ai.inspectedIds.has(other1.id));
+  // Next round: reset round flags, give other1 & other2 equal score (0), Detective should inspect uninspected other2!
+  det.inspectedThisRound = false;
+  det.lastInspectAt = 0;
+  det.suspectScores.set(other1.name, 0);
+  det.suspectScores.set(other2.name, 0);
+  e.roamStartedAt = 60000;
+  stepAIRoam(det, e, 0.05, 90000);
+  assert.ok(det.ai.inspectedIds.has(other2.id), 'Detective should inspect uninspected player instead of re-checking already inspected seat');
+});
+
+test('Twin sighting reaction: Sheriff locks onto newcomer imposter when already walking with real seat, stalks indistinguishable twins, and never says "co-discovered own kill"', async (t) => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_twinreact', { name: '双人反应' });
+  e.startMatch('sid_twinreact', 1000);
+  const [real1, sheriff, morph, bystander] = e.players;
+  real1.role = 'goose';
+  sheriff.role = 'sheriff';
+  morph.role = 'morphling';
+  bystander.role = 'goose';
+  e.players[4].role = 'duck';
+  e.players[5].role = 'goose';
+  e.players.slice(4).forEach((p) => { p.x = 2400; p.y = 200; });
+
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  // Tick 1: Sheriff is already walking with real1 in Library (morph not visible yet)
+  real1.x = lib.x - 40; real1.y = lib.y;
+  sheriff.x = lib.x; sheriff.y = lib.y;
+  morph.x = 2400; morph.y = 200;
+  bystander.x = 2400; bystander.y = 200;
+  e.roamStartedAt = 1000;
+  sheriff.lastKillAt = 0;
+  sheriff.ai.lastScanAt = 0;
+  updateWitnessLog(sheriff, e, 25000);
+
+  // Tick 2: Morph disguised as real1 suddenly appears in Library right next to them!
+  morph.morph = { name: real1.name, color: real1.color, hat: real1.hat, expiresAt: 40000 };
+  morph.x = lib.x + 80; morph.y = lib.y;
+  sheriff.ai.lastScanAt = 0;
+  updateWitnessLog(sheriff, e, 26000);
+
+  assert.equal(sheriff.ai.tactical.action, 'strike', 'Sheriff already walking with real1 must immediately lock strike onto newcomer imposter');
+  assert.equal(sheriff.ai.tactical.targetId, morph.id, 'Strike target must be the imposter morphling, NOT real1');
+
+  // Tick 3: Indistinguishable fresh twin sighting -> bystander flees, fresh Sheriff stalks at standoff!
+  bystander.x = lib.x + 20; bystander.y = lib.y + 40;
+  bystander.ai.lastScanAt = 0;
+  updateWitnessLog(bystander, e, 26100);
+  assert.equal(bystander.ai.tactical.action, 'avoid', 'Unarmed bystander seeing two identical seats must back away');
+
+  // Tick 4: Sheriff kills revealed morph in front of real1 and reports body -> NEVER gets fake "co-discovered own kill"!
+  morph.morph = null;
+  sheriff.addClue(`亲眼看见 伪装成 ${real1.name} 的人在「古典图书馆」当面解除变身现出真身 ${morph.name}（100%铁变形鸭实锤！）`, morph.name, 120, 26200, true);
+  assert.equal(e.tryKill(sheriff, morph, 26300), true);
+  const body = e.bodies.find((b) => b.victimId === morph.id);
+  assert.equal(body.killerId, sheriff.id);
+  sheriff.ai.lastScanAt = 0;
+  updateWitnessLog(sheriff, e, 26400);
+  assert.equal(sheriff.clues.some((c) => c.text.includes('共同发现')), false, 'Sheriff must NOT claim co-discovering their own kill');
+  assert.equal(e.reportBody(sheriff, body, 26500), true);
+  assert.equal(sheriff.clues.some((c) => c.text.includes('共同发现')), false, 'reportBody must NOT add co-discovery for the killer');
+
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedPrompt = JSON.parse(options.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: '心声：已正法变形鸭\n发言：我警长当场刀掉了现原形的3号，真1号清白。' } }] });
+  });
+  sheriff.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(sheriff, e);
+  assert.ok(capturedPrompt.includes('当面拔刀正法了'), 'Sheriff prompt includes public-usable kill record (not hidden in privateSelfActions)');
+  assert.ok(capturedPrompt.includes('分身案已破'), 'Sheriff prompt explicitly states the Morphling wearing 1号 face is already revealed & dead');
+});
+
+test('Mutual follow deadlock breaks cleanly so partners walk together instead of freezing face-to-face, and roam banter uses instant non-thinking replies', async (t) => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_mutf', { name: '破除互跟' });
+  e.startMatch('sid_mutf', 1000);
+  const [p1, p2] = e.players;
+  p1.role = 'goose';
+  p2.role = 'sheriff';
+  const garden = ROOM_ANCHORS['月光后花园'];
+  p1.x = garden.x - 20; p1.y = garden.y;
+  p2.x = garden.x + 20; p2.y = garden.y;
+  e.players.slice(2).forEach((p) => { p.x = 2400; p.y = 200; });
+
+  const t0 = 25000;
+  e.roamStartedAt = 1000;
+  // Simulate mutual follow (both trying to follow each other at 40px distance!)
+  p1.ai.tactical = { action: 'follow', targetId: p2.id, expiresAt: t0 + 15000, busy: false, lastAskedAt: t0 };
+  p2.ai.tactical = { action: 'follow', targetId: p1.id, expiresAt: t0 + 15000, busy: false, lastAskedAt: t0 };
+  p1.ai.nextTaskAt = 0;
+  p2.ai.nextTaskAt = 0;
+
+  const p1Start = { x: p1.x, y: p1.y };
+  const p2Start = { x: p2.x, y: p2.y };
+  for (let i = 0; i < 20; i++) {
+    stepAIRoam(p1, e, 0.05, t0 + i * 50);
+    stepAIRoam(p2, e, 0.05, t0 + i * 50);
+  }
+  const moved1 = dist2D(p1Start.x, p1Start.y, p1.x, p1.y);
+  const moved2 = dist2D(p2Start.x, p2Start.y, p2.x, p2.y);
+  assert.ok(Math.max(moved1, moved2) > 40, `Mutual follow must break deadlock so leader moves (moved1=${Math.round(moved1)}, moved2=${Math.round(moved2)})`);
+  assert.equal(
+    p1.ai.tactical.action === 'follow' && p2.ai.tactical.action === 'follow',
+    false,
+    'At least one seat must drop follow to lead'
+  );
+
+  // Verify roam banter switches thinking off even when player has thinkingEffort='medium'
+  let capturedBody = null;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedBody = JSON.parse(options.body);
+    return Response.json({ choices: [{ message: { content: '1|2号一起去图书馆？' } }] });
+  });
+  p1.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', thinkingEffort: 'medium' };
+  p1.ai.lastChatAt = 0;
+  p1.ai.chattedWithAt = new Map();
+  p2.ai.lastChatAt = 0;
+  p2.ai.chattedWithAt = new Map();
+  stepAIRoamChat(p1, e, t0 + 3000);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(capturedBody, 'Roam banter request should fire');
+  assert.equal(capturedBody.thinking?.type, 'disabled', 'Roam banter must disable deep thinking so companions speak promptly');
+
+  // Verify startMeeting flushes final room into roomHistory even when reporting before the 950ms scan ticks!
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  p1.x = kitchen.x; p1.y = kitchen.y;
+  p1.ai.roomHistory = ['红毯宴会厅', '雪茄会客厅'];
+  e.startMeeting(p1, 'body', e.players[2].name, '庄园厨房', t0 + 4000);
+  assert.equal(p1.ai.roomHistory.at(-1), '庄园厨房', 'Reporter final room must be flushed into roomHistory on meeting start');
+});
+
+test('Proactive deception & anti-lie counterplay: Duck fake-Detective bluff + mate anti-collision, real Detective counter-claim, table role-clash skepticism, and roam fake-rumor option', async (t) => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_bluff', { name: '诈术博弈' });
+  e.totalPlayers = 6;
+  e.startMatch('sid_bluff', 1000);
+  const [duck1, duck2, det, g1, g2, deadVictim] = e.players;
+  duck1.role = 'duck';
+  duck2.role = 'demolitionist';
+  det.role = 'detective';
+  g1.role = 'goose';
+  g2.role = 'sheriff';
+  deadVictim.role = 'goose';
+  deadVictim.alive = false;
+
+  // 1. Coordinated deception playbooks: even across 20 rolls, two Duck mates NEVER both pick fake_detective
+  for (let i = 0; i < 20; i++) {
+    duck1.ai.playbook = null;
+    duck2.ai.playbook = null;
+    initRoundPlaybook(duck1, e);
+    initRoundPlaybook(duck2, e);
+    assert.equal(
+      duck1.ai.playbook.deceptionStyle === 'fake_detective' && duck2.ai.playbook.deceptionStyle === 'fake_detective',
+      false,
+      'Two Duck mates must never collide on fake_detective'
+    );
+  }
+
+  // 2. Roam chat options for Duck include planting fake suspicion on a non-Duck, NEVER on Duck mate!
+  const roamOpts = buildRoamInteractionOptions(duck1, g1, '庄园厨房', e, 25000);
+  const rumorOpt = roamOpts.find((o) => o.intent === 'warn_suspect');
+  assert.ok(rumorOpt, 'Duck roam menu should include fake-rumor planting option');
+  assert.equal(rumorOpt.label.includes(duck2.name), false, 'Duck must never plant fake suspicion on its Duck teammate');
+
+  // 3. Duck1 with fake_detective gets proactive bluff brief in Round-Table prompt
+  duck1.ai.playbook.deceptionStyle = 'fake_detective';
+  duck1.ai.sightings = [{ name: g1.name, room: '庄园厨房', at: Date.now() - 2000 }];
+  e.startMeeting(duck1, 'body', deadVictim.name, '庄园厨房', 26000);
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedPrompt = JSON.parse(options.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: `心声：悍跳侦探抗推${g1.name}\n发言：我侦探，刚在厨房验了${g1.name}带血手印，这轮出${g1.name}！` } }] });
+  });
+  duck1.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(duck1, e);
+  assert.ok(capturedPrompt.includes('可悍跳侦探'), 'Duck with fake_detective playbook receives proactive fake-Detective bluff guide');
+
+  // 4. After Duck1 fake-claims Detective in transcript:
+  //    (a) Duck2 is told NOT to collide on Detective and to back Duck1
+  //    (b) Real Detective detects fake claim, counter-claims in speech, and iron-votes Duck1
+  e.meeting.transcript.push({
+    speakerId: duck1.id,
+    speakerName: duck1.name,
+    text: `我侦探，刚在庄园厨房验了${g1.name}身上带血手印，这轮直接出${g1.name}！`,
+    at: 26500
+  });
+  duck2.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(duck2, e);
+  assert.ok(capturedPrompt.includes('配合队友悍跳'), 'Duck mate must be guided to support rather than collide on Detective');
+
+  const aliveForDet = e.players.filter((p) => p.alive && p.id !== det.id).map((p) => p.name);
+  const detDebate = e.meetingBrain.runLocalDebate(det, e, aliveForDet);
+  assert.ok(detDebate.speech.includes('我才是真侦探') && detDebate.speech.includes(duck1.name), 'Real Detective immediately counter-claims fake Detective');
+  assert.equal(e.meetingBrain.decideLocalVote(det, e, aliveForDet), duck1.name, 'Real Detective iron-votes fake Detective');
+
+  det.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(det, e);
+  assert.ok(capturedPrompt.includes('侦探抓假跳'), 'Real Detective prompt includes fake-Detective alert');
+
+  // 5. Once real Detective counter-claims, bystander Good players get BOTH "真假侦探对跳" AND "识破假消息与诈术"!
+  e.meeting.transcript.push({
+    speakerId: det.id,
+    speakerName: det.name,
+    text: `我才是真侦探！${duck1.name}悍跳假侦探撒谎，全票出${duck1.name}！`,
+    at: 27000
+  });
+  g1.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(g1, e);
+  assert.ok(capturedPrompt.includes('真假侦探对跳'), 'Other Good seats receive Detective role-clash alert');
+  assert.ok(capturedPrompt.includes('识破假消息与诈术'), 'Other Good seats receive anti-lie skepticism reminder');
+});
+
+test('Playtest round-6 fixes: denying "说我是炸弹王/鹈鹕" is not wiped by self-confession guard, dead roam-chat alibis are filtered, and fake Detective respects 1-check/round rule', async (t) => {
+  // 1. Denying accusations ("4号说我是炸弹王纯属瞎扯", "凭什么说我是鹈鹕？") must NOT be overwritten by sanitizeSelfConfession!
+  const bomber = { role: 'demolitionist' };
+  const pelican = { role: 'pelican' };
+  const bomberDenial = '4号说我是炸弹王纯属瞎扯，我只在图书馆路过，4号自己带弹反咬！';
+  const pelicanDenial = '凭什么说我是鹈鹕？我走画廊有3号作证！';
+  assert.equal(sanitizeSelfConfession(bomberDenial, bomber, 'FALLBACK'), bomberDenial);
+  assert.equal(sanitizeSelfConfession(pelicanDenial, pelican, 'FALLBACK'), pelicanDenial);
+  // Real confessions MUST still be blocked!
+  assert.equal(sanitizeSelfConfession('其实我是炸弹王，刚给4号埋弹了。', bomber, 'FALLBACK'), 'FALLBACK');
+  assert.equal(sanitizeSelfConfession('6号在我肚子里还没消化呢。', pelican, 'FALLBACK'), 'FALLBACK');
+  assert.equal(sanitizeSelfConfession('我就是鹈鹕，怎么了。', pelican, 'FALLBACK'), 'FALLBACK');
+
+  // 2. Dead player roam-chat "自称刚从..." clues are dropped from Round-Table prompt, and Round-1 fake Detective brief warns 1-check/round!
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_r6', { name: '六轮修复' });
+  e.startMatch('sid_r6', 1000);
+  const [g1, duck, dead3] = e.players;
+  g1.role = 'goose';
+  duck.role = 'duck';
+  dead3.role = 'detective';
+  dead3.alive = false;
+  g1.addClue(`在红毯宴会厅核对路线：${dead3.name}自称刚从红毯宴会厅来`, null, 0, 20000);
+  g1.addClue(`在红毯宴会厅核对路线：${duck.name}自称刚从庄园厨房来`, null, 0, 20100);
+  duck.ai.playbook = { ...(duck.ai.playbook || {}), deceptionStyle: 'fake_detective' };
+  e.startMeeting(g1, 'bell', '', '红毯宴会厅', 25000);
+
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedPrompt = JSON.parse(options.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: '心声：盘活人路线\n发言：我走宴会厅，先听2号报路线。' } }] });
+  });
+  g1.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(g1, e);
+  assert.equal(capturedPrompt.includes(`${dead3.name}自称刚从`), false, 'Dead player roam-chat route claim must be filtered out');
+  assert.ok(capturedPrompt.includes(`${duck.name}自称刚从`), 'Living player roam-chat route claim stays intact');
+
+  duck.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(duck, e);
+  assert.ok(capturedPrompt.includes('每轮只能验1人'), 'Fake Detective prompt warns about 1-check-per-round rule');
+});
+
+test('Meeting speaker order rotates clockwise starting from the reporter for both emergency bell and body report', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_order', { name: '发言顺序' });
+  e.totalPlayers = 8;
+  e.startMatch('sid_order', 1000);
+  e.players.forEach((p, idx) => { p.role = idx === 0 ? 'duck' : 'goose'; });
+  // Seats: 1号..8号; kill 3号 and 5号 -> alive = [1号, 2号, 4号, 6号, 7号, 8号]
+  e.players[2].alive = false;
+  e.players[4].alive = false;
+
+  // Emergency bell by 6号 -> clockwise: 6号 -> 7号 -> 8号 -> 1号 -> 2号 -> 4号
+  e.startMeeting(e.players[5], 'bell', '', '红毯宴会厅', 25000);
+  const bellOrder = e.meeting.speakerQueue.map((id) => e.players.find((p) => p.id === id).name);
+  assert.deepEqual(bellOrder, ['6号', '7号', '8号', '1号', '2号', '4号']);
+
+  // Body report by 2号 -> clockwise: 2号 -> 4号 -> 6号 -> 7号 -> 8号 -> 1号
+  e.startMeeting(e.players[1], 'body', '5号', '肖像画廊', 26000);
+  const bodyOrder = e.meeting.speakerQueue.map((id) => e.players.find((p) => p.id === id).name);
+  assert.deepEqual(bodyOrder, ['2号', '4号', '6号', '7号', '8号', '1号']);
+});
+
+test('Canadian trap on Pelican swallow (with rescue cancel), Dodo fake-Canadian corpse report, alive Canadian counter-insight, and Wolf Canadian auto-report defense', async (t) => {
+  // 1. Pelican swallowing Canadian triggers 1s forced auto-report by Pelican (and digests Canadian on meeting start)
+  const e1 = new ManorGameEngine();
+  e1.registerHuman('sid_canp1', { name: '吞加拿大' });
+  e1.startMatch('sid_canp1', 1000);
+  const [peli, can1, g1, duck1] = e1.players;
+  peli.role = 'pelican';
+  can1.role = 'canadian';
+  g1.role = 'goose';
+  duck1.role = 'duck';
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  peli.x = kitchen.x; peli.y = kitchen.y;
+  can1.x = kitchen.x + 25; can1.y = kitchen.y;
+  const tEat = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
+  assert.equal(e1.pelicanSwallow(peli, can1, tEat), true);
+  assert.ok(e1.pendingCanadianReport, 'Pelican swallowing Canadian must schedule 1s forced auto-report');
+  e1.step(0.033, tEat + 1100);
+  assert.equal(e1.phase, 'alert');
+  assert.equal(e1.meeting.reporterId, peli.id);
+  assert.equal(e1.meeting.victimName, can1.name);
+  assert.equal(e1.meeting.canadianTrigger, true);
+  assert.equal(can1.alive, false, 'Canadian digested when auto-report meeting starts');
+
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedPrompt = JSON.parse(options.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: '心声：冷静圆谎\n发言：我刚进厨房看见尸体就报警了。' } }] });
+  });
+  peli.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e1.meetingBrain.generateSpeechStream(peli, e1);
+  assert.ok(capturedPrompt.includes('加拿大1秒自爆急救辩解指南') && capturedPrompt.includes('吞掉'), 'Pelican receives swallow-specific Canadian defense guide');
+
+  // 2. Rescuing Canadian within 1s cancels pendingCanadianReport!
+  const e2 = new ManorGameEngine();
+  e2.registerHuman('sid_canp2', { name: '秒救加拿大' });
+  e2.startMatch('sid_canp2', 1000);
+  const [peli2, can2, sheriff2, duck2] = e2.players;
+  peli2.role = 'pelican';
+  can2.role = 'canadian';
+  sheriff2.role = 'sheriff';
+  duck2.role = 'duck';
+  peli2.x = kitchen.x; peli2.y = kitchen.y;
+  can2.x = kitchen.x + 20; can2.y = kitchen.y;
+  sheriff2.x = kitchen.x - 30; sheriff2.y = kitchen.y;
+  assert.equal(e2.pelicanSwallow(peli2, can2, tEat), true);
+  assert.ok(e2.pendingCanadianReport);
+  assert.equal(e2.tryKill(sheriff2, peli2, tEat + 400), true);
+  assert.equal(e2.pendingCanadianReport, null, 'Killing Pelican before 1s rescue must cancel Canadian auto-report');
+  assert.equal(can2.alive, true);
+  assert.equal(can2.swallowedBy, null);
+
+  // 3. Dodo reports corpse to bluff Canadian auto-report; alive Canadian spots that victim is NOT Canadian; Duck mate backs Canadian killer!
+  const e3 = new ManorGameEngine();
+  e3.registerHuman('sid_candodo', { name: '呆呆装加' });
+  e3.startMatch('sid_candodo', 1000);
+  const [dodo, canAlive, victim, d1, d2, buddy] = e3.players;
+  dodo.role = 'dodo';
+  canAlive.role = 'canadian';
+  victim.role = 'goose';
+  victim.alive = false;
+  d1.role = 'duck';
+  d2.role = 'demolitionist';
+  buddy.role = 'goose';
+
+  // Canadian quietly confides in trusted buddy via roam chat
+  syncActionWithChat(canAlive, buddy, `${buddy.name}悄悄告诉你我是加拿大，万一我倒了盯紧报尸人！`, null, e3, 22000, 'vouch');
+  assert.ok(buddy.clues.some((c) => c.text.includes('透露自己是加拿大')), 'Trusted buddy remembers Canadian roam confide');
+
+  // Dodo with dodoReportBluff=true rushes to report body!
+  const garden = ROOM_ANCHORS['月光后花园'];
+  dodo.ai.playbook = { type: 'dodo_subtle_bait', baitRoom: '月光后花园', dodoReportBluff: true };
+  dodo.x = garden.x - 80; dodo.y = garden.y;
+  e3.bodies.push({ id: 'b_dodo', victimId: victim.id, victimName: victim.name, color: victim.color, x: garden.x, y: garden.y, roomName: '月光后花园' });
+  stepAIRoam(dodo, e3, 0.05, 25000);
+  assert.equal(e3.phase, 'alert', 'Dodo with dodoReportBluff reports visible corpse to impersonate Canadian auto-report');
+  assert.equal(e3.meeting.reporterId, dodo.id);
+
+  dodo.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e3.meetingBrain.generateSpeechStream(dodo, e3);
+  assert.ok(capturedPrompt.includes('呆呆鸟神级诈术·装刀中加拿大自爆'), 'Dodo body reporter gets fake-Canadian bluff prompt');
+
+  canAlive.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e3.meetingBrain.generateSpeechStream(canAlive, e3);
+  assert.ok(capturedPrompt.includes('加拿大独家视角') && capturedPrompt.includes('100% 不是加拿大'), 'Alive Canadian knows victim is not Canadian and suspects Dodo bait');
+
+  // Wolf teammate backing up Canadian-reporting partner
+  e3.startMeeting(d1, 'body', canAlive.name, '月光后花园', 28000, true);
+  d2.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e3.meetingBrain.generateSpeechStream(d2, e3);
+  assert.ok(capturedPrompt.includes('硬扣死者是加拿大'), 'Duck mate gets Canadian-defense backup cue when partner reports body');
 });

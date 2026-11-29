@@ -1,9 +1,97 @@
-function buildUrl(baseUrl) {
-  return String(baseUrl || '').trim().replace(/\/+$/, '') + '/chat/completions';
+import { MODEL_TEST_TIMEOUT_MS } from '../shared/protocol.js';
+
+const VALID_THINKING_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'max', 'auto']);
+const THINKING_TOKEN_HEADROOM = { low: 1000, medium: 2800, high: 4500, max: 6500 };
+const THINKING_TIMEOUT_BONUS_MS = { low: 6000, medium: 12000, high: 16000, max: 20000 };
+
+function isThinkingEnabledEffort(cfg) {
+  const eff = normalizeThinkingEffort(cfg?.thinkingEffort);
+  return eff === 'low' || eff === 'medium' || eff === 'high' || eff === 'max';
+}
+
+function apiToken(value) {
+  return String(value || '').trim().replace(/^(?:Authorization:\s*)?Bearer(?:\s+|$)/i, '').trim();
+}
+
+export function normalizeThinkingEffort(value) {
+  const v = String(value || '').trim().toLowerCase();
+  return VALID_THINKING_EFFORTS.has(v) ? v : '';
+}
+
+function resolveEffectiveEffort(cfg, url, model) {
+  const explicit = normalizeThinkingEffort(cfg?.thinkingEffort);
+  if (explicit) return explicit;
+  // Backward-compatible default: keep deepseek-flash ultra-fast with thinking disabled unless explicitly chosen
+  if (url.origin === 'https://api.deepseek.com' && model === 'deepseek-flash') return 'none';
+  return 'auto';
+}
+
+function buildApiUrl(baseUrl, endpoint) {
+  const url = new URL(String(baseUrl || '').trim());
+  const cleanPath = url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '').replace(/\/models$/i, '');
+  url.pathname = `${cleanPath}/${endpoint.replace(/^\/+/, '')}`;
+  return url;
+}
+
+function applyThinkingParams(body, url, cfg) {
+  const eff = resolveEffectiveEffort(cfg, url, body.model);
+  const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(body.model);
+  const isQwen = url.hostname.includes('dashscope') || /^qwen/i.test(body.model);
+
+  if (eff === 'none') {
+    if (isDeepSeek) body.thinking = { type: 'disabled' };
+    else if (isQwen) body.enable_thinking = false;
+  } else if (eff === 'low' || eff === 'medium' || eff === 'high' || eff === 'max') {
+    if (isDeepSeek) {
+      body.thinking = { type: 'enabled' };
+      body.reasoning_effort = eff;
+      delete body.temperature;
+    } else if (isQwen) {
+      body.enable_thinking = true;
+      body.thinking_budget = { low: 512, medium: 1536, high: 3072, max: 6144 }[eff];
+    } else {
+      body.reasoning_effort = eff;
+    }
+    const headroom = THINKING_TOKEN_HEADROOM[eff] || 650;
+    body.max_tokens = (body.max_tokens || 64) + headroom;
+  }
+  return eff;
+}
+
+function getTimeoutBonus(cfg) {
+  const eff = normalizeThinkingEffort(cfg?.thinkingEffort);
+  return THINKING_TIMEOUT_BONUS_MS[eff] || 0;
+}
+
+async function requestCompletion(cfg, messages, { maxTokens, temperature, stream, signal }) {
+  const url = new URL(cfg.baseUrl.trim());
+  const path = url.pathname.replace(/\/+$/, '');
+  url.pathname = path.endsWith('/chat/completions') ? path : path + '/chat/completions';
+  const body = { model: cfg.model.trim(), messages, max_tokens: maxTokens, temperature, stream };
+  applyThinkingParams(body, url, cfg);
+  const res = await fetch(url.href, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiToken(cfg.apiKey)}` },
+    signal,
+    body: JSON.stringify(body)
+  });
+  if (res.status === 401) throw new Error('HTTP 401：密钥验证失败，请确认 API Key 完整，并且由当前 Base URL 对应的服务商签发。');
+  if (res.status === 408 || res.status === 504) throw new Error(`HTTP ${res.status}：模型服务或其网关返回超时，请稍后重试。`);
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const errJson = await res.json();
+      detail = errJson?.error?.message || errJson?.message || '';
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(detail ? `HTTP ${res.status}：${String(detail).slice(0, 120)}` : `HTTP ${res.status}`);
+  }
+  return res;
 }
 
 export function hasValidLlmConfig(cfg) {
-  return Boolean(cfg?.enabled && cfg.apiKey && cfg.baseUrl && cfg.model);
+  return Boolean(cfg?.enabled && apiToken(cfg.apiKey) && cfg.baseUrl && cfg.model);
 }
 
 export async function fastSingleCompletion(
@@ -13,27 +101,25 @@ export async function fastSingleCompletion(
 ) {
   const startedAt = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const totalTimeout = timeoutMs + getTimeoutBonus(cfg);
+  const timer = setTimeout(() => controller.abort(), totalTimeout);
   try {
-    const res = await fetch(buildUrl(cfg.baseUrl), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiKey}`
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature,
-        max_tokens: maxTokens,
-        stream: false,
-        messages
-      })
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await requestCompletion(cfg, messages, { maxTokens, temperature, stream: false, signal: controller.signal });
     const data = await res.json();
-    const content = data?.choices?.[0]?.message?.content || '';
-    return { content, latencyMs: Date.now() - startedAt };
+    const msg = data?.choices?.[0]?.message || {};
+    const content = msg.content || '';
+    const reasoning = msg.reasoning_content || msg.reasoning || '';
+    const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens || 0;
+    if (!content.trim() && isThinkingEnabledEffort(cfg)) {
+      clearTimeout(timer);
+      const retry = await fastSingleCompletion(
+        { ...cfg, thinkingEffort: 'none' },
+        messages,
+        { maxTokens, temperature, timeoutMs: Math.min(timeoutMs, 6500) }
+      );
+      return { ...retry, latencyMs: Date.now() - startedAt };
+    }
+    return { content, reasoning, reasoningTokens, latencyMs: Date.now() - startedAt };
   } finally {
     clearTimeout(timer);
   }
@@ -47,30 +133,26 @@ export async function streamChatCompletion(
   const startedAt = Date.now();
   let firstTokenMs = 0;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const totalTimeout = timeoutMs + getTimeoutBonus(cfg);
+  const timer = setTimeout(() => controller.abort(), totalTimeout);
 
   try {
-    const res = await fetch(buildUrl(cfg.baseUrl), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiKey}`
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature,
-        max_tokens: maxTokens,
-        stream: true,
-        messages
-      })
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await requestCompletion(cfg, messages, { maxTokens, temperature, stream: true, signal: controller.signal });
 
     const ctype = (res.headers.get('content-type') || '').toLowerCase();
     if (!res.body || ctype.includes('application/json')) {
       const data = await res.json();
       const content = data?.choices?.[0]?.message?.content || '';
+      if (!content.trim() && isThinkingEnabledEffort(cfg)) {
+        clearTimeout(timer);
+        const retry = await streamChatCompletion(
+          { ...cfg, thinkingEffort: 'none' },
+          messages,
+          { maxTokens, temperature, timeoutMs: Math.min(timeoutMs, 6500), onDelta }
+        );
+        const totalMs = Date.now() - startedAt;
+        return { content: retry.content, firstTokenMs: retry.firstTokenMs || totalMs, totalMs };
+      }
       firstTokenMs = Date.now() - startedAt;
       if (content) onDelta(content, content);
       return { content, firstTokenMs, totalMs: firstTokenMs };
@@ -106,6 +188,16 @@ export async function streamChatCompletion(
       }
     }
 
+    if (!full.trim() && isThinkingEnabledEffort(cfg)) {
+      clearTimeout(timer);
+      const retry = await streamChatCompletion(
+        { ...cfg, thinkingEffort: 'none' },
+        messages,
+        { maxTokens, temperature, timeoutMs: Math.min(timeoutMs, 6500), onDelta }
+      );
+      const totalMs = Date.now() - startedAt;
+      return { content: retry.content, firstTokenMs: retry.firstTokenMs || totalMs, totalMs };
+    }
     const totalMs = Date.now() - startedAt;
     return { content: full, firstTokenMs: firstTokenMs || totalMs, totalMs };
   } finally {
@@ -113,8 +205,116 @@ export async function streamChatCompletion(
   }
 }
 
+export async function fetchLlmModels(cfg) {
+  if (![cfg?.baseUrl, cfg?.apiKey].every((v) => typeof v === 'string' && v.trim()) || !apiToken(cfg.apiKey)) {
+    return { ok: false, error: '请先填写 Base URL 和 API Key' };
+  }
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const url = buildApiUrl(cfg.baseUrl, '/models');
+    const res = await fetch(url.href, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiToken(cfg.apiKey)}` },
+      signal: controller.signal
+    });
+    if (res.status === 401) {
+      return { ok: false, error: 'HTTP 401：密钥验证失败，请确认 API Key 与 Base URL 匹配。' };
+    }
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}：该接口暂不支持读取模型列表` };
+    const data = await res.json();
+    const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+    const models = rawList
+      .map((item) => {
+        const id = typeof item === 'string' ? item : String(item?.id || item?.name || '').trim();
+        if (!id) return null;
+        return { id, ownedBy: item?.owned_by || '' };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    if (!models.length) return { ok: false, error: '接口返回了空的模型列表，请手动输入模型名。' };
+    return { ok: true, models, latencyMs: Date.now() - startedAt };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.name === 'AbortError' ? '获取模型列表超时（15 秒）' : String(err?.message || '获取模型列表失败')
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function detectThinkingSupport(cfg) {
+  if (![cfg?.baseUrl, cfg?.model, cfg?.apiKey].every((v) => typeof v === 'string' && v.trim()) || !apiToken(cfg.apiKey)) {
+    return { ok: false, error: '请先填写 Base URL、模型名和 API Key' };
+  }
+  const model = cfg.model.trim();
+  const url = new URL(cfg.baseUrl.trim());
+  const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(model);
+  const isQwen = url.hostname.includes('dashscope') || /^qwen/i.test(model);
+
+  try {
+    const probe = await fastSingleCompletion(
+      { ...cfg, thinkingEffort: 'low' },
+      [{ role: 'user', content: '用一句话回答：17+28等于几？只回复数字。' }],
+      { maxTokens: 24, temperature: 0.1, timeoutMs: 20000 }
+    );
+    const observedReasoning = Boolean((probe.reasoning && probe.reasoning.trim()) || probe.reasoningTokens > 0);
+    if (!probe.content.trim() && !observedReasoning) {
+      return { ok: false, error: '探测接口已返回，但内容为空，请确认模型名正确。' };
+    }
+    const levels = isDeepSeek
+      ? [
+          { value: 'none', label: '关闭（极速）' },
+          { value: 'low', label: '低思考（推荐推理）' },
+          { value: 'high', label: '高思考（深度推演）' },
+          { value: 'max', label: '最高思考（极深）' },
+          { value: 'auto', label: '跟随模型默认' }
+        ]
+      : [
+          { value: 'none', label: '关闭（极速）' },
+          { value: 'low', label: '低思考（推荐推理）' },
+          { value: 'medium', label: '中思考（平衡）' },
+          { value: 'high', label: '高思考（深度推演）' },
+          { value: 'auto', label: '跟随模型默认' }
+        ];
+    return {
+      ok: true,
+      supported: true,
+      mode: isDeepSeek ? 'deepseek' : isQwen ? 'qwen' : 'openai',
+      levels,
+      recommended: observedReasoning ? 'low' : 'none',
+      observedReasoning,
+      probeLatencyMs: probe.latencyMs,
+      note: observedReasoning
+        ? `已实测支持思考深度（低思考耗时 ${probe.latencyMs}ms，已检测到思维链），推荐选“低思考”增强推理！`
+        : `接口接受思考参数（耗时 ${probe.latencyMs}ms），但未返回思维链字段，可能该模型本身为非思考模型。`
+    };
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (/401/.test(msg)) return { ok: false, error: msg };
+    // Model rejected thinking parameters (e.g. HTTP 400 unsupported parameter) -> report cleanly
+    if (/400|422/.test(msg)) {
+      return {
+        ok: true,
+        supported: false,
+        mode: 'none',
+        levels: [
+          { value: 'none', label: '关闭（该模型不支持思考深度）' },
+          { value: 'auto', label: '跟随模型默认' }
+        ],
+        recommended: 'none',
+        observedReasoning: false,
+        note: `当前模型 ${model} 不支持思考深度参数（${msg}），已建议保持“关闭”。`
+      };
+    }
+    return { ok: false, error: msg || '探测思考深度失败' };
+  }
+}
+
 export async function testLlmLatency(cfg) {
-  if (!cfg?.baseUrl || !cfg?.model || !cfg?.apiKey) {
+  if (![cfg?.baseUrl, cfg?.model, cfg?.apiKey].every(v => typeof v === 'string' && v.trim()) || !apiToken(cfg.apiKey)) {
     return { ok: false, error: '请先填写 Base URL、模型名和 API Key' };
   }
   const startedAt = Date.now();
@@ -122,18 +322,24 @@ export async function testLlmLatency(cfg) {
     const res = await fastSingleCompletion(
       cfg,
       [{ role: 'user', content: '只回复一个字：好' }],
-      { maxTokens: 8, temperature: 0.1, timeoutMs: 5000 }
+      { maxTokens: 16, temperature: 0.1, timeoutMs: MODEL_TEST_TIMEOUT_MS }
     );
+    if (!res.content.trim()) return { ok: false, error: '接口已连接，但模型没有返回文字。请检查模型名和接口格式。' };
     return {
       ok: true,
       latencyMs: res.latencyMs,
+      observedReasoning: Boolean((res.reasoning && res.reasoning.trim()) || res.reasoningTokens > 0),
       sample: String(res.content || '').trim().slice(0, 12)
     };
   } catch (err) {
     return {
       ok: false,
       latencyMs: Date.now() - startedAt,
-      error: err?.name === 'AbortError' ? '接口超时（>5s）' : String(err?.message || '连接失败')
+      error: err?.name === 'AbortError'
+        ? `游戏已等待 ${MODEL_TEST_TIMEOUT_MS / 1000} 秒，仍未收到完整回复。`
+        : err?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT' || err?.cause?.code === 'ETIMEDOUT'
+          ? '游戏服务器连接模型接口超时，请检查 Base URL 和服务器网络。'
+          : String(err?.message || '连接失败')
     };
   }
 }

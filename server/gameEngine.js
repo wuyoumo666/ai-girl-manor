@@ -28,6 +28,8 @@ import {
   LIGHTS_AUTO_RESTORE_SEC,
   MORPH_COOLDOWN_SEC,
   MORPH_DURATION_SEC,
+  MORPH_REMEMBER_MS,
+  MORPH_REMEMBER_RANGE,
   OPENING_KILL_LOCK_SEC,
   PELICAN_EAT_COOLDOWN_SEC,
   PERSONA_PRESETS,
@@ -72,8 +74,8 @@ export class ManorGameEngine {
 
     this.globalLlmConfig = {
       enabled: false,
-      baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-flash',
       apiKey: ''
     };
 
@@ -144,19 +146,21 @@ export class ManorGameEngine {
         .slice(0, 64) || defaultPersona;
     const prevLlm = existing?.llmConfig || {
       enabled: false,
-      baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
-      apiKey: ''
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-flash',
+      apiKey: '',
+      thinkingEffort: 'none'
     };
     const nextLlm = cfg.llmConfig
       ? {
           enabled: Boolean(cfg.llmConfig.enabled),
-          baseUrl: String(cfg.llmConfig.baseUrl || 'https://api.deepseek.com/v1').trim(),
-          model: String(cfg.llmConfig.model || 'deepseek-chat').trim(),
+          baseUrl: String(cfg.llmConfig.baseUrl || 'https://api.deepseek.com').trim(),
+          model: String(cfg.llmConfig.model || 'deepseek-flash').trim(),
           apiKey:
             cfg.llmConfig.apiKey !== undefined
               ? String(cfg.llmConfig.apiKey).trim()
-              : prevLlm.apiKey
+              : prevLlm.apiKey,
+          thinkingEffort: String(cfg.llmConfig.thinkingEffort ?? prevLlm.thinkingEffort ?? 'none').trim() || 'none'
         }
       : prevLlm;
 
@@ -210,6 +214,7 @@ export class ManorGameEngine {
     }
     // The eject screen closes the round; a whisper sent here would be wiped by the next round's refresh.
     if (this.phase === 'eject') return { ok: false, error: '放逐结算中，下一轮开始后再发' };
+    if (this.phase === 'vote') return { ok: false, error: '讨论已结束，AI 已开始定票' };
     const p = this.players.find((pl) => pl.id === clientId && pl.alive);
     if (!p) return { ok: false, error: '你的 AI 已被淘汰或未参赛' };
     if (p.whispersLeft <= 0) {
@@ -515,6 +520,7 @@ export class ManorGameEngine {
       killedThisRound: false,
       inspectedThisRound: false,
       morphSample: null,
+      morphMemory: new Map(), // targetId -> { targetId, name, color, hat, progressMs, remembered, rememberedAt }
       morph: null,
       bomb: null,
       swallowedBy: null,
@@ -916,24 +922,100 @@ export class ManorGameEngine {
     return now - player.lastKillAt >= KILL_COOLDOWN_SEC * 1000;
   }
 
-  canMorph(player, now) {
-    if (!player.alive || player.swallowedBy || player.role !== 'morphling' || !player.morphSample) return false;
-    // Never morph into someone who is already dead or swallowed (instant self-exposure!)
-    const sampleAlive = this.players.some(
-      (p) => p.id === player.morphSample.targetId && p.alive && !p.swallowedBy
+  getRememberedMorphTargets(morphling) {
+    if (!morphling || morphling.role !== 'morphling') return [];
+    const aliveIds = new Set(
+      this.players.filter((p) => p.alive && !p.swallowedBy && p.id !== morphling.id && !isDuckRole(p.role)).map((p) => p.id)
     );
-    if (!sampleAlive) {
-      player.morphSample = null;
-      return false;
+    const list = [];
+    if (morphling.morphMemory instanceof Map) {
+      for (const entry of morphling.morphMemory.values()) {
+        if (entry.remembered && aliveIds.has(entry.targetId)) list.push(entry);
+      }
     }
+    // Backward compatibility: include manually assigned morphSample if alive and not already in morphMemory
+    if (morphling.morphSample && aliveIds.has(morphling.morphSample.targetId)) {
+      if (!list.some((e) => e.targetId === morphling.morphSample.targetId)) {
+        list.push({ ...morphling.morphSample, remembered: true, rememberedAt: morphling.morphSample.at || 0 });
+      }
+    } else if (morphling.morphSample && !aliveIds.has(morphling.morphSample.targetId)) {
+      morphling.morphSample = list.length ? { ...list[list.length - 1], at: list[list.length - 1].rememberedAt || 0 } : null;
+    }
+    return list.sort((a, b) => (b.rememberedAt || 0) - (a.rememberedAt || 0));
+  }
+
+  updateMorphMemory(morphling, dt, now = Date.now()) {
+    if (this.phase !== 'roam' || !morphling?.alive || morphling.swallowedBy || morphling.role !== 'morphling') return;
+    if (!(morphling.morphMemory instanceof Map)) morphling.morphMemory = new Map();
+    const closedDoors = this.getClosedDoors(now);
+    for (const other of this.players) {
+      if (!other.alive || other.swallowedBy || other.id === morphling.id || isDuckRole(other.role)) continue;
+      const d = dist2D(morphling.x, morphling.y, other.x, other.y);
+      if (d > MORPH_REMEMBER_RANGE) continue;
+      if (!canPlayerSeePoint(morphling, other.x, other.y, this.lightsOut, closedDoors)) continue;
+
+      let entry = morphling.morphMemory.get(other.id);
+      if (!entry) {
+        entry = {
+          targetId: other.id,
+          name: other.name,
+          color: other.color,
+          hat: other.hat,
+          progressMs: 0,
+          remembered: false,
+          rememberedAt: 0
+        };
+        morphling.morphMemory.set(other.id, entry);
+      }
+      if (entry.remembered) continue;
+      const mult = d <= 130 ? 1.35 : 1.0;
+      entry.progressMs += dt * 1000 * mult;
+      if (entry.progressMs >= MORPH_REMEMBER_MS) {
+        entry.remembered = true;
+        entry.rememberedAt = now;
+        morphling.morphSample = {
+          targetId: other.id,
+          name: other.name,
+          color: other.color,
+          hat: other.hat,
+          at: now
+        };
+        const total = this.getRememberedMorphTargets(morphling).length;
+        morphling.lastThought = `🧠 已记住 ${other.name} 的样貌（共记住 ${total} 人），可躲无人的角落变身嫁祸！`;
+      }
+    }
+  }
+
+  canMorph(player, now, preferredTargetId = null) {
+    if (!player.alive || player.swallowedBy || player.role !== 'morphling') return false;
     if (player.morph && now < player.morph.expiresAt) return false;
-    return now - player.lastMorphAt >= MORPH_COOLDOWN_SEC * 1000;
+    if (now - player.lastMorphAt < MORPH_COOLDOWN_SEC * 1000) return false;
+    const targets = this.getRememberedMorphTargets(player);
+    if (!targets.length) return false;
+    if (preferredTargetId) return targets.some((t) => t.targetId === preferredTargetId);
+    return true;
+  }
+
+  canSampleForMorph(morphling, target, now) {
+    if (this.phase !== 'roam' || !morphling?.alive || morphling.swallowedBy || morphling.role !== 'morphling') return false;
+    if (!target?.alive || target.swallowedBy || target.id === morphling.id || isDuckRole(target.role)) return false;
+    if (dist2D(morphling.x, morphling.y, target.x, target.y) > MORPH_REMEMBER_RANGE) return false;
+    return canPlayerSeePoint(morphling, target.x, target.y, this.lightsOut, this.getClosedDoors(now));
   }
 
   sampleForMorph(morphling, target, now = Date.now()) {
-    if (this.phase !== 'roam' || !morphling?.alive || morphling.role !== 'morphling') return false;
-    if (!target?.alive || target.swallowedBy || target.id === morphling.id || isDuckRole(target.role)) return false;
-    if (dist2D(morphling.x, morphling.y, target.x, target.y) > 140) return false;
+    if (!this.canSampleForMorph(morphling, target, now)) return false;
+    if (!(morphling.morphMemory instanceof Map)) morphling.morphMemory = new Map();
+    const rec = {
+      targetId: target.id,
+      name: target.name,
+      color: target.color,
+      hat: target.hat,
+      progressMs: MORPH_REMEMBER_MS,
+      remembered: true,
+      rememberedAt: now
+    };
+    morphling.morphMemory.set(target.id, rec);
     morphling.morphSample = {
       targetId: target.id,
       name: target.name,
@@ -941,26 +1023,56 @@ export class ManorGameEngine {
       hat: target.hat,
       at: now
     };
-    morphling.lastThought = `🧪 已暗中采集 ${target.name} 的样本，随时可以变身嫁祸！`;
+    const total = this.getRememberedMorphTargets(morphling).length;
+    morphling.lastThought = `🧠 已记住 ${target.name} 的样貌（共记住 ${total} 人），可躲无人的角落变身嫁祸！`;
     return true;
   }
 
-  activateMorph(morphling, now = Date.now()) {
-    if (this.phase !== 'roam' || !this.canMorph(morphling, now)) return false;
-    const s = morphling.morphSample;
+  activateMorph(morphling, now = Date.now(), preferredTargetId = null) {
+    if (this.phase !== 'roam' || !this.canMorph(morphling, now, preferredTargetId)) return false;
+    const targets = this.getRememberedMorphTargets(morphling);
+    let picked = preferredTargetId ? targets.find((t) => t.targetId === preferredTargetId) : null;
+    if (!picked) {
+      // Smart default pick: avoid morphing into someone standing right in front of us (prevents twin exposure or killing our own disguise!)
+      const closedDoors = this.getClosedDoors(now);
+      const nearbyIds = new Set(
+        this.players
+          .filter(
+            (o) =>
+              o.alive &&
+              !o.swallowedBy &&
+              o.id !== morphling.id &&
+              dist2D(morphling.x, morphling.y, o.x, o.y) <= 320 &&
+              canPlayerSeePoint(morphling, o.x, o.y, this.lightsOut, closedDoors)
+          )
+          .map((o) => o.id)
+      );
+      const awayTargets = targets.filter((t) => !nearbyIds.has(t.targetId));
+      const pool = awayTargets.length ? awayTargets : targets;
+      // Rotate away from last morphed target when multiple faces are remembered so Morphling doesn't only ever copy 1 person!
+      const fresh = pool.filter((t) => t.targetId !== morphling.lastMorphedTargetId);
+      picked = (fresh.length ? fresh : pool)[0];
+    }
+    if (!picked) return false;
+    morphling.lastMorphedTargetId = picked.targetId;
     morphling.morph = {
-      targetId: s.targetId,
-      name: s.name,
-      color: s.color,
-      hat: s.hat,
+      targetId: picked.targetId,
+      name: picked.name,
+      color: picked.color,
+      hat: picked.hat,
       expiresAt: now + MORPH_DURATION_SEC * 1000
     };
     morphling.lastMorphAt = now;
-    morphling.lastThought = `🎭 已变身成 ${s.name}（持续${MORPH_DURATION_SEC}秒），现在动手可以完美嫁祸！`;
+    morphling.lastThought = `🎭 已变身成 ${picked.name}（持续${MORPH_DURATION_SEC}秒），趁现在去嫁祸他人！`;
+    const rm = getRoomAt(morphling.x, morphling.y).name;
+    this.recordInstantWitnesses('morph_transform', morphling, null, morphling.x, morphling.y, rm, now, {
+      fromName: morphling.name,
+      toName: picked.name
+    });
     this.onEvent({
       type: 'morph_fx',
       playerId: morphling.id,
-      disguisedAs: s.name,
+      disguisedAs: picked.name,
       x: morphling.x,
       y: morphling.y
     });
@@ -981,6 +1093,10 @@ export class ManorGameEngine {
 
     detective.inspectedThisRound = true;
     detective.lastInspectAt = now;
+    if (detective.ai) {
+      if (!detective.ai.inspectedIds) detective.ai.inspectedIds = new Set();
+      detective.ai.inspectedIds.add(target.id);
+    }
     const disp = this.getDisplayedIdentity(target, now);
     const hasBlood = Boolean(target.killedThisRound);
     if (hasBlood) {
@@ -1021,17 +1137,23 @@ export class ManorGameEngine {
     if (dist2D(demo.x, demo.y, target.x, target.y) > KILL_RANGE + 12) return false;
 
     demo.lastKillAt = now;
+    demo.killedThisRound = true;
+    const explodesAt = now + BOMB_FUSE_SEC * 1000;
     demo.ai.fleeBombFromId = target.id;
-    demo.ai.fleeBombUntil = now + 5000;
+    demo.ai.fleeBombUntil = explodesAt;
+    demo.ai.fleeAfterKillUntil = now + 7000;
+    const rmPlant = getRoomAt(target.x, target.y).name;
+    demo.ai.avoidRoom = { roomName: rmPlant, until: now + 20000 };
     target.bomb = {
       planterId: demo.id,
       planterName: demo.name,
       armedAt: now + 1800,
       armedNotified: false,
-      explodesAt: now + BOMB_FUSE_SEC * 1000,
+      explodesAt,
       lastPassAt: now
     };
     demo.lastThought = `💣 已偷偷给 ${target.name} 装上 ${BOMB_FUSE_SEC} 秒定时炸弹，快撤！`;
+    demo.addClue(`【私密行动】我本轮在「${rmPlant}」悄悄给 ${target.name} 装了定时炸弹`, null, 0, now, true);
     this.onEvent({
       type: 'bomb_planted',
       planterId: demo.id,
@@ -1056,11 +1178,25 @@ export class ManorGameEngine {
     target.bomb = { ...holder.bomb, armedNotified: true, lastPassAt: now, prevHolderId: holder.id };
     holder.bomb = null;
     holder.ai.fleeBombFromId = target.id;
-    holder.ai.fleeBombUntil = now + 4200;
+    holder.ai.fleeBombUntil = target.bomb.explodesAt;
     holder.addClue(`💣 在${rm}把身上的定时炸弹传给了 ${target.name}`, null, 0, now);
-    target.addClue(`💣 在${rm}被 ${holder.name} 贴身传了定时炸弹！`, holder.name, 15, now);
+    target.addClue(`💣 在${rm}被 ${holder.name} 传了定时炸弹（传弹的人也可能是受害好人，真炸弹王是最初悄悄埋弹的人）`, null, 0, now);
     holder.lastThought = `😅 险！成功把定时炸弹传给了 ${target.name}，快跑远点！`;
     target.lastThought = `💣 糟了！${holder.name} 把定时炸弹传到了我身上，快找人传出去！`;
+    this.setPlayerBubble(target, `💣 糟了！炸弹传到我身上了！`, now, 3200);
+    // Anyone in direct sightline of the bomb handoff immediately scatters away from the new carrier!
+    const closedDoors = this.getClosedDoors(now);
+    for (const w of this.players) {
+      if (!w.alive || w.swallowedBy || w.id === holder.id || w.id === target.id) continue;
+      if (canPlayerSeePoint(w, target.x, target.y, this.lightsOut, closedDoors)) {
+        w.ai.fleeBombFromId = target.id;
+        w.ai.fleeBombUntil = target.bomb.explodesAt;
+        if (!w.ai.lastBombPanicAt || now - w.ai.lastBombPanicAt > 4000) {
+          w.ai.lastBombPanicAt = now;
+          this.setPlayerBubble(w, `😱 ${target.name}接了炸弹！快跑！`, now, 3000);
+        }
+      }
+    }
     this.onEvent({
       type: 'bomb_passed',
       fromId: holder.id,
@@ -1080,8 +1216,36 @@ export class ManorGameEngine {
       if (!p.bomb.armedNotified && now >= p.bomb.armedAt) {
         p.bomb.armedNotified = true;
         const rmArm = getRoomAt(p.x, p.y).name;
-        p.addClue(`💣 在${rmArm}突然发现身上响起了定时炸弹（埋弹的炸弹王刚才就在附近！）`, null, 0, now);
+        // Fair 1st-person deduction: recall who brushed right next to us in the last ~4.5s before the bomb started ticking!
+        const recentNear = [
+          ...new Set(
+            (p.ai.closeContacts || [])
+              .filter((c) => now - c.at <= 4500 && c.name !== p.name)
+              .map((c) => c.name)
+          )
+        ];
+        if (recentNear.length === 1) {
+          p.addClue(
+            `💣 在${rmArm}身上突然响起定时炸弹！刚贴近过我的只有【${recentNear[0]}】，${recentNear[0]}极可能是埋弹的炸弹王！`,
+            recentNear[0],
+            38,
+            now
+          );
+        } else if (recentNear.length >= 2) {
+          p.addClue(
+            `💣 在${rmArm}身上突然响起定时炸弹！刚贴近过我的是【${recentNear.slice(-2).join('、')}】，炸弹王极可能在其中！`,
+            null,
+            0,
+            now
+          );
+          for (const rn of recentNear.slice(-2)) {
+            p.suspectScores.set(rn, (p.suspectScores.get(rn) || 0) + 18);
+          }
+        } else {
+          p.addClue(`💣 在${rmArm}突然发现身上响起了定时炸弹（埋弹的炸弹王刚才就在附近！）`, null, 0, now);
+        }
         p.lastThought = `💣 糟了！身上突然绑着定时炸弹，快找人传出去！`;
+        this.setPlayerBubble(p, `💣 糟了！我身上响炸弹了！`, now, 3200);
         this.onEvent({
           type: 'bomb_armed',
           targetId: p.id,
@@ -1162,6 +1326,7 @@ export class ManorGameEngine {
     const rm = getRoomAt(target.x, target.y).name;
     this.recordInstantWitnesses('pelican_swallow', pelican, target, target.x, target.y, rm, now);
     pelican.lastThought = `🦅 美味！已把 ${target.name} 整只吞进肚子，活到开会就消化！`;
+    pelican.addClue(`【私密行动】我本轮在「${rm}」亲口吞掉了 ${target.name}`, null, 0, now, true);
     target.lastThought = `😱 我被鹈鹕 ${pelican.name} 吞进肚子里了！希望有人开会前干掉它！`;
     this.onEvent({
       type: 'pelican_swallow',
@@ -1174,23 +1339,116 @@ export class ManorGameEngine {
       y: pelican.y
     });
     this.checkWinConditions(now);
+    // Canadian trap also triggers on Pelican swallow (1s forced auto-report by the Pelican, cancelled if rescued in time!)
+    if (this.phase === 'roam' && target.role === 'canadian' && pelican.alive) {
+      this.pendingCanadianReport = {
+        killerId: pelican.id,
+        body: {
+          id: `body_${target.id}_${now}`,
+          killerId: pelican.id,
+          victimId: target.id,
+          victimName: target.name,
+          color: target.color,
+          cause: 'swallow',
+          x: target.x,
+          y: target.y,
+          roomName: rm
+        },
+        triggerAt: now + 1000
+      };
+    }
     return true;
   }
 
-  releaseSwallowed(pelican, now = Date.now()) {
-    if (!pelican?.swallowedIds?.length) return;
+  releaseSwallowed(pelican, now = Date.now(), rescuer = null) {
+    if (!pelican?.swallowedIds?.length) return { freedIds: [], freedNames: [] };
+    if (this.pendingCanadianReport?.killerId === pelican.id) {
+      this.pendingCanadianReport = null;
+    }
+    const freedIds = [];
     const freedNames = [];
+    const rm = getRoomAt(pelican.x, pelican.y).name;
+    const closedDoors = this.getClosedDoors(now);
     for (const tid of pelican.swallowedIds) {
       const victim = this.players.find((p) => p.id === tid && p.alive && p.swallowedBy === pelican.id);
       if (!victim) continue;
       victim.swallowedBy = null;
       victim.x = pelican.x + (Math.random() - 0.5) * 40;
       victim.y = pelican.y + (Math.random() - 0.5) * 40;
+      const sawRescuer =
+        rescuer &&
+        rescuer.alive &&
+        rescuer.id !== victim.id &&
+        canPlayerSeePoint(victim, rescuer.x, rescuer.y, this.lightsOut, closedDoors);
+      const rescuerDisp = sawRescuer ? this.getDisplayedIdentity(rescuer, now).name : '';
+      if (victim.role === 'sheriff' && rescuerDisp && rescuer.role !== 'sheriff') {
+        // Only 1 Sheriff exists: if someone else knifed the Pelican while Sheriff was inside its belly, that killer is 100% an armed Duck!
+        victim.addClue(
+          `🦅 我(警长)刚才被鹈鹕(${pelican.name})整只吞进肚子，在「${rm}」${rescuerDisp}干掉了${pelican.name}把我救出来复活了！场上只有一个警长，带刀的${rescuerDisp}铁坏鸭！`,
+          rescuerDisp,
+          115,
+          now,
+          true
+        );
+      } else if (rescuerDisp && rescuer.role === 'sheriff') {
+        victim.addClue(
+          `🦅 我刚才被鹈鹕(${pelican.name})整只吞进肚子，幸好在「${rm}」${rescuerDisp}干掉了${pelican.name}把我救出来复活了！（${pelican.name}确定是鹈鹕，不是混刀）`,
+          rescuerDisp,
+          -45,
+          now,
+          true
+        );
+      } else if (rescuerDisp && !isDuckRole(victim.role)) {
+        victim.addClue(
+          `🦅 我刚才被鹈鹕(${pelican.name})整只吞进肚子，在「${rm}」${rescuerDisp}干掉了${pelican.name}把我救出来复活了！（${pelican.name}确定是鹈鹕，不是混刀；${rescuerDisp}带刀，可能是警长也可能是坏鸭）`,
+          null,
+          0,
+          now,
+          true
+        );
+        victim.suspectScores.set(rescuerDisp, (victim.suspectScores.get(rescuerDisp) || 0) + 12);
+      } else {
+        victim.addClue(
+          `🦅 我刚才被鹈鹕(${pelican.name})整只吞进肚子，幸好在「${rm}」${
+            rescuerDisp ? `${rescuerDisp}干掉了` : '有人干掉了'
+          }${pelican.name}把我救出来复活了！（${pelican.name}确定是鹈鹕，不是混刀）`,
+          null,
+          0,
+          now,
+          true
+        );
+      }
       victim.lastThought = `🎉 鹈鹕 ${pelican.name} 被干掉了，我从肚子里逃出来复活了！`;
+      this.setPlayerBubble(victim, `😮‍💨 死里逃生！刚才被${pelican.name}吞进肚子了！`, now, 4500);
+      freedIds.push(victim.id);
       freedNames.push(victim.name);
     }
     pelican.swallowedIds = [];
     if (freedNames.length) {
+      if (rescuer && rescuer.alive && rescuer.role === 'sheriff') {
+        rescuer.addClue(
+          `🦅 我(警长)刚才在「${rm}」亲手刀掉了鹈鹕(${pelican.name})，把肚子里的${freedNames.join('、')}救出来复活了！`,
+          null,
+          0,
+          now,
+          true
+        );
+      }
+      // If Pelican died without a live kill witness pass (e.g. bomb), still inform visible bystanders
+      if (!rescuer) {
+        for (const w of this.players) {
+          if (!w.alive || w.swallowedBy || w.id === pelican.id || freedIds.includes(w.id)) continue;
+          if (!canPlayerSeePoint(w, pelican.x, pelican.y, this.lightsOut, closedDoors)) continue;
+          w.addClue(
+            `🦅 在「${rm}」亲眼看见${freedNames.join('、')}从${pelican.name}肚子里逃出复活（${pelican.name}确定是鹈鹕，不是混刀！）`,
+            null,
+            0,
+            now,
+            true
+          );
+          this.setPlayerBubble(w, `😮 ${pelican.name}是鹈鹕！${freedNames[0]}从肚子里逃出来了！`, now, 4500);
+        }
+      }
       this.onEvent({
         type: 'pelican_release',
         pelicanName: pelican.name,
@@ -1199,28 +1457,39 @@ export class ManorGameEngine {
         y: pelican.y
       });
     }
-    void now;
+    return { freedIds, freedNames };
   }
 
-  recordInstantWitnesses(kind, actor, target, x, y, roomName, now = Date.now()) {
+  recordInstantWitnesses(kind, actor, target, x, y, roomName, now = Date.now(), extra = {}) {
     const closedDoors = this.getClosedDoors(now);
     const witnessedList = [];
     // Morphling disguise! Eyewitnesses genuinely see the morphed disguise identity (e.g. "2号")!
     const actorDisp = this.getDisplayedIdentity(actor, now);
+    const freedIds = new Set(extra.pelicanFreedIds || []);
+    const freedNames = extra.pelicanFreedNames || [];
 
     // Detect "人群混刀 (Stack Kill)": multiple living players tightly stacked within 135px of the victim!
+    // NEVER count players who just popped out of a dead Pelican's belly as stack-kill suspects!
     const stackPlayers =
       kind === 'duck_kill' && target
         ? this.players.filter(
-            (p) => p.alive && !p.swallowedBy && p.id !== target.id && dist2D(p.x, p.y, x, y) <= 135
+            (p) =>
+              p.alive &&
+              !p.swallowedBy &&
+              p.id !== target.id &&
+              !freedIds.has(p.id) &&
+              dist2D(p.x, p.y, x, y) <= 135
           )
         : [];
     const isStackKill = stackPlayers.length >= 2;
     const stackNames = stackPlayers.map((p) => this.getDisplayedIdentity(p, now).name);
 
-    // First collect all direct/CCTV witnesses so every witness also knows who ELSE saw the crime (corroboration!)
+    // Remote camera operators can witness an event without appearing at the scene.
+    // Freed Pelican belly victims were inside the stomach during the slash and already got first-person rescue memory.
     for (const w of this.players) {
-      if (!w.alive || w.swallowedBy || w.id === actor.id || (target && w.id === target.id)) continue;
+      if (!w.alive || w.swallowedBy || w.id === actor.id || (target && w.id === target.id) || freedIds.has(w.id)) {
+        continue;
+      }
 
       let saw =
         canPlayerSeePoint(w, x, y, this.lightsOut, closedDoors) ||
@@ -1243,13 +1512,49 @@ export class ManorGameEngine {
     for (const { w, viaCam } of witnessedList) {
       const how = viaCam ? '通过保安室监控亲眼看见' : '当面亲眼看见';
       const coWitnesses = witnessedList
-        .filter((item) => item.w.id !== w.id && !isDuckRole(item.w.role))
+        .filter(item => item.w.id !== w.id && !item.viaCam &&
+          (viaCam ? this.canViewerSeeFx(w, item.w.x, item.w.y, now)
+            : canPlayerSeePoint(w, item.w.x, item.w.y, this.lightsOut, closedDoors)))
         .map((item) => this.getDisplayedIdentity(item.w, now).name);
-      const coText = coWitnesses.length ? `（同场目击的还有${coWitnesses.join('、')}，可以互相作证）` : '';
+      const coText = coWitnesses.length ? `（现场还能看见${coWitnesses.join('、')}，可以询问他们看到了什么）` : '';
 
       if (kind === 'duck_kill') {
         if (isDuckRole(w.role)) continue;
-        if (isStackKill) {
+        const sawDouble = isStackKill
+          ? stackPlayers.some((p, i) => p.id !== w.id && stackNames[i] === w.name)
+          : actorDisp.name === w.name;
+        if (sawDouble) {
+          const others = [...new Set(stackNames.filter(name => name !== w.name))];
+          const scene = others.length
+            ? `有个和我一模一样的人贴在现场，还有${others.join('、')}，我没看清是谁动手`
+            : '有人顶着我的样子动手，我没看见对方的真实身份';
+          const clue = `${how}${target.name}在「${roomName}」被刀，${scene}${coText}`;
+          w.addClue(clue, null, 0, now, true);
+          w.lastThought = clue;
+        } else if (freedNames.length && !isStackKill) {
+          // Witnessed someone kill a Pelican and belly victim(s) pop right out -> NOT a stack-kill!
+          if (w.role === 'sheriff') {
+            w.addClue(
+              `🦅 ${how} ${actorDisp.name} 在「${roomName}」刀死了鹈鹕 ${target.name}，肚子里救出复活了 ${freedNames.join('、')}！我是警长，所以带刀的 ${actorDisp.name} 100%铁坏鸭！${coText}`,
+              actorDisp.name,
+              120,
+              now,
+              true
+            );
+            w.lastThought = `🚨 亲眼看见 ${actorDisp.name} 带刀杀鹈鹕蹦出 ${freedNames.join('、')}！我才是警长，${actorDisp.name}铁坏鸭！`;
+          } else {
+            w.addClue(
+              `🦅 ${how} ${actorDisp.name} 在「${roomName}」刀死了鹈鹕 ${target.name}，肚子里救出复活了 ${freedNames.join('、')}！（${target.name}确定是鹈鹕，不是混刀；${actorDisp.name}带刀，可能是警长也可能是坏鸭）${coText}`,
+              null,
+              0,
+              now,
+              true
+            );
+            w.suspectScores.set(actorDisp.name, (w.suspectScores.get(actorDisp.name) || 0) + 15);
+            w.lastThought = `😮 ${target.name}是鹈鹕！${actorDisp.name}刀死它救出了${freedNames.join('、')}，${actorDisp.name}带刀得核实是不是警长！`;
+          }
+          this.setPlayerBubble(w, `😮 ${target.name}是鹈鹕！${freedNames[0]}从肚子里被救出来了！`, now, 4500);
+        } else if (isStackKill) {
           const suspects = stackNames.filter((n) => n !== w.name);
           w.addClue(
             `${how}${target.name}在「${roomName}」遭遇人群混刀！案发瞬间贴在${target.name}身边的只有：${suspects.join('、')}（凶手必在其中，不在场的人绝对清白）${coText}`,
@@ -1277,29 +1582,93 @@ export class ManorGameEngine {
         }
       } else if (kind === 'pelican_swallow') {
         w.addClue(
-          `${how} ${actor.name} 在「${roomName}」张大嘴整只吞掉了 ${target.name}（100%中立鹈鹕实锤！快杀掉或投出${actor.name}救人！）${coText}`,
+          `${how} ${actor.name} 在「${roomName}」张大嘴整只吞掉了 ${target.name}（100%中立鹈鹕实锤！警长快刀掉${actor.name}救人，别急着拍铃消化队友！）${coText}`,
           actor.name,
           115,
           now,
           true
         );
-        w.lastThought = `🦅 亲眼看见 ${actor.name} 把 ${target.name} 一口吞了！赶紧出${actor.name}！`;
+        w.lastThought =
+          w.role === 'sheriff'
+            ? `🦅 亲眼看见 ${actor.name} 吞了 ${target.name}！千万别拍铃，立刻刀掉 ${actor.name} 救人！`
+            : `🦅 亲眼看见 ${actor.name} 把 ${target.name} 一口吞了！快拉开距离防被吞！`;
+        this.setPlayerBubble(w, `😱 ${actor.name}把${target.name}整只吞了！`, now, 4500);
+        // Smart Pelican reaction: Sheriff immediately hunts Pelican to save belly victim; unarmed Good flees so they aren't eaten next!
+        if (ROLES[w.role].faction === 'goose' && w.ai?.tactical) {
+          if (w.role === 'sheriff' && this.canPlayerKill(w, now)) {
+            w.ai.tactical.action = 'strike';
+            w.ai.tactical.targetId = actor.id;
+            w.ai.tactical.targetName = actor.name;
+            w.ai.tactical.expiresAt = now + 10000;
+          } else {
+            w.ai.tactical.action = 'avoid';
+            w.ai.tactical.targetId = actor.id;
+            w.ai.tactical.expiresAt = now + 6500;
+          }
+        }
       } else if (kind === 'sheriff_kill') {
-        w.addClue(
-          `${how} ${actor.name} 在「${roomName}」当面拔刀正法了 ${target.name}（100%真警长好人！）`,
-          actor.name,
-          -90,
-          now,
-          true
-        );
+        if (freedNames.length) {
+          w.addClue(
+            `🦅 ${how} ${actor.name} 在「${roomName}」刀死了鹈鹕 ${target.name}，肚子里救出复活了 ${freedNames.join('、')}！（${target.name}确定是鹈鹕，不是混刀，${actor.name}带刀救人！）`,
+            actor.name,
+            -90,
+            now,
+            true
+          );
+          this.setPlayerBubble(w, `😮 ${target.name}是鹈鹕！${actor.name}刀死它救出了${freedNames[0]}！`, now, 4500);
+        } else {
+          w.addClue(
+            `${how} ${actor.name} 在「${roomName}」当面拔刀正法了 ${target.name}（100%真警长好人！）`,
+            actor.name,
+            -90,
+            now,
+            true
+          );
+        }
       } else if (kind === 'sheriff_misfire') {
         w.addClue(
-          `${how} 警长 ${actor.name} 在「${roomName}」误刀好人 ${target.name} 双双倒地`,
+          `${how} 警长 ${actor.name} 在「${roomName}」误刀好人 ${target.name} 双双倒地（这是警长误杀同归于尽，不是坏鸭双刀）`,
           null,
           0,
           now,
           true
         );
+        this.setPlayerBubble(w, `😱 警长${actor.name}误杀${target.name}双双倒地了！`, now, 4200);
+      } else if (kind === 'morph_transform' || kind === 'morph_revert') {
+        if (isDuckRole(w.role)) continue;
+        const fromName = extra.fromName || actor.name;
+        const toName = extra.toName || actor.name;
+        const clueText =
+          kind === 'morph_transform'
+            ? `${how} ${actor.name} 在「${roomName}」当面变身成了 ${toName}（100%铁变形鸭实锤！${toName}是被顶包的！）${coText}`
+            : `${how} 伪装成 ${fromName} 的人在「${roomName}」当面解除变身现出真身 ${actor.name}（100%铁变形鸭实锤！）${coText}`;
+        w.addClue(clueText, actor.name, 120, now, true);
+        w.lastThought =
+          kind === 'morph_transform'
+            ? `🚨 亲眼看见 ${actor.name} 当面变身成 ${toName}！立刻去拍铃揭穿！`
+            : `🚨 亲眼看见假 ${fromName} 当面现原形是 ${actor.name}！立刻去拍铃揭穿！`;
+        this.setPlayerBubble(
+          w,
+          kind === 'morph_transform' ? `😱 ${actor.name}当面变身成${toName}了！` : `😱 假${fromName}现原形是${actor.name}！`,
+          now,
+          4500
+        );
+        if (actor.ai?.exposedTo && !actor.ai.exposedTo.includes(w.name)) {
+          actor.ai.exposedTo.push(w.name);
+        }
+        // Immediate tactical reaction: Good witness rushes to ring bell (or Sheriff hunts exposed Morphling!)
+        if (ROLES[w.role].faction === 'goose' && w.ai?.tactical) {
+          if (w.role === 'sheriff' && this.canPlayerKill(w, now)) {
+            w.ai.tactical.action = 'strike';
+            w.ai.tactical.targetId = actor.id;
+            w.ai.tactical.targetName = actor.name;
+            w.ai.tactical.expiresAt = now + 9000;
+          } else if (this.canRingEmergencyBell(w, now)) {
+            w.ai.tactical.action = 'call_bell';
+            w.ai.tactical.roomName = '红毯宴会厅';
+            w.ai.tactical.expiresAt = now + 14000;
+          }
+        }
       } else if (kind === 'vent') {
         if (isDuckRole(w.role)) continue;
         w.addClue(
@@ -1432,12 +1801,26 @@ export class ManorGameEngine {
     target.watchingCamIndex = -1;
     killer.kills++;
     // Official Pelican rule: killing a Pelican releases everyone alive in its belly!
+    let pelicanRelease = { freedIds: [], freedNames: [] };
     if (target.role === 'pelican') {
-      this.releaseSwallowed(target, now);
+      pelicanRelease = this.releaseSwallowed(target, now, killer);
     }
     const rm = getRoomAt(target.x, target.y).name;
+    if (isDuckRole(killer.role)) {
+      killer.ai.avoidRoom = { roomName: rm, until: now + 22000 };
+      killer.addClue(`【私密行动】我本轮在「${rm}」亲自刀杀了 ${target.name}`, null, 0, now, true);
+    } else if (killer.role === 'sheriff' && target.role !== 'pelican') {
+      killer.addClue(
+        `⚔️ 我(警长)本轮在「${rm}」当面拔刀正法了 ${target.name}（我没误杀暴毙，说明 ${target.name} 100% 是坏人或中立且已被我当场除掉！）`,
+        null,
+        0,
+        now,
+        true
+      );
+    }
     const body = {
       id: `body_${target.id}_${now}`,
+      killerId: killer.id,
       victimId: target.id,
       victimName: target.name,
       color: target.color,
@@ -1453,7 +1836,8 @@ export class ManorGameEngine {
       target.x,
       target.y,
       rm,
-      now
+      now,
+      { pelicanFreedIds: pelicanRelease.freedIds, pelicanFreedNames: pelicanRelease.freedNames }
     );
     this.notifyKillSoundListeners(killer, target, target.x, target.y, rm, now);
     this.onEvent({
@@ -1514,6 +1898,50 @@ export class ManorGameEngine {
   reportBody(reporter, body, now = Date.now(), isCanadianAuto = false) {
     if (this.phase !== 'roam' || !reporter.alive || reporter.swallowedBy) return false;
     this.pendingCanadianReport = null;
+    if (!isCanadianAuto && body) {
+      const closedDoors = this.getClosedDoors(now);
+      for (const other of this.players) {
+        if (!other.alive || other.swallowedBy || other.id === reporter.id) continue;
+        if (dist2D(reporter.x, reporter.y, other.x, other.y) > 240 || dist2D(other.x, other.y, body.x, body.y) > 260) {
+          continue;
+        }
+        if (isDuckRole(reporter.role) && isDuckRole(other.role)) continue;
+        const repSeesOther = canPlayerSeePoint(reporter, other.x, other.y, this.lightsOut, closedDoors);
+        const otherSeesRep = canPlayerSeePoint(other, reporter.x, reporter.y, this.lightsOut, closedDoors);
+        const pairs = [
+          [reporter, other, repSeesOther],
+          [other, reporter, otherSeesRep]
+        ];
+        for (const [viewer, peer, visible] of pairs) {
+          if (!visible) continue;
+          const alreadyKnowsKill =
+            body.killerId === viewer.id ||
+            (viewer.hardClues || []).some(
+              (c) =>
+                c.text.includes(body.victimName) &&
+                /当面拔刀正法了|当面杀了|一刀杀了|亲手刀杀|亲手刀掉了/.test(c.text)
+            );
+          if (alreadyKnowsKill) continue;
+          const arrivedTogether =
+            (viewer.ai?.coTravelSegment?.get(peer.id)?.steps || 0) >= 1 ||
+            Boolean(viewer.ai?.seenOutsideBody?.has(`${peer.id}:${body.id}`));
+          if (!arrivedTogether) continue;
+          const peerName = this.getDisplayedIdentity(peer, now).name;
+          if (peerName === viewer.name) continue;
+          const alreadyLogged = viewer.clues.some(
+            (c) => c.target === peerName && c.text.includes('共同发现') && c.text.includes(body.victimName)
+          );
+          if (!alreadyLogged) {
+            viewer.addClue(
+              `在 ${body.roomName} 和 ${peerName} 一起走过来共同发现了 ${body.victimName} 倒地（${peerName}是跟我一起赶到现场的，不是先守在尸体旁的凶手）`,
+              peerName,
+              -8,
+              now
+            );
+          }
+        }
+      }
+    }
     this.startMeeting(reporter, 'body', body.victimName, body.roomName, now, isCanadianAuto, body.cause || 'kill');
     return true;
   }
@@ -1543,6 +1971,18 @@ export class ManorGameEngine {
     this.bodies = []; // Clear old bodies once meeting starts
     this.pendingCanadianReport = null;
     for (const p of this.players) {
+      // Flush each living player's final room into roomHistory before meeting starts so fast reporters never omit the room they just entered!
+      if (p.alive && !p.swallowedBy && p.ai?.roomHistory) {
+        const finalRoom = getRoomAt(p.x, p.y).name;
+        if (p.ai.roomHistory[p.ai.roomHistory.length - 1] !== finalRoom) {
+          p.ai.roomHistory.push(finalRoom);
+          if (p.ai.roomHistory.length > 12) p.ai.roomHistory.shift();
+        }
+        if (reason === 'body' && reporter && p.id === reporter.id && location && p.ai.roomHistory[p.ai.roomHistory.length - 1] !== location) {
+          p.ai.roomHistory.push(location);
+          if (p.ai.roomHistory.length > 12) p.ai.roomHistory.shift();
+        }
+      }
       // Official Pelican rule: anyone still inside a Pelican's stomach when meeting starts is digested!
       if (p.alive && p.swallowedBy) {
         const peli = this.players.find((pl) => pl.id === p.swallowedBy);
@@ -1563,6 +2003,7 @@ export class ManorGameEngine {
       p.ai.fleeAfterKillUntil = 0;
       p.ai.pendingChat = null;
       p.ai.heardSound = null;
+      p.ai.seenOutsideBody?.clear();
       if (p.ai.tactical) p.ai.tactical.action = null;
     }
     // Check win conditions immediately after Pelican belly digestion so dead 1v1s settle right away without a pointless tie meeting!
@@ -1575,8 +2016,11 @@ export class ManorGameEngine {
     this.phaseEndsAt = now + ALERT_BANNER_MS;
 
     const alive = this.players.filter((p) => p.alive);
-    const others = alive.filter((p) => p.id !== reporter.id);
-    const speakerQueue = [reporter.id, ...others.map((p) => p.id)];
+    const repIdx = alive.findIndex((p) => p.id === reporter.id);
+    const speakerQueue =
+      repIdx >= 0
+        ? [...alive.slice(repIdx), ...alive.slice(0, repIdx)].map((p) => p.id)
+        : alive.map((p) => p.id);
 
     this.meetingBrain.clearPrefetch();
     this.roundNumber = (this.roundNumber || 0) + 1;
@@ -1718,6 +2162,7 @@ export class ManorGameEngine {
       victim.diedRound = this.roundNumber || 1;
       victim.deathReason = '圆桌投票放逐';
       const isDodoWin = victim.role === 'dodo';
+      const willSettleNow = isDodoWin || this.isMatchAlreadyDecided();
       this.ejectResult = {
         ejected: true,
         victimId: victim.id,
@@ -1729,12 +2174,14 @@ export class ManorGameEngine {
         title: `${victim.name} 被放逐出庄园！`,
         subtitle: isDodoWin
           ? `🤡 完了！！${victim.name} 居然是【呆呆鸟】！全场被戏耍，呆呆鸟单人独赢！`
-          : '真实身份暂不公布，对局结束时统一揭晓…',
+          : willSettleNow
+            ? '胜负已定，即将揭晓全员真实身份…'
+            : '真实身份暂不公布，对局结束时统一揭晓…',
         voteTotals,
         voteBreakdown
       };
       this.phase = 'eject';
-      this.phaseEndsAt = now + EJECT_DURATION_MS;
+      this.phaseEndsAt = now + (willSettleNow && !isDodoWin ? 2200 : EJECT_DURATION_MS);
       recordRoundMemory(this, this.ejectResult);
       this.onEvent({ type: 'eject_result', result: this.ejectResult });
 
@@ -1810,7 +2257,11 @@ export class ManorGameEngine {
             p.lastEatAt = now - (PELICAN_EAT_COOLDOWN_SEC - duelCd) * 1000;
             // Reset per-round clues, sightings & detective flags so dead players from Round 1 NEVER leak into Round 2!
             p.clues = [];
-            p.hardClues = (p.hardClues || []).filter((c) => !c.target || livingNames.has(c.target));
+            p.hardClues = (p.hardClues || []).filter(
+              (c) =>
+                !/同屏亲眼看见两个|假冒我|冒充.*变形鸭|当面拔刀正法了|亲手刀掉了鹈鹕/.test(c.text) &&
+                (!c.target || livingNames.has(c.target))
+            );
             p.killedThisRound = false;
             p.inspectedThisRound = false;
             p.morph = null;
@@ -1821,8 +2272,11 @@ export class ManorGameEngine {
             p.ai.sightings = [];
             p.ai.roomHistory = ['红毯宴会厅'];
             p.ai.coTravelCounts = new Map();
-            p.ai.coTravelCleared = new Set();
+            p.ai.coTravelSegment = new Map();
             p.ai.chattedWithAt = new Map();
+            p.ai.spottedFakeOf = new Set();
+            p.ai.lastTwinAlertAt = 0;
+            p.ai.closeContacts = [];
             p.ai.lastRoamIntent = '';
             p.ai.nextTaskAt = now + 8000 + i * 2500;
             // A round is one roam + its meeting: refresh the coach whisper and drop last round's order.
@@ -1861,13 +2315,24 @@ export class ManorGameEngine {
 
     for (const p of this.players) {
       if (p.morph && now >= p.morph.expiresAt) {
+        const fromName = p.morph.name;
         p.morph = null;
+        if (p.alive && !p.swallowedBy) {
+          const rm = getRoomAt(p.x, p.y).name;
+          this.recordInstantWitnesses('morph_revert', p, null, p.x, p.y, rm, now, {
+            fromName,
+            toName: p.name
+          });
+        }
       }
       if (!p.alive) {
         if (ROLES[p.role].faction === 'goose') {
           this.stepGhostTasks(p, dt, now);
         }
         continue;
+      }
+      if (p.role === 'morphling' && !p.swallowedBy) {
+        this.updateMorphMemory(p, dt, now);
       }
       // Swallowed players stay safely inside the living Pelican's belly until meeting or Pelican death!
       if (p.swallowedBy) {
@@ -2063,6 +2528,27 @@ export class ManorGameEngine {
       .catch(() => {
         if (this.meeting) this.meeting.votingBusy = false;
       });
+  }
+
+  isMatchAlreadyDecided() {
+    const isFree = (p) => p.alive && !p.swallowedBy;
+    const alivePelicans = this.players.filter((p) => isFree(p) && p.role === 'pelican');
+    const aliveDucks = this.players.filter((p) => isFree(p) && isDuckRole(p.role)).length;
+    const aliveGeese = this.players.filter((p) => isFree(p) && ROLES[p.role].faction === 'goose').length;
+    const aliveNonDucks = this.players.filter((p) => isFree(p) && !isDuckRole(p.role)).length;
+    const aliveSheriff = this.players.some((p) => isFree(p) && p.role === 'sheriff');
+    if (alivePelicans.length > 0) {
+      const otherFree = this.players.filter((p) => isFree(p) && p.role !== 'pelican').length;
+      if (otherFree === 0) return true;
+      if (aliveDucks === 0 && !aliveSheriff && otherFree <= alivePelicans.length) return true;
+    }
+    if (aliveDucks === 0 && alivePelicans.length === 0 && aliveGeese > 0) return true;
+    if (aliveGeese === 0 && aliveDucks > 0 && alivePelicans.length === 0) return true;
+    const combatCounterAlive = aliveSheriff || alivePelicans.length > 0;
+    const duelContinues = aliveDucks === aliveNonDucks && combatCounterAlive;
+    if (aliveDucks > 0 && aliveDucks >= aliveNonDucks && !duelContinues) return true;
+    if (aliveGeese === 0 && aliveDucks === 0 && alivePelicans.length === 0) return true;
+    return false;
   }
 
   checkWinConditions(now) {
@@ -2494,6 +2980,7 @@ export class ManorGameEngine {
             doorLockCd: Number(doorLockCdLeft.toFixed(1)),
             morphCd: Number(morphCdLeft.toFixed(1)),
             morphSampleName: me.morphSample?.name || '',
+            morphRememberedNames: me.role === 'morphling' ? this.getRememberedMorphTargets(me).map((m) => m.name) : [],
             morphedAs: me.morph && now < me.morph.expiresAt ? me.morph.name : '',
             morphedLeftSec: me.morph && now < me.morph.expiresAt ? Math.max(1, Math.ceil((me.morph.expiresAt - now) / 1000)) : 0,
             inspectCd: Number(inspectCdLeft.toFixed(1)),

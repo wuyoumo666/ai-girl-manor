@@ -10,6 +10,7 @@ import {
 } from '../shared/manorMap.js';
 import {
   isDuckRole,
+  KILL_COOLDOWN_SEC,
   KILL_RANGE,
   OPENING_KILL_LOCK_SEC,
   PLAYER_RADIUS,
@@ -19,7 +20,7 @@ import {
   TASK_RANGE,
   VENT_RANGE
 } from '../shared/protocol.js';
-import { getKillWitnesses, isSafeDuckKill, isSafeDuckVent } from './aiMemory.js';
+import { getKillWitnesses, isMorphSpotSafe, isSafeDuckKill, isSafeDuckVent } from './aiMemory.js';
 import { stepAIRoamChat } from './aiRoamChat.js';
 import {
   detectTacticalTrigger,
@@ -29,12 +30,12 @@ import { canPlayerSeePoint, dist2D, isSegmentClear } from './physics.js';
 
 const WP_MAP = new Map(WAYPOINTS.map((w) => [w.id, w]));
 
-function nearestWaypoint(x, y) {
+function nearestWaypoint(x, y, closedDoors = []) {
   let best = WAYPOINTS[0];
   let bestScore = Infinity;
   for (const wp of WAYPOINTS) {
     const d = dist2D(x, y, wp.x, wp.y);
-    const clear = isSegmentClear(x, y, wp.x, wp.y, PLAYER_RADIUS * 0.6, true);
+    const clear = isSegmentClear(x, y, wp.x, wp.y, PLAYER_RADIUS * 0.6, true, closedDoors);
     const score = clear ? d : d + 450;
     if (score < bestScore) {
       bestScore = score;
@@ -44,13 +45,18 @@ function nearestWaypoint(x, y) {
   return best;
 }
 
-export function findPath2D(fx, fy, tx, ty) {
-  if (isSegmentClear(fx, fy, tx, ty, PLAYER_RADIUS * 0.7, true)) {
+export function findPath2D(fx, fy, tx, ty, closedDoors = []) {
+  if (isSegmentClear(fx, fy, tx, ty, PLAYER_RADIUS * 0.7, true, closedDoors)) {
     return [{ x: tx, y: ty }];
   }
-  const start = nearestWaypoint(fx, fy);
-  const goal = nearestWaypoint(tx, ty);
-  if (start.id === goal.id) return [{ x: goal.x, y: goal.y }, { x: tx, y: ty }];
+  const start = nearestWaypoint(fx, fy, closedDoors);
+  const goal = nearestWaypoint(tx, ty, closedDoors);
+  if (start.id === goal.id) {
+    if (closedDoors.length && !isSegmentClear(goal.x, goal.y, tx, ty, PLAYER_RADIUS * 0.6, true, closedDoors)) {
+      return [];
+    }
+    return [{ x: goal.x, y: goal.y }, { x: tx, y: ty }];
+  }
 
   const dist = new Map([[start.id, 0]]);
   const prev = new Map();
@@ -73,6 +79,10 @@ export function findPath2D(fx, fy, tx, ty) {
     for (const nbId of node.neighbors) {
       if (!unvisited.has(nbId)) continue;
       const nb = WP_MAP.get(nbId);
+      // Respect locked manor doors so AIs detour around closed iron bars instead of head-butting them!
+      if (closedDoors.length && !isSegmentClear(node.x, node.y, nb.x, nb.y, PLAYER_RADIUS * 0.5, true, closedDoors)) {
+        continue;
+      }
       const alt = best + dist2D(node.x, node.y, nb.x, nb.y);
       if (alt < (dist.get(nbId) ?? Infinity)) {
         dist.set(nbId, alt);
@@ -81,6 +91,7 @@ export function findPath2D(fx, fy, tx, ty) {
     }
   }
 
+  if (!prev.has(goal.id)) return [];
   const chain = [];
   let c = goal.id;
   while (c) {
@@ -92,7 +103,7 @@ export function findPath2D(fx, fy, tx, ty) {
   chain.push({ x: tx, y: ty });
   while (
     chain.length > 1 &&
-    isSegmentClear(fx, fy, chain[1].x, chain[1].y, PLAYER_RADIUS * 0.7, true)
+    isSegmentClear(fx, fy, chain[1].x, chain[1].y, PLAYER_RADIUS * 0.7, true, closedDoors)
   ) {
     chain.shift();
   }
@@ -105,8 +116,24 @@ function getRoomAnchor(roomName) {
   return ROOM_ANCHORS[rm.name] || { x: rm.x + rm.w * 0.5, y: rm.y + rm.h * 0.5 };
 }
 
+function getPerceivedClosedDoors(player, engine, now) {
+  const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(now) : [];
+  if (!closedDoors.length) return [];
+  return closedDoors.filter((d) => {
+    const cx = d.x + d.w / 2;
+    const cy = d.y + d.h / 2;
+    return (
+      dist2D(player.x, player.y, cx, cy) <= 360 ||
+      canPlayerSeePoint(player, cx, cy, engine.lightsOut)
+    );
+  });
+}
+
 function moveAlongPath(player, tx, ty, engine, dt, now, speedMult = 1) {
   const ai = player.ai;
+  const visibleClosedDoors = getPerceivedClosedDoors(player, engine, now);
+  const doorKey = visibleClosedDoors.map((d) => d.id).join(',');
+  const doorsChanged = doorKey !== (ai.lastDoorKey || '');
   const moved = !ai.goal || dist2D(ai.goal.x, ai.goal.y, tx, ty) > 48;
   let stuck = false;
   if (now - ai.lastStuckAt > 1400) {
@@ -115,10 +142,34 @@ function moveAlongPath(player, tx, ty, engine, dt, now, speedMult = 1) {
     ai.lastStuckAt = now;
   }
 
-  if (!ai.path.length || moved || stuck) {
+  // Also check if the immediate next segment is now blocked by a newly slammed door!
+  const nextSegBlocked =
+    visibleClosedDoors.length > 0 &&
+    ai.path.length > 0 &&
+    !isSegmentClear(player.x, player.y, ai.path[0].x, ai.path[0].y, PLAYER_RADIUS * 0.5, true, visibleClosedDoors);
+
+  if (!ai.path.length || moved || stuck || doorsChanged || nextSegBlocked) {
     ai.goal = { x: tx, y: ty };
-    ai.path = findPath2D(player.x, player.y, tx, ty);
+    ai.lastDoorKey = doorKey;
+    ai.path = findPath2D(player.x, player.y, tx, ty, visibleClosedDoors);
+    if ((doorsChanged || nextSegBlocked) && visibleClosedDoors.length > 0) {
+      if (ai.path.length > 0 && nextSegBlocked) {
+        player.statusText = '🚪 门被锁住了！立刻改道绕行';
+        if (!ai.lastDoorReactAt || now - ai.lastDoorReactAt > 8000) {
+          ai.lastDoorReactAt = now;
+          engine.setPlayerBubble?.(player, '🚪 门被锁了，绕路走！', now, 2800);
+        }
+      } else if (!ai.path.length) {
+        player.statusText = '🔒 门被锁死了，先戒备等开锁';
+        if (!ai.lastDoorReactAt || now - ai.lastDoorReactAt > 8000) {
+          ai.lastDoorReactAt = now;
+          engine.setPlayerBubble?.(player, '🔒 门被反锁了！', now, 3000);
+        }
+        return false;
+      }
+    }
   }
+  if (!ai.path.length) return false;
   while (ai.path.length > 1 && dist2D(player.x, player.y, ai.path[0].x, ai.path[0].y) < 28) {
     ai.path.shift();
   }
@@ -129,6 +180,25 @@ function moveAlongPath(player, tx, ty, engine, dt, now, speedMult = 1) {
   if (d < 14) return false;
   engine.movePlayer(player, (dx / d) * PLAYER_SPEED * speedMult, (dy / d) * PLAYER_SPEED * speedMult, dt, now);
   return true;
+}
+
+function recordSharedMovement(player, other, seenName, room, previous, now) {
+  const prior = previous?.get(other.id);
+  let steps = 0;
+  if (prior?.name === seenName && now - prior.at <= 2000) {
+    const dx = player.x - prior.x, dy = player.y - prior.y;
+    const ox = other.x - prior.otherX, oy = other.y - prior.otherY;
+    if (Math.hypot(dx, dy) >= PLAYER_RADIUS && Math.hypot(ox, oy) >= PLAYER_RADIUS && dx * ox + dy * oy > 0) {
+      steps = prior.steps + 1;
+    }
+  }
+  player.ai.coTravelSegment.set(other.id, { name: seenName, x: player.x, y: player.y, otherX: other.x, otherY: other.y, at: now, steps });
+  const best = player.ai.coTravelCounts.get(seenName) || 0;
+  if (steps <= best) return;
+  player.ai.coTravelCounts.set(seenName, steps);
+  if (steps === 4 && ROLES[player.role].faction === 'goose') {
+    player.addClue(`我在${room}与${seenName}同行过一段，分开后的路线未知`, seenName, -14, now);
+  }
 }
 
 export function updateWitnessLog(player, engine, now) {
@@ -144,24 +214,161 @@ export function updateWitnessLog(player, engine, now) {
     if (ai.roomHistory.length > 12) ai.roomHistory.shift();
   }
   if (!ai.coTravelCounts) ai.coTravelCounts = new Map();
-  if (!ai.coTravelCleared) ai.coTravelCleared = new Set();
+  if (!ai.spottedFakeOf) ai.spottedFakeOf = new Set();
+  if (!ai.lastSightingReal) ai.lastSightingReal = new Map();
+  if (!ai.closeContacts) ai.closeContacts = [];
+  ai.closeContacts = ai.closeContacts.filter((c) => now - c.at <= 5000);
+  const previous = ai.coTravelSegment;
+  ai.coTravelSegment = new Map();
 
+  // First pass: gather everyone currently in direct vision so we can spot simultaneous twins / own double!
+  const visibleEntries = [];
+  const nameCounts = new Map();
   for (const other of engine.players) {
     if (!other.alive || other.swallowedBy || other.id === player.id) continue;
     if (!canPlayerSeePoint(player, other.x, other.y, engine.lightsOut, closedDoors)) continue;
-
-    // Morphling disguise fools normal roam sightings too!
     const disp = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(other, now) : { name: other.name };
     const seenName = disp.name;
     const rName = getRoomAt(other.x, other.y).name;
-    // Track sustained co-travel so paired players genuinely remember walking together as mutual alibi!
-    if (dist2D(player.x, player.y, other.x, other.y) <= 270) {
-      const cnt = (ai.coTravelCounts.get(seenName) || 0) + 1;
-      ai.coTravelCounts.set(seenName, cnt);
-      if (cnt === 4 && !ai.coTravelCleared.has(seenName) && ROLES[player.role].faction === 'goose') {
-        ai.coTravelCleared.add(seenName);
-        player.addClue(`本轮与 ${seenName} 长时间同行互保（在 ${rName} 等处一直一起走）`, seenName, -14, now);
+    visibleEntries.push({ other, seenName, rName });
+    nameCounts.set(seenName, (nameCounts.get(seenName) || 0) + 1);
+  }
+
+  // Real-time Morphling awareness: seeing two identical people at once OR seeing your own double!
+  if (!isDuckRole(player.role)) {
+    for (const [seenName, cnt] of nameCounts.entries()) {
+      if (cnt >= 2 && !ai.spottedFakeOf.has(seenName)) {
+        ai.spottedFakeOf.add(seenName);
+        const twins = visibleEntries.filter((v) => v.seenName === seenName);
+        const twinRoom = twins[0]?.rName || myRoom;
+        player.addClue(
+          `🚨 在「${twinRoom}」同屏亲眼看见两个【${seenName}】！场上确定有变形鸭冒充${seenName}，别盲投${seenName}！`,
+          null,
+          0,
+          now,
+          true
+        );
+        player.lastThought = `😱 怎么同时出现两个 ${seenName}？！场上肯定有变形鸭在冒充 ${seenName}！`;
+        const curSc = player.suspectScores.get(seenName) || 0;
+        if (curSc > 0) player.suspectScores.set(seenName, Math.max(0, curSc - 45));
+
+        // Fair 1st-person deduction: if we were ALREADY walking with one of the two, the sudden newcomer is 100% the fake!
+        const prevSeen = ai.lastSightingReal.get(seenName);
+        const knownReal = twins.find(
+          (t) =>
+            previous?.has(t.other.id) ||
+            (prevSeen && prevSeen.realId === t.other.id && now - prevSeen.at <= 3000)
+        );
+        const imposter =
+          knownReal && twins.filter((t) => t.other.id !== knownReal.other.id).length === 1
+            ? twins.find((t) => t.other.id !== knownReal.other.id)
+            : null;
+
+        let bubble = `😱 怎么同时有两个${seenName}！有变形鸭！`;
+        if (ai.tactical && !ai.tactical.fromWhisper) {
+          if (player.role === 'sheriff') {
+            if (imposter && engine.canPlayerKill?.(player, now)) {
+              ai.tactical.action = 'strike';
+              ai.tactical.targetId = imposter.other.id;
+              ai.tactical.targetName = seenName;
+              ai.tactical.expiresAt = now + 9000;
+              bubble = `⚔️ 你跟我一路同行，对面那个后来的假${seenName}站住！`;
+            } else {
+              ai.tactical.action = 'follow';
+              ai.tactical.targetId = twins[0].other.id;
+              ai.tactical.minDist = 155;
+              ai.tactical.statusText = `👀 盯紧两个${seenName}，等变形鸭现原形立刻拔刀！`;
+              ai.tactical.expiresAt = now + 10000;
+              bubble = `👀 两个${seenName}！别乱跑，等假货现原形我就拔刀！`;
+            }
+          } else {
+            const threat = imposter || twins[0];
+            ai.tactical.action = 'avoid';
+            ai.tactical.targetId = threat.other.id;
+            ai.tactical.statusText = `🏃 撞见两个${seenName}，先拉开距离防变形鸭！`;
+            ai.tactical.expiresAt = now + 5500;
+            bubble = `😱 两个${seenName}！有变形鸭快撤！`;
+          }
+        }
+        if (!ai.lastTwinAlertAt || now - ai.lastTwinAlertAt > 7000) {
+          ai.lastTwinAlertAt = now;
+          engine.setPlayerBubble?.(player, bubble, now, 4200);
+        }
       }
+    }
+  }
+
+  for (const { other, seenName, rName } of visibleEntries) {
+    // Seeing someone wearing YOUR OWN face is 100% proof a Morphling is framing you!
+    if (seenName === player.name) {
+      if (!isDuckRole(player.role) && !ai.spottedFakeOf.has(player.name)) {
+        ai.spottedFakeOf.add(player.name);
+        player.addClue(
+          `🚨 在「${rName}」亲眼撞见假冒我(${player.name})的变形鸭！场上确定有变形鸭顶着我的脸，谁说见我作案都是在嫁祸！`,
+          null,
+          0,
+          now,
+          true
+        );
+        player.lastThought = `😱 居然有人变身成我的样子(${player.name})！快记下来防背锅！`;
+        let ownBubble = `😱 怎么有个假${player.name}！场上有变形鸭！`;
+        if (ai.tactical && !ai.tactical.fromWhisper) {
+          if (player.role === 'sheriff' && engine.canPlayerKill?.(player, now)) {
+            ai.tactical.action = 'strike';
+            ai.tactical.targetId = other.id;
+            ai.tactical.targetName = `假${player.name}`;
+            ai.tactical.expiresAt = now + 9000;
+            ownBubble = `⚔️ 居然敢顶我的脸！当场拔刀正法！`;
+          } else {
+            ai.tactical.action = 'avoid';
+            ai.tactical.targetId = other.id;
+            ai.tactical.statusText = `🏃 有人顶着我的脸！远离假${player.name}！`;
+            ai.tactical.expiresAt = now + 6000;
+            ownBubble = `😱 有人顶着我的脸！是变形鸭快跑！`;
+          }
+        }
+        if (!ai.lastTwinAlertAt || now - ai.lastTwinAlertAt > 7000) {
+          ai.lastTwinAlertAt = now;
+          engine.setPlayerBubble?.(player, ownBubble, now, 4500);
+        }
+      }
+      continue;
+    }
+
+    // Detect impossible cross-map clone sighting (two distinct real bodies displaying the same seat within 6s!)
+    const prevReal = ai.lastSightingReal.get(seenName);
+    if (
+      !isDuckRole(player.role) &&
+      prevReal &&
+      prevReal.realId !== other.id &&
+      now - prevReal.at <= 6500 &&
+      dist2D(prevReal.x, prevReal.y, other.x, other.y) > (now - prevReal.at) * 0.26 + 340 &&
+      !ai.spottedFakeOf.has(seenName)
+    ) {
+      ai.spottedFakeOf.add(seenName);
+      player.addClue(
+        `🚨 刚在${prevReal.room}见过${seenName}，转眼又在${rName}撞见${seenName}！场上疑似有变形鸭冒充${seenName}！`,
+        null,
+        0,
+        now,
+        true
+      );
+      player.lastThought = `🤨 刚在${prevReal.room}见${seenName}，怎么${rName}也有个${seenName}？肯定有变形鸭！`;
+      if (!ai.lastTwinAlertAt || now - ai.lastTwinAlertAt > 7000) {
+        ai.lastTwinAlertAt = now;
+        engine.setPlayerBubble?.(player, `🤨 刚在${prevReal.room}见${seenName}，这怎么又有？`, now, 4200);
+      }
+    }
+    ai.lastSightingReal.set(seenName, { realId: other.id, room: rName, x: other.x, y: other.y, at: now });
+    // Fair 1st-person close contact log (used if a bomb arms 1.8s later on this player!)
+    if (dist2D(player.x, player.y, other.x, other.y) <= 170) {
+      ai.closeContacts.push({ name: seenName, at: now });
+      if (ai.closeContacts.length > 10) ai.closeContacts.shift();
+    }
+
+    // Track sustained co-travel so paired players genuinely remember walking together as mutual alibi!
+    if (rName === myRoom && dist2D(player.x, player.y, other.x, other.y) <= 270) {
+      recordSharedMovement(player, other, seenName, rName, previous, now);
     }
     // Record timestamped room sighting for automatic Round-Table lie detection!
     if (!ai.sightings) ai.sightings = [];
@@ -170,23 +377,56 @@ export function updateWitnessLog(player, engine, now) {
       ai.sightings.push({ name: seenName, room: rName, at: now });
       if (ai.sightings.length > 24) ai.sightings.shift();
     }
-    if (other.lastVentedAt > 0 && other.lastVentedAt > now - 3500) {
+    if (other.lastVentedAt > 0 && other.lastVentedAt > now - 450) {
       // Duck teammates NEVER treat their own partner venting as an enemy hard clue!
+      // Tight 450ms hatch-closing window prevents latecomers arriving 2–3s later from getting phantom vent catches!
       if (isDuckRole(player.role) && isDuckRole(other.role)) continue;
       player.addClue(`亲眼看见 ${seenName} 在 ${rName} 钻地下密道（实锤坏鸭）`, seenName, 95, now);
       continue;
     }
 
     const nearBody = engine.bodies.find((b) => dist2D(other.x, other.y, b.x, b.y) < 190);
+    if (!ai.seenOutsideBody) ai.seenOutsideBody = new Set();
+    for (const b of engine.bodies) {
+      if (dist2D(other.x, other.y, b.x, b.y) >= 200) {
+        ai.seenOutsideBody.add(`${other.id}:${b.id}`);
+      }
+    }
     if (nearBody) {
       if (isDuckRole(player.role) && isDuckRole(other.role)) continue;
+      // Never tell the killer themselves (or an eyewitness who just watched the kill happen!) that they "stumbled on the corpse together"!
+      const alreadyKnowsKill =
+        nearBody.killerId === player.id ||
+        (player.hardClues || []).some(
+          (c) =>
+            c.text.includes(nearBody.victimName) &&
+            /当面拔刀正法了|当面杀了|一刀杀了|亲手刀杀|亲手刀掉了/.test(c.text)
+        );
+      if (alreadyKnowsKill) continue;
+      // Distinguish "we walked in TOGETHER and discovered the body together" from "caught someone already hovering over the body"!
+      // Only use active/recent co-travel segments (NOT whole-round coTravelCounts, so an ex-buddy who split off & killed is still caught!).
+      const wasWalkingTogether =
+        (ai.coTravelSegment?.get(other.id)?.steps || 0) >= 1 ||
+        (previous?.get(other.id)?.steps || 0) >= 1;
+      const sawArriveFromOutside = ai.seenOutsideBody.has(`${other.id}:${nearBody.id}`);
+      const cameTogether =
+        dist2D(player.x, player.y, other.x, other.y) <= 240 && (wasWalkingTogether || sawArriveFromOutside);
+
+      if (cameTogether) {
+        player.addClue(
+          `在 ${nearBody.roomName} 和 ${seenName} 一起走过来共同发现了 ${nearBody.victimName} 倒地（${seenName}是跟我一起赶到现场的，不是先守在尸体旁的凶手）`,
+          seenName,
+          -8,
+          now
+        );
+        continue;
+      }
       // Suspicious clue for Round-Table discussion, NOT hard kill proof (could be an innocent Goose walking up to report!)
-      player.addClue(
-        `在 ${rName} 撞见 ${seenName} 站在 ${nearBody.victimName} 倒地现场旁边！`,
-        seenName,
-        40,
-        now
-      );
+      const locText =
+        rName === nearBody.roomName
+          ? `在 ${nearBody.roomName} 撞见 ${seenName} 已经站在 ${nearBody.victimName} 倒地现场旁边！`
+          : `在 ${rName} 靠近 ${nearBody.roomName} 门口撞见 ${seenName} 站在 ${nearBody.victimName}（倒在${nearBody.roomName}）旁边！`;
+      player.addClue(locText, seenName, 40, now);
       continue;
     }
 
@@ -197,6 +437,24 @@ export function updateWitnessLog(player, engine, now) {
       player.addClue(`在 ${rName} 碰见过 ${seenName}`, seenName, 0, now);
     }
   }
+}
+
+function shouldBreakFollowCycle(player, engine, now) {
+  let cur = player;
+  const seen = new Set([player.id]);
+  let minId = player.id;
+  for (let i = 0; i < 6; i++) {
+    const tac = cur?.ai?.tactical;
+    if (!tac || tac.action !== 'follow' || !tac.targetId || now >= (tac.expiresAt || 0)) return false;
+    const next = engine.players.find((p) => p.id === tac.targetId && p.alive && !p.swallowedBy);
+    if (!next) return false;
+    if (next.id === player.id) return player.id === minId;
+    if (seen.has(next.id)) return false;
+    seen.add(next.id);
+    if (next.id < minId) minId = next.id;
+    cur = next;
+  }
+  return false;
 }
 
 function executeTacticalOrder(player, engine, dt, now) {
@@ -275,13 +533,27 @@ function executeTacticalOrder(player, engine, dt, now) {
   }
 
   if (tac.action === 'morph' && player.role === 'morphling') {
-    if (engine.canMorph(player, now)) {
-      engine.activateMorph(player, now);
-      tac.action = null;
+    const preferredId = tac.targetId || null;
+    if (engine.canMorph(player, now, preferredId)) {
+      if (isMorphSpotSafe(player, engine, now)) {
+        engine.activateMorph(player, now, preferredId);
+        tac.action = null;
+        return true;
+      }
+      // NEVER morph right in front of witnesses! Duck into a quieter adjacent room first!
+      const curRoom = getRoomAt(player.x, player.y).name;
+      const quietRm =
+        ROOMS.find((r) => r.name !== curRoom && r.id !== 'dining' && r.id !== 'electrical') ||
+        ROOMS.find((r) => r.name !== curRoom) ||
+        ROOMS[0];
+      const anchor = getRoomAnchor(quietRm.name);
+      player.statusText = `🎭 避开视线去${quietRm.name}隐蔽变身`;
+      player.lastThought = '⚠️ 眼前有人盯着不能当面变身，先找个无人的角落再变！';
+      moveAlongPath(player, anchor.x, anchor.y, engine, dt, now, 1.04);
       return true;
     }
     const sampleTgt =
-      (tac.targetId && engine.players.find((p) => p.id === tac.targetId && p.alive && !p.swallowedBy && !isDuckRole(p.role))) ||
+      (preferredId && engine.players.find((p) => p.id === preferredId && p.alive && !p.swallowedBy && !isDuckRole(p.role))) ||
       engine.players
         .filter((p) => p.alive && !p.swallowedBy && p.id !== player.id && !isDuckRole(p.role))
         .sort((a, b) => dist2D(player.x, player.y, a.x, a.y) - dist2D(player.x, player.y, b.x, b.y))[0];
@@ -289,13 +561,10 @@ function executeTacticalOrder(player, engine, dt, now) {
       tac.action = null;
       return false;
     }
-    player.statusText = `🧪 贴近采样 ${sampleTgt.name}`;
-    if (dist2D(player.x, player.y, sampleTgt.x, sampleTgt.y) <= 120) {
-      if (engine.sampleForMorph(player, sampleTgt, now)) engine.activateMorph(player, now);
-      tac.action = null;
-      return true;
+    player.statusText = `🧠 靠近 ${sampleTgt.name} 记住样貌`;
+    if (dist2D(player.x, player.y, sampleTgt.x, sampleTgt.y) > 165) {
+      moveAlongPath(player, sampleTgt.x, sampleTgt.y, engine, dt, now, 1.02);
     }
-    moveAlongPath(player, sampleTgt.x, sampleTgt.y, engine, dt, now, 1.03);
     return true;
   }
 
@@ -366,8 +635,27 @@ function executeTacticalOrder(player, engine, dt, now) {
   }
 
   if (tac.action === 'pelican_eat' && player.role === 'pelican' && engine.canPelicanEat(player, now)) {
+    const freeOthers = engine.players.filter((o) => o.alive && !o.swallowedBy && o.id !== player.id).length;
+    const safeEat = freeOthers <= 2 || getKillWitnesses(player, target, engine, now).length === 0;
+    if (!safeEat) {
+      if (tac.fromWhisper) {
+        player.statusText = `🦅 尾随 ${target.name} 等待落单吞噬`;
+        if (dist2D(player.x, player.y, target.x, target.y) > 170) {
+          moveAlongPath(player, target.x, target.y, engine, dt, now, 0.96);
+        }
+        return true;
+      }
+      tac.action = null;
+      player.statusText = '🦅 附近有目击者，忍住不张嘴';
+      player.lastThought = `⚠️ ${target.name} 旁边有目击者，绝不当面吞人暴露鹈鹕身份！`;
+      return false;
+    }
     player.statusText = `🦅 张嘴冲向 ${target.name} 吞噬`;
     if (dist2D(player.x, player.y, target.x, target.y) <= KILL_RANGE - 6) {
+      if (!tac.fromWhisper && freeOthers > 2 && getKillWitnesses(player, target, engine, now).length > 0) {
+        tac.action = null;
+        return false;
+      }
       engine.pelicanSwallow(player, target, now);
       tac.action = null;
       return true;
@@ -381,11 +669,8 @@ function executeTacticalOrder(player, engine, dt, now) {
       engine.triggerDoorLock(player, now);
       tac.action = 'strike';
     }
-    if (player.role === 'morphling' && engine.canMorph(player, now) && dist2D(player.x, player.y, target.x, target.y) < 250) {
-      engine.activateMorph(player, now);
-    }
-    // Only apply automatic abort for non-LLM local fallback orders; if a real LLM explicitly chose to strike (even risky!), honor the AI's own decision!
-    if (isDuckRole(player.role) && tac.source !== 'llm' && !isSafeDuckKill(player, target, engine, now)) {
+    // Live arrival witness guard: even if an LLM started chasing an isolated prey 2s ago, abort if witnesses just walked in!
+    if (isDuckRole(player.role) && !isSafeDuckKill(player, target, engine, now)) {
       // A coach's "find a chance" order means waiting for the witnesses to leave, not dropping the order.
       if (tac.fromWhisper) {
         player.statusText = `👀 尾随 ${target.name} 等待落单`;
@@ -399,7 +684,8 @@ function executeTacticalOrder(player, engine, dt, now) {
       player.lastThought = `⚠️ ${target.name} 旁边有目击者，暂不硬刀，假装路过！`;
       return false;
     }
-    player.statusText = player.role === 'demolitionist' ? `💣 贴近给 ${target.name} 埋定时炸弹` : `🔪 贴近锁定 ${target.name}`;
+    const dispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    player.statusText = player.role === 'demolitionist' ? `💣 贴近给 ${dispTarget} 埋定时炸弹` : `🔪 贴近锁定 ${dispTarget}`;
     if (dist2D(player.x, player.y, target.x, target.y) <= KILL_RANGE - 6) {
       const ok = engine.tryKill(player, target, now);
       if (ok && isDuckRole(player.role)) player.ai.fleeAfterKillUntil = now + 6000;
@@ -411,15 +697,23 @@ function executeTacticalOrder(player, engine, dt, now) {
   }
 
   if (tac.action === 'follow') {
-    player.statusText = tac.statusText || `🤝 与 ${target.name} 结伴同行`;
-    if (dist2D(player.x, player.y, target.x, target.y) > 78) {
+    if (shouldBreakFollowCycle(player, engine, now)) {
+      tac.action = null;
+      tac.statusText = '';
+      tac.minDist = 0;
+      return false;
+    }
+    const dispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    player.statusText = tac.statusText || `🤝 与 ${dispTarget} 结伴同行`;
+    if (dist2D(player.x, player.y, target.x, target.y) > (tac.minDist || 78)) {
       moveAlongPath(player, target.x, target.y, engine, dt, now, 0.98);
     }
     return true;
   }
 
   if (tac.action === 'avoid') {
-    player.statusText = tac.statusText || `🏃 主动远离 ${target.name}`;
+    const dispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    player.statusText = tac.statusText || `🏃 主动远离 ${dispTarget}`;
     const curRoom = getRoomAt(player.x, player.y).name;
     const candidates = ROOMS.filter((r) => r.name !== curRoom);
     const farRoom = candidates.reduce((best, r) => {
@@ -449,7 +743,9 @@ export function stepAIRoam(player, engine, dt, now) {
       .sort((a, b) => dist2D(player.x, player.y, a.x, a.y) - dist2D(player.x, player.y, b.x, b.y));
     const nonMate = isDuckRole(player.role) ? candidates.filter((o) => !isDuckRole(o.role)) : candidates;
     const freshTarget = nonMate.find(
-      (o) => o.id !== player.bomb.prevHolderId && dist2D(player.x, player.y, o.x, o.y) < 460
+      (o) =>
+        o.id !== player.bomb.prevHolderId &&
+        (secLeft > 3 ? dist2D(player.x, player.y, o.x, o.y) < 920 : dist2D(player.x, player.y, o.x, o.y) < 420)
     );
     const victim = freshTarget || nonMate[0] || candidates[0];
     if (victim) {
@@ -463,22 +759,79 @@ export function stepAIRoam(player, engine, dt, now) {
     }
   }
 
-  // 0.2 Bomb Escape Reflex: ONLY players who personally planted or passed a bomb know who carries it and sprint away!
-  // Bystanders CANNOT see bombs on others until a bomb is actually passed onto them!
-  const bombThreat =
-    ai.fleeBombUntil && now < ai.fleeBombUntil
-      ? engine.players.find((o) => o.id === ai.fleeBombFromId && o.alive && !o.swallowedBy && o.bomb)
-      : null;
+  // 0.2 Bomb Escape Reflex:
+  // (a) Planter / passer / witness of bomb handoff sprints away while bomb carrier is nearby (<= 520px);
+  // (b) Duck teammates legally see armed bombs and flee (<= 380px);
+  // (c) Nearby bystanders within clear sight & close hearing (<= 280px) hear the ticking bomb and scatter!
+  const closedDoorsNow = engine.getClosedDoors ? engine.getClosedDoors(now) : [];
+  let bombThreat = null;
+  let fleeSpeed = 1.14;
+  let fleeLabel = '';
+  if (!player.bomb) {
+    if (ai.fleeBombUntil && now < ai.fleeBombUntil) {
+      const known = engine.players.find(
+        (o) => o.id === ai.fleeBombFromId && o.alive && !o.swallowedBy && o.bomb && dist2D(player.x, player.y, o.x, o.y) <= 540
+      );
+      if (known) {
+        bombThreat = known;
+        fleeSpeed = 1.14;
+        fleeLabel = `🏃 刚甩掉炸弹，全速远离 ${known.name}！`;
+      }
+    }
+    if (!bombThreat) {
+      const armedCarriers = engine.players
+        .filter((o) => o.alive && !o.swallowedBy && o.id !== player.id && o.bomb && now >= o.bomb.armedAt)
+        .sort((a, b) => dist2D(player.x, player.y, a.x, a.y) - dist2D(player.x, player.y, b.x, b.y));
+      for (const carrier of armedCarriers) {
+        const d = dist2D(player.x, player.y, carrier.x, carrier.y);
+        const canSee = canPlayerSeePoint(player, carrier.x, carrier.y, engine.lightsOut, closedDoorsNow);
+        if (isDuckRole(player.role) && d <= 380 && canSee) {
+          bombThreat = carrier;
+          fleeSpeed = 1.14;
+          fleeLabel = `🏃 看见定时炸弹，火速远离 ${carrier.name}！`;
+          break;
+        }
+        if (d <= 280 && canSee) {
+          bombThreat = carrier;
+          fleeSpeed = 1.06;
+          fleeLabel = `😱 听见 ${carrier.name} 身上炸弹滴答响，快跑！`;
+          ai.fleeBombFromId = carrier.id;
+          ai.fleeBombUntil = Math.min(carrier.bomb.explodesAt, now + 4500);
+          if (!ai.lastBombPanicAt || now - ai.lastBombPanicAt > 5000) {
+            ai.lastBombPanicAt = now;
+            engine.setPlayerBubble?.(player, `😱 有炸弹在响！快跑！`, now, 3000);
+          }
+          break;
+        }
+      }
+    }
+  }
   if (bombThreat && !player.bomb) {
-    const safeRoom = [...ROOMS]
-      .sort((a, b) => {
-        const aa = getRoomAnchor(a.name);
-        const bb = getRoomAnchor(b.name);
-        return dist2D(bombThreat.x, bombThreat.y, bb.x, bb.y) - dist2D(bombThreat.x, bombThreat.y, aa.x, aa.y);
-      })[0];
-    const escapePt = getRoomAnchor(safeRoom.name);
-    player.statusText = `🏃 刚甩掉炸弹，全速远离 ${bombThreat.name}！`;
-    moveAlongPath(player, escapePt.x, escapePt.y, engine, dt, now, 1.07);
+    const perceivedDoors = getPerceivedClosedDoors(player, engine, now);
+    const awayX = player.x - bombThreat.x;
+    const awayY = player.y - bombThreat.y;
+    const awayLen = Math.hypot(awayX, awayY) || 1;
+    let bestAnchor = null;
+    let bestScore = -Infinity;
+    for (const r of ROOMS) {
+      const pt = getRoomAnchor(r.name);
+      const path = findPath2D(player.x, player.y, pt.x, pt.y, perceivedDoors);
+      if (!path.length) continue;
+      const step = path[0];
+      const sx = step.x - player.x;
+      const sy = step.y - player.y;
+      const sLen = Math.hypot(sx, sy) || 1;
+      // Strongly prefer escape routes whose immediate first step moves AWAY from the bomb carrier, never straight into them!
+      const awayDot = (sx * awayX + sy * awayY) / (sLen * awayLen);
+      const score = dist2D(bombThreat.x, bombThreat.y, pt.x, pt.y) + awayDot * 1200;
+      if (score > bestScore) {
+        bestScore = score;
+        bestAnchor = pt;
+      }
+    }
+    const escapePt = bestAnchor || getRoomAnchor(ROOMS[0].name);
+    player.statusText = fleeLabel || `🏃 远离定时炸弹 ${bombThreat.name}！`;
+    moveAlongPath(player, escapePt.x, escapePt.y, engine, dt, now, fleeSpeed);
     return;
   }
 
@@ -494,7 +847,17 @@ export function stepAIRoam(player, engine, dt, now) {
   );
   if (visibleBody) {
     if (player.role === 'dodo') {
-      // Dodo intentionally dances near corpse to look guilty and get voted out!
+      // Dodo alternates between: (A) rushing to report corpse to impersonate a Wolf triggering Canadian auto-report!
+      // and (B) dancing suspiciously beside the corpse so a passerby catches them hovering!
+      if (player.ai.playbook?.dodoReportBluff) {
+        if (dist2D(player.x, player.y, visibleBody.x, visibleBody.y) <= REPORT_RANGE) {
+          engine.reportBody(player, visibleBody, now);
+          return;
+        }
+        player.statusText = `🃏 抢先报尸装作刀中加拿大骗票！`;
+        moveAlongPath(player, visibleBody.x, visibleBody.y, engine, dt, now, 1.05);
+        return;
+      }
       if (dist2D(player.x, player.y, visibleBody.x, visibleBody.y) > 45) {
         moveAlongPath(player, visibleBody.x + 25, visibleBody.y, engine, dt, now, 0.85);
       }
@@ -519,22 +882,29 @@ export function stepAIRoam(player, engine, dt, now) {
 
   // 2. Duck Faction AI (Duck / Morphling / Demolitionist): ruthless hunting when ready; fake tasks/patrol on cooldown!
   if (isDuckRole(player.role)) {
-    // Morphling passively collects DNA sample whenever brushing past a living non-Duck (and refreshes if old sample died!)
+    // Morphling multi-face memory is passively updated every tick in engine.updateMorphMemory().
     if (player.role === 'morphling') {
-      const sampleAlive =
-        player.morphSample &&
-        engine.players.some((p) => p.id === player.morphSample.targetId && p.alive && !p.swallowedBy);
-      if (!sampleAlive) {
-        player.morphSample = null;
-        const sampleTarget = engine.players.find(
-          (o) =>
-            o.alive &&
-            !o.swallowedBy &&
-            o.id !== player.id &&
-            !isDuckRole(o.role) &&
-            dist2D(player.x, player.y, o.x, o.y) <= 138
-        );
-        if (sampleTarget) engine.sampleForMorph(player, sampleTarget, now);
+      // Demorph safety retreat: if disguise is about to expire (<= 3.8s) and non-Ducks can see us, slip out of sight!
+      if (player.morph && player.morph.expiresAt - now <= 3800 && !isMorphSpotSafe(player, engine, now)) {
+        const curRoom = getRoomAt(player.x, player.y).name;
+        const hideRm =
+          ROOMS.find((r) => r.name !== curRoom && r.id !== 'dining') || ROOMS.find((r) => r.name !== curRoom) || ROOMS[0];
+        const hidePt = getRoomAnchor(hideRm.name);
+        player.statusText = `🎭 变身将失效，溜向${hideRm.name}避开视线`;
+        player.lastThought = '⚠️ 变身快到期了，绝不能当面现原形，赶紧甩开视线！';
+        moveAlongPath(player, hidePt.x, hidePt.y, engine, dt, now, 1.06);
+        return;
+      }
+
+      // Proactive stealth morph: once kill is ready (or <= 4.5s away) and ZERO non-Ducks are watching,
+      // morph in an empty spot ahead of time so the Morphling walks into the next room already disguised!
+      if (engine.canMorph(player, now)) {
+        const lockLeft = (engine.isFinalDuel() ? 3 : OPENING_KILL_LOCK_SEC) - (now - engine.roamStartedAt) / 1000;
+        const cdLeft = KILL_COOLDOWN_SEC - (now - player.lastKillAt) / 1000;
+        const killReadySoon = Math.max(lockLeft, cdLeft) <= 4.5;
+        if (killReadySoon && isMorphSpotSafe(player, engine, now)) {
+          engine.activateMorph(player, now);
+        }
       }
     }
 
@@ -574,14 +944,23 @@ export function stepAIRoam(player, engine, dt, now) {
           canPlayerSeePoint(player, o.x, o.y, engine.lightsOut, closedDoors)
       );
 
-      // Find a strictly safe isolated prey (FULL vision radius + margin + CCTV checked!)
-      let isolated = visiblePrey.find((other) => isSafeDuckKill(player, other, engine, now));
+      // Prefer killing someone OTHER than our disguised/sampled identity so the framed player stays alive to take the blame!
+      const frameTargetId =
+        player.role === 'morphling'
+          ? (player.morph && now < player.morph.expiresAt ? player.morph.targetId : player.morphSample?.targetId) || null
+          : null;
+      const orderedPrey = frameTargetId
+        ? [...visiblePrey].sort((a, b) => (a.id === frameTargetId ? 1 : 0) - (b.id === frameTargetId ? 1 : 0))
+        : visiblePrey;
+
+      // Find a strictly safe prey (zero witnesses, OR Morphling framing kill while wearing another living player's face!)
+      let isolated = orderedPrey.find((other) => isSafeDuckKill(player, other, engine, now));
 
       // Smart locked-room ambush: if alone with 1 prey in a side room and a hallway witness can see in, slam the door first!
       if (!isolated && engine.canDoorLock?.(now)) {
         const myRoom = getRoomAt(player.x, player.y);
         if (myRoom.id !== 'dining' && myRoom.id !== 'garden') {
-          const sameRoomPrey = visiblePrey.filter((o) => getRoomAt(o.x, o.y).id === myRoom.id);
+          const sameRoomPrey = orderedPrey.filter((o) => getRoomAt(o.x, o.y).id === myRoom.id);
           if (sameRoomPrey.length === 1 && dist2D(player.x, player.y, sameRoomPrey[0].x, sameRoomPrey[0].y) < 260) {
             engine.triggerDoorLock(player, now);
             isolated = isSafeDuckKill(player, sameRoomPrey[0], engine, now) ? sameRoomPrey[0] : null;
@@ -590,9 +969,7 @@ export function stepAIRoam(player, engine, dt, now) {
       }
 
       if (isolated) {
-        if (player.role === 'morphling' && engine.canMorph(player, now)) {
-          engine.activateMorph(player, now);
-        }
+        // NEVER morph right in front of a living victim or witness — stealth morph happens only when unobserved!
         player.statusText =
           player.role === 'demolitionist' ? `💣 贴身给 ${isolated.name} 埋弹` : `🔪 贴身猎杀 ${isolated.name}`;
         player.lastThought =
@@ -628,22 +1005,19 @@ export function stepAIRoam(player, engine, dt, now) {
         player.lastThought = '好人抱团不敢当面动手，先拉停电制造落单机会！';
       }
 
-      // Look for an actually isolated victim in another room using obstacle-free room anchors!
+      // Search the last room we saw someone in; without a lead, pick another room to patrol (avoiding our fresh murder scene!).
       if (!ai.roamTarget || dist2D(player.x, player.y, ai.roamTarget.x, ai.roamTarget.y) < 65 || now > ai.roamUntil) {
-        const candidates = engine.players.filter(
-          (o) => o.alive && !o.swallowedBy && o.id !== player.id && !isDuckRole(o.role)
-        );
-        const loners = candidates.filter(
-          (c) =>
-            !candidates.some(
-              (o) => o.id !== c.id && dist2D(c.x, c.y, o.x, o.y) < 420
-            )
-        );
-        const pool = loners.length ? loners : candidates;
-        const pick = pool[Math.floor(Math.random() * pool.length)];
-        const rm = pick ? getRoomAt(pick.x, pick.y) : ROOMS[Math.floor(Math.random() * ROOMS.length)];
-        const anchor = getRoomAnchor(rm.name);
-        ai.roamTarget = { x: anchor.x, y: anchor.y, roomName: rm.name };
+        const currentRoom = getRoomAt(player.x, player.y).name;
+        const avoidCrimeRoom = ai.avoidRoom && now < ai.avoidRoom.until ? ai.avoidRoom.roomName : '';
+        const framedName = player.morph?.name || player.morphSample?.name;
+        const mates = engine.players.filter(o => isDuckRole(o.role)).map(o => o.name);
+        const sighting = ai.sightings?.findLast(s => now - s.at <= 15000 && s.room !== currentRoom &&
+          s.room !== avoidCrimeRoom && s.name !== framedName && !mates.includes(s.name));
+        const patrolRooms = ROOMS.filter(r => r.name !== currentRoom && r.name !== avoidCrimeRoom);
+        const fallbackRooms = patrolRooms.length ? patrolRooms : ROOMS.filter(r => r.name !== currentRoom);
+        const roomName = sighting?.room || fallbackRooms[Math.floor(Math.random() * fallbackRooms.length)].name;
+        const anchor = getRoomAnchor(roomName);
+        ai.roamTarget = { x: anchor.x, y: anchor.y, roomName };
         ai.roamUntil = now + 11000;
       }
       player.statusText = `🦊 绕开人群寻找落单：${ai.roamTarget.roomName}`;
@@ -662,13 +1036,18 @@ export function stepAIRoam(player, engine, dt, now) {
         canPlayerSeePoint(player, o.x, o.y, engine.lightsOut, closedDoors)
     );
     if (visibleOthers.length) {
-      const sorted = [...visibleOthers].sort(
+      const freshPool = visibleOthers.filter(
+        (o) => !ai.inspectedIds?.has(o.id) || (player.suspectScores.get(o.name) || 0) >= 25
+      );
+      const candidates = freshPool.length ? freshPool : visibleOthers;
+      const sorted = [...candidates].sort(
         (a, b) => (player.suspectScores.get(b.name) || 0) - (player.suspectScores.get(a.name) || 0)
       );
       const top = sorted[0];
       const topScore = player.suspectScores.get(top.name) || 0;
       const actionOccurred = engine.bodies.length > 0 || Boolean(ai.heardSound) || topScore >= 20;
-      const midRoundReady = now - engine.roamStartedAt >= (OPENING_KILL_LOCK_SEC + 10) * 1000;
+      const waitSec = freshPool.length ? OPENING_KILL_LOCK_SEC + 10 : OPENING_KILL_LOCK_SEC + 22;
+      const midRoundReady = now - engine.roamStartedAt >= waitSec * 1000;
       if (actionOccurred || midRoundReady) {
         player.statusText = `🔍 侦探贴近查验 ${top.name}`;
         if (dist2D(player.x, player.y, top.x, top.y) <= 122) {
@@ -700,6 +1079,10 @@ export function stepAIRoam(player, engine, dt, now) {
       if (isolated) {
         player.statusText = `🦅 锁定吞噬 ${isolated.name}`;
         if (dist2D(player.x, player.y, isolated.x, isolated.y) <= KILL_RANGE - 6) {
+          if (freeOthersCount > 2 && getKillWitnesses(player, isolated, engine, now).length > 0) {
+            player.lastThought = '⚠️ 刚冒出目击者，立刻闭嘴假装路过！';
+            return;
+          }
           engine.pelicanSwallow(player, isolated, now);
           return;
         }

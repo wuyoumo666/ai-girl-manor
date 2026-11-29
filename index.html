@@ -126,15 +126,28 @@
               </label>
               <div id="my-llm-drawer" class="api-drawer hidden">
                 <div class="preset-row">
-                  <button type="button" class="preset-btn" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
+                  <button type="button" class="preset-btn" data-url="https://api.deepseek.com" data-model="deepseek-flash">DeepSeek</button>
                   <button type="button" class="preset-btn" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-turbo">通义千问</button>
                   <button type="button" class="preset-btn" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
                   <button type="button" class="preset-btn" data-url="https://api.moonshot.cn/v1" data-model="moonshot-v1-8k">Kimi</button>
                 </div>
-                <input id="my-base-url" value="https://api.deepseek.com/v1" placeholder="Base URL" />
-                <div class="grid-2">
-                  <input id="my-model" value="deepseek-chat" placeholder="模型名" />
-                  <input id="my-api-key" type="password" placeholder="API Key (仅存本地)" />
+                <input id="my-base-url" value="https://api.deepseek.com" placeholder="Base URL" />
+                <input id="my-api-key" type="password" placeholder="API Key (仅存本地)" />
+                <div class="inline-field-row">
+                  <input id="my-model" value="deepseek-flash" placeholder="模型名（可手填或点右侧获取）" />
+                  <button type="button" id="btn-fetch-models" class="btn-pill-sm">📋 获取模型</button>
+                </div>
+                <select id="my-model-select" class="hidden" aria-label="选择已获取的模型"></select>
+                <div class="inline-field-row">
+                  <select id="my-thinking-effort" aria-label="思考深度">
+                    <option value="none">思考深度：关闭（极速）</option>
+                    <option value="low">思考深度：低思考（推荐推理）</option>
+                    <option value="medium">思考深度：中思考（平衡）</option>
+                    <option value="high">思考深度：高思考（深度推演）</option>
+                    <option value="max">思考深度：最高思考</option>
+                    <option value="auto">思考深度：跟随模型默认</option>
+                  </select>
+                  <button type="button" id="btn-probe-thinking" class="btn-pill-sm">🧠 检测思考</button>
                 </div>
                 <div class="test-row">
                   <button type="button" id="btn-test-llm" class="btn-pill-sm">⚡ 测速验证</button>
@@ -187,7 +200,7 @@
 
         <div class="alert-banner-stack">
           <div id="lights-banner" class="hud-banner banner-lights hidden">⚡ 停电破坏 · 视野缩窄 · 禁拍铃</div>
-          <div id="duel-banner" class="hud-banner banner-duel hidden">⚔️ 最终 1v1 决斗 · 双方可正面淘汰对手（禁拍铃）</div>
+          <div id="duel-banner" class="hud-banner banner-duel hidden">⚔️ 最终 1v1 决斗 · 场上仍有带刀/吞噬反击力量，正面淘汰决胜（禁拍铃）</div>
           <div id="bomb-banner" class="hud-banner banner-bomb hidden">💣 你身上有定时炸弹！AI 正狂奔传弹！</div>
           <div id="belly-banner" class="hud-banner banner-belly hidden">🦅 被鹈鹕吞进肚中！杀掉鹈鹕可复活！</div>
         </div>
@@ -298,7 +311,7 @@
               <div id="suspect-grid" class="table-seats-ring"></div>
             </div>
             <div id="meet-coach-note" class="meet-coach-note">
-              📝 点座位记笔记：<span class="note-pill good">🟢好</span> <span class="note-pill sus">🟡疑</span> <span class="note-pill wolf">🔴狼</span> · 点 <b>🎯</b> 填拉票密令
+              📝 点座位记笔记：<span class="note-pill good">🟢好</span> <span class="note-pill sus">🟡疑</span> <span class="note-pill wolf">🔴狼</span><span id="meet-push-hint"> · 点 <b>🎯</b> 填拉票密令</span>
             </div>
           </aside>
 

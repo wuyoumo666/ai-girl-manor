@@ -61,18 +61,45 @@ export function initRoundPlaybook(player, engine) {
         : player.role === 'demolitionist'
           ? '（偷偷装炸弹制造混乱）'
           : '';
+    const mateAlreadyBluffing = engine.players.some(
+      (p) => p.id !== player.id && p.alive && isDuckRole(p.role) && p.ai?.playbook?.deceptionStyle === 'fake_detective'
+    );
+    const roll = Math.random();
+    let deceptionStyle = 'steady_alibi';
+    if (engine.enableSpecialRoles && !mateAlreadyBluffing && roll < 0.45) {
+      deceptionStyle = 'fake_detective';
+    } else if (roll < 0.8) {
+      deceptionStyle = 'frame_sighting';
+    }
+    const deceptionHint =
+      deceptionStyle === 'fake_detective'
+        ? '适机主动悍跳侦探（发假查杀抗推好人或发假金水保队友，撞真侦探就反咬对方假跳）'
+        : deceptionStyle === 'frame_sighting'
+          ? '主动编造合情理的假目击泼脏水（声称在案发周边见过某活人好人鬼祟逃离）'
+          : '低调九真一假圆谎，顺着队友口径帮腔或关键时刻倒钩洗白';
     ai.playbook = {
       type: 'duck_alibi',
+      deceptionStyle,
       fakeRoute: [startRoom, hop1, hop2],
-      summary: `编造清白路线：${startRoom}→${hop1}→${hop2}${extra}`
+      summary: `潜伏暗杀、避目击出手${extra}`,
+      meetingSummary: `采用“九真一假”圆谎：凡是曾和活人碰面过的房间绝不否认（否则必穿帮！），只藏掉行凶/钻管环节并用时间差解释；本轮诈术倾向：${deceptionHint}；双狼局严禁撞车抢同一身份或分票！`
     };
     return;
   }
 
   if (player.role === 'pelican') {
+    const startRoom = '红毯宴会厅';
+    const hop1List = ROOM_NEIGHBORS[startRoom];
+    const hop1 = hop1List[Math.floor(Math.random() * hop1List.length)];
+    const hop2List = (ROOM_NEIGHBORS[hop1] || []).filter((r) => r !== startRoom);
+    const hop2 = hop2List[Math.floor(Math.random() * hop2List.length)] || '月光后花园';
+    const deceptionStyle = Math.random() < 0.5 ? 'frame_sighting' : 'false_trust';
     ai.playbook = {
       type: 'pelican_hunt',
-      summary: '中立鹈鹕：专找落单者整只吞进肚子，避开警长和坏鸭活到吞光全场独赢'
+      deceptionStyle,
+      fakeRoute: [startRoom, hop1, hop2],
+      summary: '中立鹈鹕：专找落单者整只吞进肚子，避开警长和坏鸭活到吞光全场独赢',
+      meetingSummary: `圆桌伪装成普通好人，按路线（${startRoom}→${hop1}→${hop2}）自然发言；可主动放烟雾弹（编合理假目击泼脏水给带队者，或假保无威胁好人骗信任）挑拨好人与坏鸭互咬；绝对不提吞人、肚子里有人或盯落单！`
     };
     return;
   }
@@ -80,7 +107,7 @@ export function initRoundPlaybook(player, engine) {
   if (player.role === 'detective') {
     ai.playbook = {
       type: 'detective_inspect',
-      summary: '侦探：用查验技能锁定本轮带血凶手，圆桌精准报查杀'
+      summary: '侦探：趁漫游贴近可疑者查验血手印；若本轮尚未验人，圆桌绝不编造查验结果'
     };
     return;
   }
@@ -96,13 +123,25 @@ export function initRoundPlaybook(player, engine) {
     return;
   }
 
+  if (player.role === 'canadian') {
+    ai.playbook = {
+      type: 'canadian_trap',
+      summary: '加拿大：谁刀/炸/吞我都会1秒自动自爆！可向信任搭档暗报身份，活着时也能一眼识破呆呆鸟装自爆'
+    };
+    return;
+  }
+
   if (player.role === 'dodo') {
     const baitRooms = ['庄园厨房', '幽暗地窖', '古典图书馆', '配电室'];
     const baitRoom = baitRooms[Math.floor(Math.random() * baitRooms.length)];
+    const dodoReportBluff = Math.random() < 0.6;
     ai.playbook = {
       type: 'dodo_subtle_bait',
       baitRoom,
-      summary: `高级钓鱼剧本：故意在${baitRoom}附近晃悠并报轻微矛盾路线骗票`
+      dodoReportBluff,
+      summary: dodoReportBluff
+        ? `高级钓鱼剧本：主动找尸体抢报装作“刀中加拿大被迫自动报警”骗票`
+        : `高级钓鱼剧本：故意在${baitRoom}附近晃悠并报轻微矛盾路线骗票`
     };
     return;
   }
@@ -111,6 +150,19 @@ export function initRoundPlaybook(player, engine) {
     type: 'goose_detective',
     summary: '记清每人走过的房间与动向，听声找尸体并在圆桌抓路线矛盾'
   };
+}
+
+// Keep the question mark and the qualifying words attached to the claim they modify.
+export function assertedClauses(text) {
+  const sentences = String(text || '').match(/[^。！？!?;\n；]+[！？!?]?/g) || [];
+  const uncertain = /[？?]|[吗么][！!]?$|有没有|是不是|是否|谁看见|没人|没有人|没(?:有)?(?:亲眼|亲耳)?(?:看|见|听|刀|杀)|不确定|并非|并未|不是说|不是\s*\d+号|听说|据说|传言|有人说|可能|也许|好像|怀疑是|我猜|如果|假如/;
+  return sentences.flatMap(sentence => {
+    const clauses = sentence.split(/[，,]/);
+    if (!uncertain.test(sentence)) return clauses;
+    if (/如果|假如/.test(sentence)) return [];
+    // A qualified report can still end with a separate, explicit ballot.
+    return clauses.slice(1).filter(c => /^\s*我(?:这轮)?(?:投|出)\s*\d+号[！!]?$/.test(c));
+  });
 }
 
 /**
@@ -146,18 +198,31 @@ export function recordRoundMemory(engine, ejectResult) {
           ? engine.players.find((p) => p.id === votedTargetId)?.name || null
           : null;
 
+      const clauses = assertedClauses(t.text);
       for (const name of allNames) {
         if (name === t.speakerName || !t.text.includes(name)) continue;
         // Cross-check with cast vote: if speaker explicitly voted for someone ELSE, they were NOT hard-accusing `name`!
         if (votedTargetName && votedTargetName !== name) continue;
+        const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         // Exclude co-witness / agreement / vouch mentions like "8号说的我作证", "跟8号投1号", "8号在场能作证", "8号清白"
         const isCoWitnessOrVouch = new RegExp(
-          `(?:跟|同|信|保)${name}|${name}(?:说的|作证|能作证|都在场|在场|清白|可信|能证明)`
+          `(?:跟|同|信|保)${esc}|${esc}(?:说的|作证|能作证|都在场|在场|清白|可信|能证明|无血)`
         ).test(t.text);
-        const isDirectedAccuse =
-          new RegExp(`(?:投|出|踩|挂|指认|看见|抓到|验出|查出|怀疑|锁定)${name}`).test(t.text) ||
-          new RegExp(`${name}[^，。！？]{0,12}(?:钻|刀|杀|密道|管道|铁狼|坏鸭|凶手|血手印|撒谎|隐瞒|吞|自爆)`).test(t.text);
-        if (isDirectedAccuse && !isCoWitnessOrVouch) {
+        if (isCoWitnessOrVouch) continue;
+        // Evaluate clause-by-clause and strictly exclude passive victims ("8号被吞蹦出属实", "4号被刀", "3号遇害")!
+        const isDirectedAccuse = clauses.some((clause) => {
+          if (!clause.includes(name)) return false;
+          if (new RegExp(`${esc}(?:被|遭|倒|死|遇害|尸体|从[^，。！？]{0,6}肚子)`).test(clause)) return false;
+          if (new RegExp(`${esc}[^，。！？]{0,6}(?:无血|清白|没杀|蹦出|救出来)`).test(clause)) return false;
+          if (new RegExp(`(?:先听|请|问)${esc}`).test(clause)) return false;
+          return (
+            new RegExp(`(?:投|出|踩|挂|指认|抓到|验出|查出|怀疑|锁定)${esc}`).test(clause) ||
+            new RegExp(
+              `${esc}(?!被|遭)[^，。！？]{0,10}(?:钻|当面刀|刀了|刀死|杀了|密道|管道|铁狼|坏鸭|凶手|血手印|带血|撒谎|隐瞒|吞了|吞掉|自爆)`
+            ).test(clause)
+          );
+        });
+        if (isDirectedAccuse) {
           hardAccusations.push({ accuser: t.speakerName, target: name, text: t.text.slice(0, 38) });
         }
       }
@@ -338,7 +403,44 @@ export function isSafeDuckKill(killer, target, engine, now = Date.now()) {
     (aliveDucks >= remainingOthers.length && !(aliveDucks === remainingOthers.length && knownCombatCounter));
   if (winsImmediately) return true;
 
-  return getKillWitnesses(killer, target, engine, now).length === 0;
+  const witnesses = getKillWitnesses(killer, target, engine, now);
+  if (witnesses.length === 0) return true;
+
+  // Smart Morphling framing kill: while wearing another LIVING player's face (>= 4.5s left),
+  // killing a DIFFERENT victim in front of 1-2 bystanders (none of whom is the mimicked player!)
+  // cleanly frames the mimicked innocent at the Round Table!
+  if (
+    killer.role === 'morphling' &&
+    killer.morph &&
+    killer.morph.expiresAt - now >= 4500 &&
+    target.id !== killer.morph.targetId &&
+    witnesses.length <= 2 &&
+    !witnesses.some((w) => w.id === killer.morph.targetId)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Fair 1st-person stealth check before Morphling transforms (or checks demorph risk):
+ * Returns true ONLY when zero living non-Duck bystanders in Morphling's sight can see the Morphling!
+ */
+export function isMorphSpotSafe(player, engine, now = Date.now()) {
+  if (!player?.alive || player.swallowedBy) return false;
+  const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(now) : [];
+  const gooseRange = engine.lightsOut ? LIGHTS_VISION_RADIUS : NORMAL_VISION_RADIUS;
+  for (const w of engine.players) {
+    if (!w.alive || w.swallowedBy || w.id === player.id || isDuckRole(w.role)) continue;
+    if (!canPlayerSeePoint(player, w.x, w.y, engine.lightsOut, closedDoors)) continue;
+    if (
+      dist2D(w.x, w.y, player.x, player.y) <= gooseRange &&
+      isSegmentClear(w.x, w.y, player.x, player.y, 0, false, closedDoors)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -436,6 +538,18 @@ export function detectTranscriptContradictions(player, engine, now = Date.now())
 
   for (const entry of transcript) {
     if (entry.speakerId === player.id) continue;
+    // Never accuse a known-mimicked innocent of route lies — our sighting elsewhere could be a Morphling clone!
+    if (player.ai.spottedFakeOf?.has(entry.speakerName)) continue;
+
+    // ONLY check route contradictions when the speaker actually makes a route/whereabouts claim!
+    // Eyewitness crime callouts ("我亲眼看见7号在书房吞了4号") or sighting reports ("我在宴会厅见过他")
+    // only mention the incident room and MUST NOT be misread as the speaker's entire round route!
+    const hasRouteClaim =
+      /我(?:这轮|刚才|刚刚|全程|一直|只)?(?:走|路线|去过|一直在|只在|都在|待在|停在)|我(?:这轮|刚才|刚刚|全程|一直|只)?在[^，。！？\s]{1,12}(?:做任务|清任务|修灯)|→/.test(
+        entry.text
+      );
+    if (!hasRouteClaim) continue;
+
     // Match BOTH full names AND short names (e.g. "宴会厅", "厨房", "地窖", "图书馆", "花园", "书房")!
     const claimedRooms = ROOMS.map((r) => r.name).filter((rn) =>
       (ROOM_ALIASES[rn] || [rn]).some((alias) => entry.text.includes(alias))
@@ -453,9 +567,15 @@ export function detectTranscriptContradictions(player, engine, now = Date.now())
     const adjacentToClaimed = claimedRooms.some((cr) =>
       (ROOM_NEIGHBORS[cr] || []).includes(recentSighting.room)
     );
-    const strongClaim = /一直|全程|只在|从没去/.test(entry.text);
+    const strongClaim = /一直|全程|只在|从没去|没去过/.test(entry.text);
+    const sightingAgeMs = now - recentSighting.at;
+    const arrowHops = (entry.text.match(/→/g) || []).length;
 
-    if (!claimedSeenRoom && (strongClaim || !adjacentToClaimed)) {
+    // For non-exclusive 4-room route recaps ("A→B→A→C", arrowHops >= 3), older sightings (>20s) can legitimately scroll off the 4-room window.
+    if (
+      !claimedSeenRoom &&
+      (strongClaim || (!adjacentToClaimed && (arrowHops < 3 || sightingAgeMs <= 20000)))
+    ) {
       const sec = Math.max(1, Math.round((now - recentSighting.at) / 1000));
       contradictions.push({
         targetName: entry.speakerName,

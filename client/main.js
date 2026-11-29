@@ -1,4 +1,4 @@
-import { isDuckRole, KILL_SOUND_RANGE, PERSONA_PRESETS, PLAYER_COLORS } from '../shared/protocol.js';
+import { isDuckRole, KILL_SOUND_RANGE, MODEL_TEST_TIMEOUT_MS, PERSONA_PRESETS, PLAYER_COLORS } from '../shared/protocol.js';
 import { getCharacterUrl, getSkinByColor } from './assets.js';
 import { ManorAudio } from './audio.js';
 import { ManorRenderer2D } from './renderer2d.js';
@@ -32,6 +32,10 @@ const els = {
   myLlmDrawer: document.getElementById('my-llm-drawer'),
   myBaseUrl: document.getElementById('my-base-url'),
   myModel: document.getElementById('my-model'),
+  myModelSelect: document.getElementById('my-model-select'),
+  btnFetchModels: document.getElementById('btn-fetch-models'),
+  myThinkingEffort: document.getElementById('my-thinking-effort'),
+  btnProbeThinking: document.getElementById('btn-probe-thinking'),
   myApiKey: document.getElementById('my-api-key'),
   btnTestLlm: document.getElementById('btn-test-llm'),
   llmTestStatus: document.getElementById('llm-test-status'),
@@ -86,6 +90,7 @@ const els = {
   transcriptList: document.getElementById('transcript-list'),
   liveSpeechBox: document.getElementById('live-speech-box'),
   meetWhisperWrap: document.getElementById('meet-whisper-wrap'),
+  meetPushHint: document.getElementById('meet-push-hint'),
   meetWhisperBadge: document.getElementById('meet-whisper-badge'),
   meetWhisperAck: document.getElementById('meet-whisper-ack'),
   meetWhisperForm: document.getElementById('meet-whisper-form'),
@@ -194,15 +199,24 @@ function getSessionId() {
 function loadMyLlm() {
   try {
     const raw = localStorage.getItem(STORAGE_LLM);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved.model === 'deepseek-chat' && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/i.test(saved.baseUrl)) {
+        saved.model = 'deepseek-flash';
+        saved.baseUrl = 'https://api.deepseek.com';
+      }
+      if (!saved.thinkingEffort) saved.thinkingEffort = 'none';
+      return saved;
+    }
   } catch {
     // ignore
   }
   return {
     enabled: false,
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
-    apiKey: ''
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
+    apiKey: '',
+    thinkingEffort: 'none'
   };
 }
 
@@ -620,10 +634,11 @@ function updateWhisperWidgets(me, phase = 'roam') {
         : sent
           ? `跑图密令：“${sent.text}”`
           : '';
-    els.meetWhisperBadge.textContent = used ? meetLabel : `${meetLabel} · 指点发言与拉票`;
+    els.meetWhisperBadge.textContent = used ? meetLabel
+      : phase === 'vote' ? '讨论已结束 · 本轮密令已截止' : `${meetLabel} · 定票前可传话`;
     els.meetWhisperBadge.classList.toggle('used', used);
     els.meetWhisperAck.textContent = meetAck;
-    els.meetWhisperForm.classList.toggle('hidden', used);
+    els.meetWhisperForm.classList.toggle('hidden', used || phase === 'vote');
   }
 }
 
@@ -641,9 +656,19 @@ function buildSkillOrbs(me) {
     orbs.push(cdOrb(ico, me.killCd, '就绪', bomber ? ORB_PHRASE.bomb : ORB_PHRASE.kill));
   }
   if (me.roleId === 'morphling') {
-    if (me.morphedAs) orbs.push({ ico: '🎭', txt: `${me.morphedLeftSec}s`, cls: 'active', phrase: ORB_PHRASE.morph });
-    else if (!me.morphSampleName) orbs.push({ ico: '🧪', txt: '采样', cls: 'cooling', phrase: ORB_PHRASE.morph });
-    else orbs.push(cdOrb('🎭', me.morphCd, me.morphSampleName, ORB_PHRASE.morph));
+    const remembered = me.morphRememberedNames || [];
+    if (me.morphedAs) {
+      orbs.push({ ico: '🎭', txt: `${me.morphedLeftSec}s`, cls: 'active', phrase: ORB_PHRASE.morph });
+    } else if (!remembered.length && !me.morphSampleName) {
+      orbs.push({ ico: '🧠', txt: '记样貌', cls: 'cooling', phrase: ORB_PHRASE.morph, extraTip: '靠近好人待约2.5秒记住样貌（可记多人）' });
+    } else {
+      const label = remembered.length > 1 ? `记${remembered.length}人` : remembered[0] || me.morphSampleName;
+      const listTxt = remembered.length ? remembered.join('、') : me.morphSampleName;
+      orbs.push({
+        ...cdOrb('🎭', me.morphCd, label, ORB_PHRASE.morph),
+        extraTip: `已记样貌：${listTxt}（可发密令指定「变形成某号」）`
+      });
+    }
   }
   if (me.roleId === 'detective') {
     orbs.push(
@@ -676,7 +701,8 @@ function renderSkillOrbs(me, phase) {
   els.hudSkillPills.innerHTML = orbs
     .map((o) => {
       const click = canOrder && o.phrase;
-      const tip = click ? `点击填入密令：「${o.phrase}」` : o.phrase ? '本轮密令已用完，技能由 AI 自主释放' : '';
+      const baseTip = click ? `点击填入密令：「${o.phrase}」` : o.phrase ? '本轮密令已用完，技能由 AI 自主释放' : '';
+      const tip = o.extraTip ? (baseTip ? `${o.extraTip} · ${baseTip}` : o.extraTip) : baseTip;
       const attrs = click ? `role="button" tabindex="0" data-phrase="${esc(o.phrase)}"` : '';
       return `<div class="skill-orb ${o.cls} ${click ? 'clickable' : 'locked'}" ${attrs} title="${esc(tip)}"><span class="orb-ico">${o.ico}</span><span class="orb-txt">${esc(o.txt)}</span></div>`;
     })
@@ -828,7 +854,8 @@ function updateMeetingUI(state) {
         : '🔔 圆桌对质';
   }
 
-  const canPushOrder = Boolean(state.me?.alive && (state.me?.whispersLeft ?? 0) > 0);
+  const canPushOrder = Boolean(!isVote && state.me?.alive && (state.me?.whispersLeft ?? 0) > 0);
+  els.meetPushHint.classList.toggle('hidden', !canPushOrder);
   const gridKey = [
     isVote ? 1 : 0,
     canPushOrder ? 1 : 0,
@@ -1147,6 +1174,8 @@ els.playerPersona.addEventListener('input', () => {
   syncHuman();
 });
 els.totalPlayers.addEventListener('change', () => {
+  const n = Number(els.totalPlayers.value || 6);
+  if (n >= 7) els.duckCount.value = '2';
   syncDuckOption();
   syncLobbyRules();
 });
@@ -1160,6 +1189,7 @@ els.myLlmDrawer.classList.toggle('hidden', !myLlm.enabled);
 els.myBaseUrl.value = myLlm.baseUrl;
 els.myModel.value = myLlm.model;
 els.myApiKey.value = myLlm.apiKey;
+if (els.myThinkingEffort) els.myThinkingEffort.value = myLlm.thinkingEffort || 'none';
 
 els.myLlmToggle.addEventListener('change', () => {
   myLlm.enabled = els.myLlmToggle.checked;
@@ -1172,11 +1202,96 @@ els.myBaseUrl.addEventListener('input', () => {
 });
 els.myModel.addEventListener('input', () => {
   myLlm.model = els.myModel.value;
+  if (els.myModelSelect && [...els.myModelSelect.options].some((o) => o.value === myLlm.model)) {
+    els.myModelSelect.value = myLlm.model;
+  }
+  syncHuman();
+});
+els.myModelSelect?.addEventListener('change', () => {
+  if (!els.myModelSelect.value) return;
+  myLlm.model = els.myModelSelect.value;
+  els.myModel.value = myLlm.model;
+  syncHuman();
+});
+els.myThinkingEffort?.addEventListener('change', () => {
+  myLlm.thinkingEffort = els.myThinkingEffort.value || 'none';
   syncHuman();
 });
 els.myApiKey.addEventListener('input', () => {
   myLlm.apiKey = els.myApiKey.value;
   syncHuman();
+});
+
+els.btnFetchModels?.addEventListener('click', async () => {
+  els.btnFetchModels.disabled = true;
+  els.llmTestStatus.textContent = '⏳ 正在向接口拉取可用模型列表…';
+  els.llmTestStatus.style.color = '#fcd34d';
+  try {
+    const res = await fetch('/api/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(myLlm)
+    });
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.models) && data.models.length) {
+      els.myModelSelect.innerHTML = data.models
+        .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`)
+        .join('');
+      els.myModelSelect.classList.remove('hidden');
+      if (data.models.some((m) => m.id === myLlm.model)) {
+        els.myModelSelect.value = myLlm.model;
+      } else {
+        myLlm.model = data.models[0].id;
+        els.myModel.value = myLlm.model;
+        els.myModelSelect.value = myLlm.model;
+        syncHuman();
+      }
+      els.llmTestStatus.textContent = `✅ 已获取 ${data.models.length} 个模型（${data.latencyMs}ms），可在下拉框直接切换`;
+      els.llmTestStatus.style.color = '#4ade80';
+    } else {
+      els.llmTestStatus.textContent = `❌ ${data.error || '未能获取模型列表'}`;
+      els.llmTestStatus.style.color = '#fb7185';
+    }
+  } catch {
+    els.llmTestStatus.textContent = '❌ 获取模型列表失败';
+    els.llmTestStatus.style.color = '#fb7185';
+  } finally {
+    els.btnFetchModels.disabled = false;
+  }
+});
+
+els.btnProbeThinking?.addEventListener('click', async () => {
+  els.btnProbeThinking.disabled = true;
+  els.llmTestStatus.textContent = '⏳ 正在探测当前模型是否支持思考深度…';
+  els.llmTestStatus.style.color = '#fcd34d';
+  try {
+    const res = await fetch('/api/probe-thinking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(myLlm)
+    });
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.levels) && data.levels.length) {
+      const prev = myLlm.thinkingEffort || 'none';
+      els.myThinkingEffort.innerHTML = data.levels
+        .map((lv) => `<option value="${esc(lv.value)}">思考深度：${esc(lv.label)}</option>`)
+        .join('');
+      const nextVal = data.levels.some((lv) => lv.value === prev) ? prev : data.recommended || data.levels[0].value;
+      els.myThinkingEffort.value = nextVal;
+      myLlm.thinkingEffort = nextVal;
+      syncHuman();
+      els.llmTestStatus.textContent = `${data.supported ? '✅' : 'ℹ️'} ${data.note}`;
+      els.llmTestStatus.style.color = data.supported ? '#4ade80' : '#fcd34d';
+    } else {
+      els.llmTestStatus.textContent = `❌ ${data.error || '探测思考深度失败'}`;
+      els.llmTestStatus.style.color = '#fb7185';
+    }
+  } catch {
+    els.llmTestStatus.textContent = '❌ 探测思考深度请求失败';
+    els.llmTestStatus.style.color = '#fb7185';
+  } finally {
+    els.btnProbeThinking.disabled = false;
+  }
 });
 
 for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
@@ -1191,7 +1306,7 @@ for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
 
 els.btnTestLlm.addEventListener('click', async () => {
   els.btnTestLlm.disabled = true;
-  els.llmTestStatus.textContent = '⏳ 测速中…';
+  els.llmTestStatus.textContent = `⏳ 正在等模型回复，最多 ${MODEL_TEST_TIMEOUT_MS / 1000} 秒…`;
   els.llmTestStatus.style.color = '#fcd34d';
   try {
     const res = await fetch('/api/test-llm', {
@@ -1201,7 +1316,8 @@ els.btnTestLlm.addEventListener('click', async () => {
     });
     const data = await res.json();
     if (data.ok) {
-      els.llmTestStatus.textContent = `✅ 连接成功！首响仅 ${data.latencyMs}ms`;
+      const thinkTag = data.observedReasoning ? ' · 已启用思维链' : '';
+      els.llmTestStatus.textContent = `✅ 连接成功，模型回复用时 ${data.latencyMs}ms${thinkTag}`;
       els.llmTestStatus.style.color = '#4ade80';
     } else {
       els.llmTestStatus.textContent = `❌ ${data.error}`;

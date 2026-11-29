@@ -160,6 +160,14 @@ export function buildRoamInteractionOptions(player, target, roomName, engine, no
 
   // Companion continuation menu when already walking/chatted together — NO amnesia re-introductions!
   if (alreadyWalking && role !== 'dodo') {
+    if (role === 'canadian' && sus <= -6) {
+      opts.push({
+        intent: 'vouch',
+        label: '悄悄向搭档透底我是加拿大',
+        hint: `私下告诉信任的${targetName}自己是加拿大，提醒他若自己遇害重点盯报尸人`,
+        sample: `${targetName}悄悄告诉你我是加拿大，万一我突然倒了，谁报我尸谁大概率刀或吞了我！`
+      });
+    }
     if (hasHardProof && sus < 30 && (player.meetingsLeft ?? 0) > 0 && !engine.lightsOut) {
       opts.push({
         intent: 'rally_bell',
@@ -260,6 +268,25 @@ export function buildRoamInteractionOptions(player, target, roomName, engine, no
   if (isDuckRole(role) || role === 'pelican') {
     const fakeRoom = player.ai.playbook?.fakeRoute?.[1] || '古典图书馆';
     const isolatedRoom = pickOne(['幽暗地窖', '配电室', '星空观象台', '古堡礼拜堂']);
+    const scapegoat = engine.players.find(
+      (p) =>
+        p.alive &&
+        !p.swallowedBy &&
+        p.id !== player.id &&
+        p.id !== target.id &&
+        !(isDuckRole(role) && isDuckRole(p.role))
+    );
+    if (scapegoat) {
+      opts.push({
+        intent: 'warn_suspect',
+        label: `散布假情报甩锅(${scapegoat.name})`,
+        hint: `装热心好人，悄悄给${targetName}种草怀疑${scapegoat.name}的假消息`,
+        sample: pickOne([
+          `${targetName}留心下${scapegoat.name}，刚才见他在${fakeRoom}附近鬼鬼祟祟的。`,
+          `${targetName}我刚在${fakeRoom}门口瞥见${scapegoat.name}匆匆溜走，待会开会盯紧他。`
+        ])
+      });
+    }
     opts.push(
       {
         intent: 'lure_isolate',
@@ -539,15 +566,33 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
   const isUrgent = Boolean(tac?.action && now < tac.expiresAt && urgentActions.has(tac.action));
   const fleeing = isDuckRole(player.role) && now < player.ai.fleeAfterKillUntil;
   const intent = chosenIntent || incoming?.intent || '';
-  const isRefusal = /不了|不去|先走了|先走一步|别跟|各自|算了|没空|太偏|先不了|先走开/.test(text);
+  const isRefusal = /不了|不去|先走了|先走一步|别跟|各自|算了|没空|太偏|先不了|先走开|不要一起|不一起|别一起/.test(text);
 
   // 1. Intel & Alibi Memory Sync (always runs — even if player is busy!)
   const mentionedRoom = ROOMS.find((r) => text.includes(r.name) || text.includes(r.name.slice(-2)));
+  const speakerName = engine.getDisplayedIdentity(player, now).name;
+  const partnerName = partner ? engine.getDisplayedIdentity(partner, now).name : '';
+  const wantsBuddy = /一起|顺路|结伴|跟你|搭伙|放风|贴着走|走一段|抱团|互保|互证|照应|护着/.test(text);
+  const agreedToWalk = incoming && partner?.alive && !isRefusal &&
+    (wantsBuddy || ['buddy_up', 'escort_task', 'team', 'vouch', 'lure_isolate'].includes(incoming.intent));
+  if (agreedToWalk) {
+    const room = getRoomAt(player.x, player.y).name;
+    player.addClue(`在${room}与${partnerName}约定抱团同行`, partnerName, 0, now);
+    partner.addClue(`在${room}与${speakerName}约定抱团同行`, speakerName, 0, now);
+  }
   if (partner?.alive) {
     // Alibi sharing: record what room `player` just claimed coming from into `partner`'s clue log!
     if (mentionedRoom && /刚从|刚才在|来/.test(text)) {
       partner.addClue(
-        `在${getRoomAt(player.x, player.y).name}核对路线：${player.name}自称刚从${mentionedRoom.name}来`,
+        `在${getRoomAt(player.x, player.y).name}核对路线：${speakerName}自称刚从${mentionedRoom.name}来`,
+        null,
+        0,
+        now
+      );
+    }
+    if (/我是加拿大/.test(text) && ROLES[partner.role].faction === 'goose') {
+      partner.addClue(
+        `${speakerName}路上悄悄透露自己是加拿大（若${speakerName}遇害，报尸人极可能触发了1秒自动报警！）`,
         null,
         0,
         now
@@ -562,9 +607,9 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
         const curSc = partner.suspectScores.get(mentionedTarget.name) || 0;
         if (curSc < 50) {
           partner.addClue(
-            `${player.name}路上悄悄提醒提防${mentionedTarget.name}`,
+            `${speakerName}路上悄悄提醒提防${mentionedTarget.name}（单方面口头说法，未必属实）`,
             mentionedTarget.name,
-            14,
+            10,
             now
           );
         }
@@ -573,7 +618,7 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
         setSyncOrder(
           partner,
           'goto',
-          { roomName: mentionedRoom.name, statusText: `🔊 听${player.name}提醒，赶往${mentionedRoom.name}查看`, durationMs: 11000 },
+          { roomName: mentionedRoom.name, statusText: `🔊 听${speakerName}提醒，赶往${mentionedRoom.name}查看`, durationMs: 11000 },
           now
         );
       }
@@ -591,15 +636,15 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
   // 3. Keep distance / refusal -> actively separate instead of magnetically sticking!
   if (intent === 'keep_distance' || (incoming?.intent === 'keep_distance' && !isDuckRole(player.role))) {
     if (partner?.alive) {
-      setSyncOrder(player, 'avoid', { targetId: partner.id, statusText: `🚪 保持距离避开 ${partner.name}`, durationMs: 6500 }, now);
+      setSyncOrder(player, 'avoid', { targetId: partner.id, statusText: `🚪 保持距离避开 ${partnerName}`, durationMs: 6500 }, now);
       if (!incoming) {
-        player.addClue(`感觉${partner.name}贴身尾随，已出言警告保持距离`, partner.name, 8, now);
+        player.addClue(`感觉${partnerName}贴身尾随，已出言警告保持距离`, partnerName, 8, now);
       }
     }
     return;
   }
   if (incoming && isRefusal && partner?.alive) {
-    setSyncOrder(player, 'avoid', { targetId: partner.id, statusText: `🚶 婉拒同行，与 ${partner.name} 分开`, durationMs: 5000 }, now);
+    setSyncOrder(player, 'avoid', { targetId: partner.id, statusText: `🚶 婉拒同行，与 ${partnerName} 分开`, durationMs: 5000 }, now);
     return;
   }
 
@@ -610,7 +655,7 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
       return;
     }
     if (incoming && partner?.alive) {
-      setSyncOrder(player, 'follow', { targetId: partner.id, statusText: `🔔 护送 ${partner.name} 回宴会厅拍铃`, durationMs: 11000 }, now);
+      setSyncOrder(player, 'follow', { targetId: partner.id, statusText: `🔔 护送 ${partnerName} 回宴会厅拍铃`, durationMs: 11000 }, now);
       return;
     }
   }
@@ -637,31 +682,18 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
     return;
   }
 
-  // 7. Mutual buddy-up / task escort -> real physical grouping + shared alibi memory!
-  const wantsBuddy = /一起|顺路|结伴|跟你|搭伙|放风|贴着走|走一段|抱团|互保|互证|照应|护着/.test(text);
-  if (
-    incoming &&
-    partner?.alive &&
-    !isRefusal &&
-    (wantsBuddy || ['buddy_up', 'escort_task', 'team', 'vouch', 'lure_isolate'].includes(incoming.intent))
-  ) {
-    if (ROLES[player.role].faction === 'goose' || isDuckRole(player.role)) {
+  if (agreedToWalk && (ROLES[player.role].faction === 'goose' || isDuckRole(player.role))) {
+    const partnerFollowingMe =
+      partner?.ai?.tactical?.action === 'follow' &&
+      partner.ai.tactical.targetId === player.id &&
+      now < (partner.ai.tactical.expiresAt || 0);
+    if (!partnerFollowingMe) {
       const isEscort = incoming.intent === 'escort_task' || incoming.intent === 'vouch' || /放风/.test(text);
-      setSyncOrder(
-        player,
-        'follow',
-        {
-          targetId: partner.id,
-          statusText: isEscort ? `🛡️ 替 ${partner.name} 放风护航` : `🤝 与 ${partner.name} 抱团同行`,
-          durationMs: isEscort ? 6500 : 12000
-        },
-        now
-      );
-      if (ROLES[player.role].faction === 'goose' && ROLES[partner.role].faction === 'goose') {
-        const rm = getRoomAt(player.x, player.y).name;
-        player.addClue(`在${rm}与${partner.name}约定抱团互保同行`, partner.name, -5, now);
-        partner.addClue(`在${rm}与${player.name}约定抱团互保同行`, player.name, -5, now);
-      }
+      setSyncOrder(player, 'follow', {
+        targetId: partner.id,
+        statusText: isEscort ? `🛡️ 替 ${partnerName} 放风护航` : `🤝 与 ${partnerName} 抱团同行`,
+        durationMs: isEscort ? 6500 : 12000
+      }, now);
     }
   }
 }
@@ -711,8 +743,10 @@ function generateChatText(player, target, roomName, engine, options, defaultPick
         `请按你的职业与性格选 1 项，输出「编号|一句自然口语」（直呼${targetDispName}，换个自然说法别复读）！`
       ].join('\n');
 
+  // Casual roam banter must respond immediately (<1s) instead of spending 10s deep-thinking in silence!
+  const banterCfg = cfg ? { ...cfg, thinkingEffort: 'none' } : cfg;
   fastSingleCompletion(
-    cfg,
+    banterCfg,
     [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMsg }
@@ -795,7 +829,7 @@ export function stepAIRoamChat(player, engine, now) {
     if (!o.alive || o.id === player.id) return false;
     if (!canChatMutually(player, o, engine, closedDoors)) return false;
     if (o.ai?.lastChatAt && now - o.ai.lastChatAt < 5500) return false;
-    const pairGap = isAlreadyTogether(player, o, now) ? 45000 : 28000;
+    const pairGap = isAlreadyTogether(player, o, now) ? 24000 : 18000;
     const lastPair = Math.max(ai.chattedWithAt.get(o.id) || 0, o.ai?.chattedWithAt?.get(player.id) || 0);
     return !lastPair || now - lastPair >= pairGap;
   });

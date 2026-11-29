@@ -650,6 +650,23 @@ select option {
   padding-top: 4px;
 }
 
+.inline-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-field-row input,
+.inline-field-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.inline-field-row .btn-pill-sm {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .test-row {
   display: flex;
   align-items: center;
@@ -2022,8 +2039,8 @@ select option {
 
 .sum-roster {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(198px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 8px;
 }
 
 .sum-person {
@@ -2031,7 +2048,7 @@ select option {
   border: 1px solid var(--line);
   border-left: 3px solid var(--accent);
   border-radius: 14px;
-  padding: 10px 12px;
+  padding: 9px 11px;
   font-size: 12px;
 }
 
@@ -2039,6 +2056,7 @@ select option {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  padding-bottom: 12px;
 }
 
 .summary-actions {

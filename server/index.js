@@ -5,7 +5,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { isDuckRole, PLAYER_COLORS, PLAYER_HATS, QUICK_SHOUTS, ROLES, TICK_RATE } from '../shared/protocol.js';
-import { testLlmLatency } from './fastLlm.js';
+import { detectThinkingSupport, fetchLlmModels, testLlmLatency } from './fastLlm.js';
 import { ManorGameEngine } from './gameEngine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -127,6 +127,22 @@ const server = http.createServer(async (req, res) => {
   if (reqPath === '/api/test-llm' && req.method === 'POST') {
     const cfg = await readJsonBody(req);
     const result = await testLlmLatency(cfg);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(result));
+    return;
+  }
+
+  if (reqPath === '/api/models' && req.method === 'POST') {
+    const cfg = await readJsonBody(req);
+    const result = await fetchLlmModels(cfg);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(result));
+    return;
+  }
+
+  if (reqPath === '/api/probe-thinking' && req.method === 'POST') {
+    const cfg = await readJsonBody(req);
+    const result = await detectThinkingSupport(cfg);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(result));
     return;

@@ -1,14 +1,18 @@
 import { ROOMS } from '../shared/manorMap.js';
 import { isDuckRole, OPENING_KILL_LOCK_SEC, ROLES, TACTICAL_LLM_TIMEOUT_MS } from '../shared/protocol.js';
-import { buildSpatialRadar, getKillWitnesses } from './aiMemory.js';
+import { buildSpatialRadar, getKillWitnesses, isMorphSpotSafe } from './aiMemory.js';
 import { fastSingleCompletion, hasValidLlmConfig } from './fastLlm.js';
 import { dist2D } from './physics.js';
 
-const CHOICE_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》自主AI选手的战术大脑。
-系统已把当前真实视野、目击者风险与全部合法行动整理成编号选项（1~5）。
-请完全根据你自己的【职业目标】【性格人设】【场上记忆】自主判断（激进人设敢赌敢冲，稳健人设偏保守求证；若有教练本轮耳麦密令则最高优先级服从），选出你最想执行的一项！
-严格只回复一行：选项编号|8到18字内心决策理由
-示例：1|厨房无目击，锁门单杀后1.5秒钻密道完美洗白`;
+const CHOICE_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》高水平自主AI选手的战术大脑。
+系统已把当前真实视野、目击者风险与合法行动整理成编号选项（1~5）。
+请严格遵守高胜率实战纪律（若有教练本轮耳麦密令则最高优先级服从）：
+- 坏鸭/变形鸭/炸弹王：绝不在有目击者时盲目当面刀人或当面变身（除非残局这一刀直接赢，或变形鸭正顶着别人脸嫁祸）；人多先拉停电、装做任务或转移找落单。
+- 鹈鹕：绝不当众张嘴吞人！只在目标落单无目击或残局必胜时吞噬，肚里有活口后注意避开警长并伺机拍铃消化。
+- 警长：误杀好人会当场双双暴毙！没有亲眼铁证（当面刀/吞人/钻密道/当面变身）切忌靠猜盲刀，留刀回圆桌盘逻辑更稳；若亲眼见鹈鹕吞人则立刻刀鹈鹕救人，别拍铃。
+- 好人：握铁证优先拍铃，停电优先修电闸，远离高疑对象，优先清任务或与可信队友抱团。
+严格只回复一行：选项编号|8到18字简明战术理由
+示例：1|厨房无目击，锁门单杀后钻密道洗白`;
 
 const GLOBAL_MAX_INFLIGHT = 4;
 let globalInflight = 0;
@@ -24,20 +28,25 @@ export function buildTacticalOptions(player, engine, radar, now) {
   // --- DUCK FACTION OPTIONS (DUCK / MORPHLING / DEMOLITIONIST) ---
   if (isDuckRole(role)) {
     const isDemo = role === 'demolitionist';
-    if (role === 'morphling' && engine.canMorph?.(player, now)) {
+    const rememberedFaces = role === 'morphling' ? (engine.getRememberedMorphTargets?.(player) || []) : [];
+    if (role === 'morphling' && engine.canMorph?.(player, now) && rememberedFaces.length > 0) {
+      const safeNow = isMorphSpotSafe(player, engine, now);
+      const faceNames = rememberedFaces.map((f) => f.name).join('、');
       opts.push({
         action: 'morph',
-        label: `🎭 变身成 ${player.morphSample.name}`,
-        desc: `立刻变身伪装成 ${player.morphSample.name}（持续14秒），趁变身去刀人或钻密道嫁祸给 ${player.morphSample.name}！`
+        label: safeNow ? `🎭 躲角落变身(${faceNames})` : `🎭 先避开视线再变身(${faceNames})`,
+        desc: safeNow
+          ? `当前无人盯着，立刻变身伪装（已记样貌：${faceNames}，持续14秒），再去刀其他人嫁祸！`
+          : `附近有人盯着绝不当面变身！先溜到无人角落再变身（已记样貌：${faceNames}）去嫁祸！`
       });
-    } else if (role === 'morphling' && !player.morphSample && radar.nonDuckVisible.length > 0) {
+    } else if (role === 'morphling' && rememberedFaces.length === 0 && radar.nonDuckVisible.length > 0) {
       const sTgt = radar.nonDuckVisible[0];
       opts.push({
         action: 'morph',
         targetId: sTgt.id,
         targetName: sTgt.name,
-        label: `🧪 贴近采集 ${sTgt.name} 变身样本`,
-        desc: `先靠过去偷偷采集 ${sTgt.name} 的样本，随后就能随时变身成 ${sTgt.name} 嫁祸！`
+        label: `🧠 靠近 ${sTgt.name} 记住样貌`,
+        desc: `和 ${sTgt.name} 待在一起约 2.5 秒记住对方样貌，之后就能躲角落变身成 ${sTgt.name} 嫁祸！`
       });
     }
     if (radar.killReady && radar.isolatedPrey && !(isDemo && radar.isolatedPrey.bomb)) {
@@ -121,17 +130,19 @@ export function buildTacticalOptions(player, engine, radar, now) {
 
   // --- PELICAN (SOLO NEUTRAL) OPTIONS ---
   if (role === 'pelican') {
-    if (engine.canPelicanEat?.(player, now) && radar.visibleOthers.length > 0) {
-      const prey = radar.visibleOthers[0];
-      const soloTarget = radar.visibleOthers.length === 1;
+    const freeOthersCount = engine.players.filter((o) => o.alive && !o.swallowedBy && o.id !== player.id).length;
+    const safePrey = engine.canPelicanEat?.(player, now)
+      ? radar.visibleOthers.find(
+          (o) => freeOthersCount <= 2 || getKillWitnesses(player, o, engine, now).length === 0
+        )
+      : null;
+    if (safePrey) {
       opts.push({
         action: 'pelican_eat',
-        targetId: prey.id,
-        targetName: prey.name,
-        label: `🦅 张嘴整只吞噬 ${prey.name}`,
-        desc: soloTarget
-          ? `眼前只有 ${prey.name} 落单！立刻整只吞进肚子里（不留尸体，活到开会直接消化，吞光全场单人独赢！）`
-          : `⚠️眼前不止一人，强行吞噬 ${prey.name} 可能会被旁人看见并集火你，请谨慎权衡`
+        targetId: safePrey.id,
+        targetName: safePrey.name,
+        label: `🦅 张嘴整只吞噬 ${safePrey.name}`,
+        desc: `眼前 ${safePrey.name} 落单无目击！立刻整只吞进肚子里（不留尸体，活到开会直接消化，吞光全场单人独赢！）`
       });
     }
     if ((player.swallowedIds?.length || 0) > 0 && engine.canRingEmergencyBell?.(player, now)) {
@@ -186,7 +197,11 @@ export function buildTacticalOptions(player, engine, radar, now) {
     .map((o) => o.name);
 
   if (role === 'detective' && engine.canInspect?.(player, now) && radar.visibleOthers.length > 0) {
-    const topTarget = [...radar.visibleOthers].sort(
+    const freshVis = radar.visibleOthers.filter(
+      (o) => !player.ai?.inspectedIds?.has(o.id) || (player.suspectScores.get(o.name) || 0) >= 25
+    );
+    const pool = freshVis.length ? freshVis : radar.visibleOthers;
+    const topTarget = [...pool].sort(
       (a, b) => (player.suspectScores.get(b.name) || 0) - (player.suspectScores.get(a.name) || 0)
     )[0];
     opts.push({
@@ -272,7 +287,15 @@ export function buildTacticalOptions(player, engine, radar, now) {
     });
   }
 
-  const trustedNear = radar.trustedPlayers.find((t) => radar.visibleOthers.some((v) => v.id === t.id));
+  const trustedNear = radar.trustedPlayers.find((t) => {
+    if (!radar.visibleOthers.some((v) => v.id === t.id)) return false;
+    const tp = engine.players.find((p) => p.id === t.id);
+    const alreadyFollowingMe =
+      tp?.ai?.tactical?.action === 'follow' &&
+      tp.ai.tactical.targetId === player.id &&
+      now < (tp.ai.tactical.expiresAt || 0);
+    return !alreadyFollowingMe;
+  });
   if (trustedNear) {
     opts.push({
       action: 'follow',
@@ -530,25 +553,30 @@ export function detectTacticalTrigger(player, engine, now) {
     return { kind: 'pelican_crossroad', radar };
   }
 
-  // 2.8 Detective sees someone while inspect is ready AND kills could have occurred (never waste inspect during early roam!)
-  if (
-    player.role === 'detective' &&
-    engine.canInspect?.(player, now) &&
-    radar.visibleOthers.length > 0 &&
-    (engine.bodies.length > 0 ||
+  // 2.8 Detective sees someone while inspect is ready AND kills could have occurred (prefer uninspected players!)
+  if (player.role === 'detective' && engine.canInspect?.(player, now) && radar.visibleOthers.length > 0) {
+    const hasFresh = radar.visibleOthers.some(
+      (o) => !player.ai?.inspectedIds?.has(o.id) || (player.suspectScores.get(o.name) || 0) >= 25
+    );
+    const waitSec = hasFresh ? OPENING_KILL_LOCK_SEC + 10 : OPENING_KILL_LOCK_SEC + 22;
+    if (
+      engine.bodies.length > 0 ||
       Boolean(player.ai.heardSound) ||
       radar.highSuspects.length > 0 ||
-      now - engine.roamStartedAt >= (OPENING_KILL_LOCK_SEC + 10) * 1000)
-  ) {
-    return { kind: 'detective_inspect', radar };
+      now - engine.roamStartedAt >= waitSec * 1000
+    ) {
+      return { kind: 'detective_inspect', radar };
+    }
   }
 
-  // 3. Sheriff sees a suspicious/proven player with kill ready (real LLM Sheriff decides freely whether to shoot!)
+  // 3. Sheriff sees a proven or heavily suspected player with kill ready (avoid waking up to blind-gamble on body reporters!)
   if (player.role === 'sheriff' && radar.killReady && radar.visibleOthers.length > 0) {
     const aliveNames = engine.players.filter((o) => o.alive && o.id !== player.id).map((o) => o.name);
     const provenName = player.getTopHardSuspect(aliveNames, 95);
-    const visSus = radar.highSuspects.find((s) => radar.visibleOthers.some((v) => v.id === s.id));
-    if ((provenName && radar.visibleOthers.some((v) => v.name === provenName)) || (hasRealLlm && visSus)) {
+    const visHighSus = radar.highSuspects.find(
+      (s) => s.score >= 55 && radar.visibleOthers.some((v) => v.id === s.id)
+    );
+    if ((provenName && radar.visibleOthers.some((v) => v.name === provenName)) || (hasRealLlm && visHighSus)) {
       return { kind: 'sheriff_crossroad', radar };
     }
   }
@@ -619,9 +647,17 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
         .join('、')
     : '眼前无人';
 
+  const roleStatus =
+    player.role === 'morphling'
+      ? player.morph && now < player.morph.expiresAt
+        ? ` | 当前伪装:${player.morph.name}(剩${Math.max(1, Math.ceil((player.morph.expiresAt - now) / 1000))}秒)`
+        : ` | 已记样貌:${(engine.getRememberedMorphTargets?.(player) || []).map((f) => f.name).join('、') || '暂无'}`
+      : player.role === 'pelican'
+        ? ` | 肚中活口:${player.swallowedIds?.length || 0}人`
+        : '';
   const menuText = options.map((o, i) => `[${i + 1}] ${o.desc}`).join('\n');
   const userBrief = [
-    `我:${player.name} | 职业:${ROLES[player.role].name} | 性格人设:${player.persona} | 剧本:${player.ai.playbook?.summary || ''}`,
+    `我:${player.name} | 职业:${ROLES[player.role].name} | 性格人设:${player.persona} | 剧本:${player.ai.playbook?.summary || ''}${roleStatus}`,
     `当前房间:${radar.myRoom.name}(相邻:${radar.neighbors.join('、')}) | 停电:${radar.lightsOut ? '是' : '否'} | 可出刀:${radar.killReady ? '是' : '冷却中'}`,
     `眼前局势:${visibleSummary}`,
     player.ai.heardSound && now < player.ai.heardSound.expiresAt
@@ -635,16 +671,20 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
     .filter(Boolean)
     .join('\n');
 
+  const fastTacticalCfg =
+    cfg && ['medium', 'high', 'max'].includes(String(cfg.thinkingEffort || '').toLowerCase())
+      ? { ...cfg, thinkingEffort: 'low' }
+      : cfg;
   fastSingleCompletion(
-    cfg,
+    fastTacticalCfg,
     [
       { role: 'system', content: CHOICE_SYSTEM_PROMPT },
       { role: 'user', content: userBrief }
     ],
     {
-      maxTokens: 36,
-      temperature: 0.45,
-      timeoutMs: isWhisper ? 2600 : TACTICAL_LLM_TIMEOUT_MS + 400
+      maxTokens: 64,
+      temperature: 0.22,
+      timeoutMs: isWhisper ? 3200 : TACTICAL_LLM_TIMEOUT_MS + 400
     }
   )
     .then(({ content, latencyMs }) => {

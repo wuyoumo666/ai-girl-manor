@@ -4,7 +4,7 @@ import {
   MEETING_SPEECH_TIMEOUT_MS,
   ROLES
 } from '../shared/protocol.js';
-import { buildPriorRoundsSummary, detectTranscriptContradictions } from './aiMemory.js';
+import { assertedClauses, buildPriorRoundsSummary, detectTranscriptContradictions } from './aiMemory.js';
 import {
   fastSingleCompletion,
   hasValidLlmConfig,
@@ -14,34 +14,61 @@ import {
 const SPEECH_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》圆桌会议里的真人开黑玩家，说话自然实在、让旁观观众一眼就能听懂你的逻辑。
 
 【核心说话铁律】
-1. 紧扣命案现场，绝不跑偏！只要握有🚨【我的永久铁证】（亲眼看谁当面刀人/人群混刀/钻密道），第一句话必须直接点出凶手或混刀嫌疑号数以及同场见证者！如果前面已有目击者指认了当面刀或人群混刀，后面发言必须围绕案发现场的嫌疑人聚焦讨论，绝不被无关的呆呆鸟带偏投错场外人！
-2. 严禁报精确秒数或空谈“时间线”！不要说“十几秒前/二十几秒前/时间线对不上”，直接讲具体事实：去了哪几个房间、和几号一起走、听见哪边传来打斗惨叫、尸体在哪个房间、谁在案发房附近！（总任务条每做满4个才跳一次，绝不能靠盯进度条判真假任务！）
+1. **紧扣全场核心矛盾，绝不各说各话！** 只要握有🚨【我的永久铁证】（当面刀人/混刀/钻密道/吞人/血手印），第一句直接点出号数与房间！若前面已出现核心焦点（报尸人路线断层、两人说法矛盾、炸弹首传链、有人被直接点名质疑），后面发言必须**顺着焦点深挖、核实或正面回应**，把全场讨论往真相和归票方向带！
+2. **路线必须前后自洽，严禁报精确秒数！** 不要说“十几秒前/时间线对不上”，直接讲真实走过的房间和碰见过谁；**绝不能嘴上说“我在X房见过某人”却在自己路线里漏掉X房**！（总任务条每满4项才跳一次，绝不能靠盯进度条判假任务！）
 3. 严禁模糊指代“你/他”！多人圆桌提到任何玩家必须直呼编号（如“2号”“5号”）。
-4. 禁止反复念口头禅、禁止故作惊讶、禁止尬演！不要刷“别编了”“等一下”“笑死”“卧槽”“居然”“天哪”，也不要“大家好”“我认为”“综上所述”官话，用正常聪明人开黑的平实口吻即可。
-5. **极简干脆（严格 18~42 字，最多 2 句短话！）**：
-   ① 报简短路线+见过谁（若有亲眼铁证/查验血手印直接放最前）；
-   ② 直接表态投几号或点后置位活人发言。**严禁点【已阵亡/出局】的死人发言、补路线或投票！如果我是末置位（后面已无人发言），绝不说“先听谁说/补路线”，直接给投票结论或弃票！**
-6. 阵营与特色职业策略：
-   - 好人/警长/侦探：有亲眼铁证或侦探血手印直接锁凶；人群混刀只盘现场人；炸弹死因别误伤路人；被变形鸭嫁祸就叫同行队友作证。
-   - 坏鸭/变形鸭/炸弹王：顺着【私密策略】简短报路线甩锅好人；**绝不主动举报队友**（除非队友已被 3+ 人铁证锁死救不回来才顺势倒钩）；绝不自曝。
-   - 鹈鹕（中立独赢）：装好人挑拨互投；目击鹈鹕吞人则全员优先出鹈鹕。
-   - 呆呆鸟：微微回避路线骗票，别太浮夸。
+4. 禁止反复念口头禅、禁止故作惊讶、禁止尬演！用聪明真人开黑的平实锐利口吻，直接讲推理和证据。
+5. **干货精炼（28~68 字，2~3 句完整短话，逻辑讲透不废话！）**：
+   ① 正面回应被点名的问题或切入核心矛盾，并简明交代自洽路线+目击；
+   ② 给出清晰判断：直接归票投几号，或点名后置位活人补关键信息。**严禁喊“投/出/票”或点名【已阵亡/出局】的死人！死人不能发言也不能被放逐；若你刚见过某死人钻密道/动手，那是变形鸭顶着他的脸嫁祸，绝不能喊“先出死人”！如果我是末置位（后面已无人发言），绝不说“先听谁说/补路线”，直接总结全场并定票或弃票！**
+6. 阵营与全特殊职业常识（必须真正理解并在推理中运用）：
+   - **变形鸭**：能记住多人样貌后躲角落变身嫁祸。若目击指认“X号作案”，但X号有强同行证人、或有人撞见“两个X号/假冒自己”，先考虑变形鸭顶包别盲投X号！反之亲眼看见【当面变身/现原形】就是 100% 铁变形鸭直接全票出！
+   - **鹈鹕**：中立独赢，把活人整只吞进肚子不留尸体，开会时肚中活口立刻消化。若有人没出尸体就缺席出局（尤其是有人拍紧急铃后出现失踪），要怀疑场上有鹈鹕并盘查落单者与拍铃人；亲眼见某人吞人则全员优先出鹈鹕！**若鹈鹕被刀死、肚子里的人原地蹦出来复活，绝对不是“人群混刀”！蹦出来的人是刚脱险的受害者，刀死鹈鹕的人确定带刀（可能是警长也可能是坏鸭，要让对方和真警长对跳确认，别瞎报混刀或错投被救者）！**
+   - **炸弹王**：埋弹 1.8 秒后响起，中弹者会疯狂击鼓传花传弹（炸弹被传回时，连炸弹王本人都可能被自己炸死）；所以传弹者或爆炸旁人未必是炸弹王，应重点问【最初身上响弹的人】之前贴近过谁！
+   - **加拿大**：谁刀、炸或吞掉加拿大，1 秒后系统自动强制凶手本人自爆报警！若报尸人路线有断层、说不出凶手去向或死者生前悄悄透露过自己是加拿大，**必须高度优先怀疑他触发了加拿大自爆**；但同时要防**呆呆鸟反套路**——呆呆鸟会抢先报尸并故意慌张结巴假装“莫名其妙自动拉会”冒充刀中加拿大骗票！区分关键：①真狼触发加拿大通常会强装镇定编假目击甩锅，反而主动喊“怎么突然自动报警/路线记不清/要投投我”的更像呆呆鸟；②若活着的真加拿大点破“死者不可能是加拿大”，就绝对不是加拿大自爆！
+   - **警长 / 侦探 / 呆呆鸟 / 防诈术**：警长误杀好人会同地双尸同归于尽（不是双刀狼），警长刀呆呆鸟不会误杀；侦探每轮只能查验1人、查血手印只看本轮是否行凶（刀人/埋弹/吞人都带血；若有人第1轮就自称同时验了2人，必是假侦探！）；**好人严禁凭空编造没发生过的技能结果**（侦探若本轮没来得及验人，绝不能谎称“验了X号带血/无血”！警长/侦探若见别人悍跳自己的唯一职业，立刻对跳拆穿真假！）；**好人识破谎言铁律**：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击泼脏水！听到别人单边宣称“验出带血 / 亲眼见X钻密道或逃跑”时，绝不无条件轻信——先看有没有真神职对跳、核对发言人路线是否自洽、被指认者有无同行证人，再分辨谁在撒谎！**防呆呆鸟骗票铁律**：若某人没有作案/密道/炸弹铁证，却主动承认“路线乱/乱晃/票我也行”引人注意，极可能是呆呆鸟钓鱼，千万别全票送呆呆鸟独赢，先把焦点拉回命案和真凶！
+   - **坏鸭/变形鸭/炸弹王（高阶主动骗人玩法）**：
+     ① **九真一假圆谎**：凡是曾与活人碰面过的房间**绝不否认**（否则立刻被目击者拆穿！），只隐去行凶/钻密道环节，用“早一步路过/刚到现场/别人后进房”自然圆过去；
+     ② **主动造假与悍跳（制造复杂博弈！）**：不要只会干巴巴报路线！结合你的诈术策略，可在合适时机**悍跳侦探**（对碰过面的好人发假“带血查杀”或给队友发假“清白金水”，遇真侦探对跳就反咬对方假跳）、**编造合情理的假目击**（声称撞见某好人从案发现场方向匆匆跑开或贴近死者）、或被单人目击时直接**1v1强硬反咬对方是真凶/变形鸭泼脏水**！
+     ③ **双狼强协同**：如果队友已经发言，**绝对不能说出和队友路线矛盾的伪证打队友脸，也绝不和队友撞车抢跳同一个神职**！要么顺着队友口径帮腔站边，要么齐心把脏水泼向同一个活人好人（除非队友已被 2+ 人铁证锁死救不回来，才果断倒钩洗白自己）；**绝不甩锅给已阵亡的死人**；绝不自曝！
+   - **鹈鹕（中立独赢）**：死装好人挑拨互投！也可主动放烟雾弹（编合理假目击泼脏水给带队好人，或假保无威胁者换信任）让好人与坏鸭互咬！**绝对严禁自曝身份，严禁在公开发言里说出“在我肚子里 / 我吞了X号 / 我是鹈鹕 / 谁落单我盯谁”**——吞人记录只能藏在心声里！
+   - **呆呆鸟**：唯一赢法是让全场把你投出局！没人踩你时微微回避路线引人怀疑；若你抢先报了尸体，可以**故意装作“不小心刀中加拿大被迫1秒自动报警、慌乱圆不回来”**来骗好人全票投你；一旦有人踩你，千万别拼命洗白甩锅，顺势露怯把票引到自己身上！
    - 有【教练绝密耳麦密令】则最高优先级执行，绝不提“教练”。
 
 严格按两行输出（不要JSON、不要星号）：
-心声：8-18字简明盘算
-发言：18-42字极简干脆、一针见血的圆桌短句`;
+心声：10-22字简明盘算（狼队/鹈鹕可在此盘算骗术与队友配合）
+发言：28-68字干货满满、紧扣焦点的2-3句圆桌发言`;
 
 const FAST_VOTE_SYSTEM_PROMPT = `你是《AI娘庄园》圆桌投票决策器。看完所有发言后冷静定票！
 规则：
 1. 若有【教练绝密耳麦密令】明确点名投几号或别投几号，最高优先级遵从！
 2. 好人阵营若自己握有🚨【亲眼目睹铁证】（当面单杀/钻密道）且凶手存活，必须无条件投该凶手！
 3. **言行一致**：如果自己在刚才的发言里已经明确表态“投X号/出X号”，除非后面有铁证反转，必须投你表态的那个人，绝不能嘴上说投A手滑投B！
-4. **防鹈鹕拍铃消化**：如果有人主动拍紧急铃后立刻出现“无尸失踪”，拍铃者极可能是吞人后急着拍铃消化的鹈鹕，优先重锤拍铃人！
-5. **残局同行互保绝不分票**：只剩 3~4 人时，绝不能和本轮与你同行互保/路线互证/明跳警长的队友互投！必须集火把落单外置位嫌疑人投出去，否则平票散会必输！
-6. 如果本轮有目击者明确指认了当面刀人凶手或【人群混刀嫌疑名单】，好人只能在案发现场嫌疑人里投票（或人太多分不清时投 skip），严禁去投不在案发现场的呆呆鸟！
-7. 坏鸭优先抱团投威胁最大的好人；鹈鹕挑拨互投或冲票威胁者；呆呆鸟随便投或 skip。
+4. 有人缺席会议只说明已经出局（可能是尸体未被发现，也可能是被鹈鹕吞食消化）。怀疑谁要结合自己的目击、公开发言和职业规则（鹈鹕无尸吞人、炸弹会传弹不冤枉传弹好人、刀中加拿大被迫自报）。**若有人报告“X号刀死鹈鹕救出肚子里的人”，则倒地的是鹈鹕、蹦出来的人绝不是混刀；若自己是真警长而X号不是自己，则X号必为带刀坏鸭，无条件投X号！**
+5. **识别真假对跳与假消息**：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击！若你是真侦探或真警长而另有活人跳了你的唯一职业，无条件投该悍跳假货！其他好人遇到双神职对跳或单人指控 1v1 互咬时，绝不盲信先发言的人，结合路线自洽度、目击证人和前轮投票分辨真假！残局也要分清事实与推断：同行只能证明那一段路，自称神职也要核实。**注意变形鸭嫁祸**：如果有人撞见“两个X号 / 假冒自己”或X号被队友强力互保，要防变形鸭顶包，别盲投被冒充的X号；但若有人亲眼看到某人【当面变身或现原形】或【当面吞人】，必须无条件投该真凶！
+6. 如果本轮有目击者明确指认了当面刀人凶手或【人群混刀嫌疑名单】，好人只能在案发现场嫌疑人里投票（或人太多分不清时投 skip），严禁去投不在案发现场的呆呆鸟！如果某人无实锤却主动说“路线乱/乱晃/票我也行”，高度防呆呆鸟骗票，优先投真凶或弃票！
+7. **坏鸭高阶投票纪律**：严禁误投未暴露的坏鸭队友；**双狼存活时严禁分票**，务必与队友统一集火同一个非坏鸭活人目标（或一起跟场上最热的好人焦点票，避免把票送给呆呆鸟！）；若队友已被全场铁证锁死必出，才可果断跟票倒钩保自己。鹈鹕挑拨互投或冲票威胁者；呆呆鸟随便投或 skip。
 输出格式：先1句极简理由，最后一行只写「投票：X号」或「投票：skip」。`;
+
+const SHERIFF_CLAIM_RE = /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?警长)(?![吗么？?])/;
+const DET_CLAIM_RE =
+  /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?侦探)(?![吗么？?])|(?:^|[，,。！？!\s])(?:我(?:刚才?|本轮)?|刚|刚才)?(?:亲手)?(?:查验|验[了出过]?)\s*\d+号[^，。！？]{0,8}(?:带血|有血|血手印|无血|清白)/;
+
+function claimsRoleInText(text, re) {
+  return assertedClauses(text).some((clause) => !/^\d+号/.test(clause.trim()) && re.test(clause));
+}
+
+function witnessedPelicanKiller(text, aliveOthers) {
+  const clauses = assertedClauses(text);
+  const pelicans = new Set(clauses.flatMap(c =>
+    [...c.matchAll(/(\d+号)(?:就是|是)鹈鹕|鹈鹕\s*(\d+号)/g)].map(m => m[1] || m[2])));
+  for (const clause of clauses) {
+    if (!/亲眼|我(?:刚|当时)?(?:看见|看到|目睹|见到|被)|把我救|救了我/.test(clause)) continue;
+    const hit = clause.match(/(\d+号)[^\d号]{0,12}(?:刀死|刀了|干掉|杀了|斩了)(?:了)?\s*(鹈鹕|\d+号)/);
+    if (hit && aliveOthers.includes(hit[1]) && (hit[2] === '鹈鹕' || pelicans.has(hit[2]))) return hit[1];
+  }
+  return null;
+}
 
 function buildCompactContext(player, engine, aliveOthers) {
   const m = engine.meeting;
@@ -57,28 +84,72 @@ function buildCompactContext(player, engine, aliveOthers) {
       : []
   );
   const now = Date.now();
-  const hardClues = (player.hardClues || [])
-    .filter((c) => (!c.target || aliveOthers.includes(c.target)) && !(c.target && duckMateNames.has(c.target)))
+  const privateSelfActions = (player.hardClues || [])
+    .filter((c) => c.text.startsWith('【私密行动】'))
     .slice(-4)
-    .map((c) => c.text);
-  const formattedClues = player.clues
+    .map((c) => c.text.replace(/^【私密行动】/, ''));
+  const hardClues = (player.hardClues || [])
     .filter(
       (c) =>
-        !(c.target && duckMateNames.has(c.target) && c.score > 0) &&
-        (c.score !== 0 ||
-          c.text.includes('做任务') ||
-          c.text.includes('倒地现场') ||
-          c.text.includes('烤鹅腿') ||
-          c.text.includes('惨叫声') ||
-          c.text.includes('爆炸') ||
-          c.text.includes('炸弹'))
+        !c.text.startsWith('【私密行动】') &&
+        (!c.target || aliveOthers.includes(c.target)) &&
+        !(c.target && duckMateNames.has(c.target))
     )
     .slice(-4)
     .map((c) => c.text);
+  const deadHardFaceClues =
+    ROLES[player.role].faction === 'goose'
+      ? (player.hardClues || [])
+          .filter((c) => {
+            if (c.text.startsWith('【私密行动】') || !c.target || c.target === player.name) return false;
+            if (aliveOthers.includes(c.target) || c.score < 65) return false;
+            // Seeing a Pelican swallow, a live Morphling reveal (target IS the Morphling), or Sheriff's own kill is NOT someone wearing target's face!
+            if (/整只吞掉|当面解除变身|现出真身|当面变身/.test(c.text)) return false;
+            const iKilledThem = (player.hardClues || []).some(
+              (h) => /亲手刀掉|当面拔刀正法|亲手拔刀正法/.test(h.text) && h.text.includes(c.target)
+            );
+            return !iKilledThem;
+          })
+          .slice(-2)
+      : [];
+  const formattedClues = player.clues
+    .filter((c) => {
+      if (c.text.startsWith('【私密行动】')) return false;
+      if (c.target && duckMateNames.has(c.target) && c.score > 0) return false;
+      // Drop roam-chat route-check clues from players who are already dead so living seats don't fact-check dead victims!
+      const claimer = c.text.match(/(\d+号)自称刚从/)?.[1];
+      if (claimer && !aliveOthers.includes(claimer)) return false;
+      return (
+        c.score !== 0 ||
+        c.text.includes('做任务') ||
+        c.text.includes('倒地现场') ||
+        c.text.includes('共同发现') ||
+        c.text.includes('烤鹅腿') ||
+        c.text.includes('惨叫声') ||
+        c.text.includes('爆炸') ||
+        c.text.includes('约定抱团') ||
+        c.text.includes('自称刚从') ||
+        c.text.includes('加拿大') ||
+        c.text.includes('炸弹')
+      );
+    })
+    .slice(-4)
+    .map((c) => {
+      if (c.target && c.target !== player.name && !aliveOthers.includes(c.target) && c.score >= 65) {
+        const iKilledThem = (player.hardClues || []).some(
+          (h) => /亲手刀掉|当面拔刀正法|亲手拔刀正法/.test(h.text) && h.text.includes(c.target)
+        );
+        if (/整只吞掉|当面解除变身|现出真身|当面变身/.test(c.text) || iKilledThem) {
+          return `${c.text}（${c.target}已阵亡）`;
+        }
+        return `${c.text.replace(/（100%铁狼实锤！）|（实锤坏鸭）/g, '')}（⚠️注意：${c.target}本轮已阵亡不可投票，说明可能有变形鸭顶着${c.target}的脸作案！）`;
+      }
+      return c.text;
+    });
   // Deduplicated plain room sightings (NO confusing "27秒前 / 14秒前" stopwatches!)
   const seenMap = new Map();
   for (const s of player.ai.sightings || []) {
-    if (now - s.at <= 90000 && aliveOthers.includes(s.name)) {
+    if (now - s.at <= 90000) {
       seenMap.set(s.name, s.room);
     }
   }
@@ -86,31 +157,16 @@ function buildCompactContext(player, engine, aliveOthers) {
 
   const contradictions = detectTranscriptContradictions(player, engine, now);
   const { summaryText: priorRoundsText, silencedAlerts } = buildPriorRoundsSummary(player, engine, aliveOthers);
-  const coTravelNames = aliveOthers.filter((n) => (player.ai.coTravelCounts?.get(n) || 0) >= 3);
-  const trustedNames = [
-    ...new Set([
-      ...aliveOthers.filter((n) => (player.suspectScores.get(n) || 0) <= -14),
-      ...coTravelNames
-    ])
-  ];
+  const coTravelNames = [...(player.ai.coTravelCounts || [])].filter(([, count]) => count >= 3).map(([name]) => name);
+  const trustedNames = aliveOthers.filter(n => (player.suspectScores.get(n) || 0) <= -14);
   const exposedWitnesses = (player.ai.exposedTo || []).filter((n) => aliveOthers.includes(n));
 
   const deadPlayers = engine.players.filter((p) => !p.alive);
   const deadLabels = deadPlayers.map((p) => {
     if (p.name === m.victimName) return `${p.name}(本轮遇害)`;
-    if (p.diedRound === (m.round || 1) && String(p.deathReason || '').includes('鹈鹕')) {
-      return `${p.name}(本轮无尸失踪·已死)`;
-    }
     if (p.diedRound === (m.round || 1)) return `${p.name}(本轮已阵亡)`;
     return `${p.name}(已出局)`;
   });
-  const hasMissingVictim = deadPlayers.some(
-    (p) => p.name !== m.victimName && p.diedRound === (m.round || 1) && String(p.deathReason || '').includes('鹈鹕')
-  );
-  const bellDigestionSuspect =
-    m.reason === 'bell' && hasMissingVictim && m.reporterName !== player.name && aliveOthers.includes(m.reporterName)
-      ? m.reporterName
-      : null;
   const endgameCount = aliveOthers.length + 1;
   const isGoodPlayer = ROLES[player.role].faction === 'goose';
   const queue = m.speakerQueue || [];
@@ -120,29 +176,188 @@ function buildCompactContext(player, engine, aliveOthers) {
     .filter(Boolean);
   const alreadySpoken = (m.transcript || []).map((t) => t.speakerName);
 
+  // Table-wide public deduction reminders (strictly from public transcript — zero hidden leaks!)
+  const tableTwinWarned = [];
+  const aliveSet = new Set([player.name, ...aliveOthers]);
+  const detClaimers = [];
+  const sheriffClaimers = [];
+  let hasSingleSidedTableClaim = false;
+  let sheriffArmedPelicanKiller = '';
+  let sheriffFakeClaimer = '';
+  let detectiveFakeClaimer = '';
+  const allPublicEntries = [
+    ...(engine.meetingHistory || []).flatMap((h) => h.transcript || []),
+    ...(m.transcript || [])
+  ];
+  for (const entry of allPublicEntries) {
+    if (!aliveSet.has(entry.speakerName)) continue;
+    if (!detClaimers.includes(entry.speakerName) && claimsRoleInText(entry.text, DET_CLAIM_RE)) {
+      detClaimers.push(entry.speakerName);
+    }
+    if (!sheriffClaimers.includes(entry.speakerName) && claimsRoleInText(entry.text, SHERIFF_CLAIM_RE)) {
+      sheriffClaimers.push(entry.speakerName);
+    }
+  }
+  for (const entry of m.transcript || []) {
+    if (
+      entry.speakerId !== player.id &&
+      aliveOthers.includes(entry.speakerName) &&
+      (/亲眼|钻(?:地下)?密道|当面刀|一刀杀|查杀|带血|血手印|从.*跑/.test(entry.text) ||
+        claimsRoleInText(entry.text, DET_CLAIM_RE) ||
+        claimsRoleInText(entry.text, SHERIFF_CLAIM_RE))
+    ) {
+      hasSingleSidedTableClaim = true;
+    }
+    for (const name of aliveOthers) {
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (
+        !tableTwinWarned.includes(name) &&
+        new RegExp(`(?:两个|双|假冒|冒充|顶着)${esc}|假${esc}`).test(entry.text)
+      ) {
+        tableTwinWarned.push(name);
+      }
+    }
+    if (player.role === 'sheriff') {
+      sheriffArmedPelicanKiller ||= witnessedPelicanKiller(entry.text, aliveOthers);
+    }
+  }
+  if (player.role === 'sheriff') {
+    sheriffFakeClaimer = sheriffClaimers.find((n) => n !== player.name) || '';
+  }
+  if (player.role === 'detective') {
+    detectiveFakeClaimer = detClaimers.find((n) => n !== player.name) || '';
+  }
+  const tableRoleClashes = [];
+  if (detClaimers.length >= 2) {
+    tableRoleClashes.push(
+      `⚔️【真假侦探对跳！】${detClaimers.join(' 与 ')} 都在自称侦探！场上最多只有1个真侦探，两人里必有一只在撒谎的坏鸭/鹈鹕！请核对双方路线、目击证人与给谁发假金水，切勿盲信先跳的人！`
+    );
+  }
+  if (sheriffClaimers.length >= 2) {
+    tableRoleClashes.push(
+      `⚔️【真假警长对跳！】${sheriffClaimers.join(' 与 ')} 都在自称警长！场上只有1个真警长，两人里必有一只在撒谎悍跳！请结合动线与目击证人分辨真假！`
+    );
+  }
+  const detectiveInspectClue =
+    player.role === 'detective'
+      ? [...(player.hardClues || [])].reverse().find((c) => c.text.includes('侦探查验'))?.text || ''
+      : '';
+  const myOwnLastSpeech =
+    engine.phase === 'vote'
+      ? [...(m.transcript || [])].reverse().find((t) => t.speakerId === player.id)?.text || ''
+      : '';
+
+  // Duck "90% truth" alibi, 2-Duck team coordination & proactive deception brief
+  let duckAlibiGuide = '';
+  let duckTeamSync = '';
+  let deceptionBrief = '';
+  if (isDuckRole(player.role)) {
+    const aliveSeenNonDucks = [
+      ...new Set(
+        (player.ai.sightings || [])
+          .filter((s) => now - s.at <= 90000 && aliveOthers.includes(s.name) && !duckMateNames.has(s.name))
+          .map((s) => s.name)
+      )
+    ];
+    const aliveSeenRooms = [
+      ...new Set(
+        (player.ai.sightings || [])
+          .filter((s) => now - s.at <= 90000 && aliveOthers.includes(s.name) && !duckMateNames.has(s.name))
+          .map((s) => s.room)
+      )
+    ];
+    if (aliveSeenRooms.length) {
+      duckAlibiGuide = `🎭【坏鸭九真一假圆谎铁律】你本轮在【${aliveSeenRooms.join('、')}】和活人好人碰过面，报路线时绝对不能否认去过这些房间（否认必穿帮！）！只隐藏行凶/钻密道动作，顺着真实走过的房间用时间差自然圆谎。`;
+    }
+    const aliveMateNames = [...duckMateNames].filter((n) => aliveOthers.includes(n));
+    const nonDuckAlive = aliveOthers.filter((n) => !duckMateNames.has(n));
+    const mateClaimedDet = aliveMateNames.find((n) => detClaimers.includes(n)) || '';
+    if (aliveMateNames.length) {
+      const aliveTotal = aliveOthers.length + 1;
+      const aliveDuckTotal = aliveMateNames.length + 1;
+      const mateSpeeches = (m.transcript || [])
+        .filter((t) => aliveMateNames.includes(t.speakerName))
+        .map((t) => {
+          const push = extractDeclaredVote(t.text, nonDuckAlive) || [...extractAccusedTargets(t.text, nonDuckAlive).keys()][0];
+          return `${t.speakerName}刚说「${t.text.slice(0, 42)}」${push ? `（目标倾向:${push}）` : ''}`;
+        });
+      const mateIsReporter = m.reason === 'body' && aliveMateNames.includes(m.reporterName);
+      duckTeamSync = `🤝【双狼协同作战】当前存活${aliveTotal}人（含你们${aliveDuckTotal}只坏鸭），切忌双狼分票或互相打脸！${
+        mateSpeeches.length
+          ? `队友动向：${mateSpeeches.join('；')}——请顺着队友口径帮腔或与队友齐票集火同一非坏鸭活人（除非队友已被2+人铁证锁死才倒钩）！`
+          : `你先发言，给队友留好帮腔空间，挑1名非呆呆鸟活人集中引导焦点！`
+      }${
+        mateIsReporter
+          ? `若有人怀疑队友 ${m.reporterName} 是“刀中加拿大被迫自爆”，立刻帮腔质疑“尸体又不会亮身份凭什么硬扣死者是加拿大，别被人带节奏”！`
+          : ''
+      }`;
+    }
+
+    const style = player.ai.playbook?.deceptionStyle || 'steady_alibi';
+    const frameTarget = aliveSeenNonDucks[0] || nonDuckAlive[0] || '';
+    if (exposedWitnesses.length === 1) {
+      deceptionBrief = `🎭【主动反咬诈术】只有 ${exposedWitnesses[0]} 单人看见你！绝不干巴巴否认，直接反咬 ${exposedWitnesses[0]} 是真凶/变形鸭/狼人泼脏水（甚至抢先自称侦探或警长争夺全场信任），把局势打成 1v1 互咬！`;
+    } else if (mateClaimedDet) {
+      deceptionBrief = `🎭【配合队友悍跳】队友 ${mateClaimedDet} 已在悍跳侦探，你千万别撞车再跳侦探！请以普通好人视角力挺 ${mateClaimedDet}、顺着他的假消息帮腔集火！`;
+    } else if (style === 'fake_detective' && engine.enableSpecialRoles && !detClaimers.includes(player.name)) {
+      const roundNo = m.round || 1;
+      const checkRule =
+        roundNo <= 1
+          ? '注意侦探每轮只能验1人，第1轮最多只报1人的假结果，否则会穿帮！'
+          : '注意侦探每轮只能验1人，若同时报查杀和金水，务必说清一个是上轮验的、一个是本轮验的！';
+      const mateVouch = aliveMateNames[0] ? `，或给队友 ${aliveMateNames[0]} 发假清白金水建立假互保` : '';
+      deceptionBrief = `🎭【主动诈术·可悍跳侦探】${
+        detClaimers.length
+          ? `${detClaimers[0]}刚跳了侦探，若局势有利你可以强势对跳真侦探反咬他假跳！`
+          : `目前还没活人跳侦探！你可以主动冒充侦探抢视野——比如声称贴近验了 ${frameTarget || '某活人好人'} 带血手印发假查杀${mateVouch}（${checkRule}）；若真侦探随后跳出，果断反打对方假跳！`
+      }`;
+    } else if (style === 'frame_sighting' && frameTarget) {
+      deceptionBrief = `🎭【主动诈术·编假目击泼脏水】别只被动报路线！可以顺着你真实路过的周边房间，主动编一条合情理的假目击泼脏水给 ${frameTarget}（如“见${frameTarget}从案发方向匆匆溜出 / 贴近过死者”），注意别否认活人亲眼见过你的房间！`;
+    }
+  } else if (player.role === 'pelican') {
+    deceptionBrief = `🎭【鹈鹕搅局诈术】除了装普通好人报路线，也可主动放烟雾弹（编一条合情理的假目击泼脏水给最有威胁的带队者，或假保无威胁好人换取信任），挑拨好人与坏鸭互咬！`;
+  }
+
   const lines = [
     `【我是谁】${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}${
-      duckMates.length ? ` | 坏鸭队友:${duckMates.join('、')}` : ''
+      duckMates.length ? ` | 坏鸭队友(严禁误投):${duckMates.join('、')}` : ''
     }`,
     deadLabels.length
-      ? `💀【已阵亡/出局（死人不能发言不能投票！严禁点死人补路线/发言！）】${deadLabels.join('、')}${
-          hasMissingVictim ? '（注：有人无尸失踪，场上极可能有鹈鹕！）' : ''
-        }`
+      ? `💀【已阵亡/出局（死人不能发言不能投票！严禁点死人补路线/发言！）】${deadLabels.join('、')}`
       : '',
     `【当前存活】${[player.name, ...aliveOthers].join('、')}`,
-    remainingSpeakers.length
+    engine.phase === 'vote' ? '【投票阶段】所有存活玩家都已发言，请根据完整记录定票。' : remainingSpeakers.length
       ? `【发言顺位】已发言:${alreadySpoken.join('、') || '无'} | 后置位未发言:${remainingSpeakers.join('、')}（想听谁发言只能点这些后置位活人）`
       : `【发言顺位】我是末置位（最后一位发言！后面没人能补路线了，说完立刻投票，直接定票或弃票！）`,
-    bellDigestionSuspect && isGoodPlayer
-      ? `⚠️【拍铃消化警报】${bellDigestionSuspect}主动拍铃后立刻有人无尸失踪！鹈鹕吞人后最常立刻拍铃消化，${bellDigestionSuspect}是头号鹈鹕嫌疑人！`
-      : '',
     isGoodPlayer && endgameCount <= 4
-      ? `⚠️【${endgameCount}人残局归票铁律】现在每票定生死！绝不和同行互保/路线互证的队友${
-          trustedNames.length ? `（${trustedNames.join('、')}）` : ''
-        }反手互投，必须集中票数投出落单外置位嫌疑人，平票散会直接输！`
+      ? `【${endgameCount}人残局】结合案发地点、亲眼目击和公开发言定票；平票则无人出局。`
       : '',
     hardClues.length
       ? `🚨【我的永久铁证(绝对事实，第一句直接点号数说清地点和行为)】${hardClues.join('；')}`
+      : '',
+    deadHardFaceClues.length
+      ? `🎭【死人现身＝变形鸭顶包！】你之前看见“${deadHardFaceClues.map((c) => c.target).join('、')}”钻密道/动手，但对方已经阵亡出局！严禁喊“先出/投”死人，你看到的其实是变形鸭顶着他的脸在嫁祸！`
+      : '',
+    privateSelfActions.length
+      ? `🤫【我的本轮私密行动（仅限心声参考，绝对禁止写进“发言：”里！）】${privateSelfActions.join('；')}`
+      : '',
+    sheriffArmedPelicanKiller
+      ? `【警长交叉核实】有人作证看见 ${sheriffArmedPelicanKiller} 带刀杀了鹈鹕。你是唯一真警长，可以据此追问；留意证人是否可信、动手者是否可能变形。`
+      : '',
+    sheriffFakeClaimer
+      ? `🚨【警长抓假跳！】${sheriffFakeClaimer} 刚才居然敢悍跳警长！你是场上唯一真警长，${sheriffFakeClaimer} 100% 是坏鸭假跳，直接指出并铁票出 ${sheriffFakeClaimer}！`
+      : '',
+    detectiveFakeClaimer
+      ? `🚨【侦探抓假跳！】${detectiveFakeClaimer} 刚才居然敢冒充侦探报假查验！你是场上唯一真侦探，${detectiveFakeClaimer} 100% 是坏鸭/鹈鹕悍跳撒谎，立刻亮明真侦探对跳拆穿并铁票出 ${detectiveFakeClaimer}！`
+      : '',
+    ...tableRoleClashes,
+    isGoodPlayer && (hasSingleSidedTableClaim || tableRoleClashes.length)
+      ? `🧠【识破假消息与诈术】注意：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击泼脏水！听到单边指认（自称验出血手印/看见逃跑或钻密道）绝不无条件轻信——先核对有无真神职对跳、发言人路线有无漏洞、被指认者有无旁证，再决定信谁！`
+      : '',
+    player.role === 'detective'
+      ? player.inspectedThisRound && detectiveInspectClue
+        ? `🔍【侦探本轮真实查验结果】${detectiveInspectClue}（除该目标外，本轮你没验过其他人！）`
+        : `🚨【侦探本轮查验状态(严禁编造!)】你本轮尚未查验任何人，手里没有任何血手印结果！严禁编造“我验了X号带血/无血”，老实报你的真实路线和所见即可！`
       : '',
     silencedAlerts.length ? silencedAlerts.map((a) => a.text).join('；') : '',
     contradictions.length ? `⚠️【房间位置矛盾】${contradictions.map((c) => c.text).join('；')}` : '',
@@ -150,9 +365,30 @@ function buildCompactContext(player, engine, aliveOthers) {
       ? `⚠️【暴露风险】${exposedWitnesses.join('、')}看到了我行凶/钻密道，冷静质疑其说法，绝不承认！`
       : '',
     engine.enableSpecialRoles
-      ? `【本局可能出现的特殊职业】警长、侦探(验血手印)、加拿大(死后自动报警)、变形鸭(变身成他人外貌嫁祸)、炸弹王(定时炸弹可传递)、呆呆鸟(被投独赢)、鹈鹕(整只吞人独赢)`
+      ? `【本局可能出现的特殊职业】警长、侦探(验血手印)、加拿大(死后自动报警)、变形鸭(记住多人样貌后变身嫁祸，可能出现两个同编号)、炸弹王(定时炸弹可传递)、呆呆鸟(被投独赢)、鹈鹕(整只吞人独赢)`
       : '',
-    player.ai.playbook?.summary ? `【私密策略】${player.ai.playbook.summary}` : '',
+    (() => {
+      if (player.ai.spottedFakeOf?.size) {
+        const fakedNames = [...player.ai.spottedFakeOf];
+        const revealedDead = (player.hardClues || [])
+          .filter((c) => c.target && !aliveOthers.includes(c.target) && /当面解除变身|现出真身|当面变身/.test(c.text))
+          .map((c) => c.target);
+        if (revealedDead.length) {
+          return `🎭【分身案已破】本轮假冒【${fakedNames.join('、')}】的变形鸭已经现出真身【${[...new Set(revealedDead)].join('、')}】并且已经阵亡了！真${fakedNames.join('、')}是被顶包的好人别误投，不要再说“有人顶了${revealedDead[0]}的脸”！`;
+        }
+        return `🎭【双重分身警报】我亲眼撞见过假冒【${fakedNames.join('、')}】的变形鸭！场上确定有变形鸭，别被顶包嫁祸骗了！`;
+      }
+      return tableTwinWarned.length
+        ? `🎭【圆桌分身提醒】刚才有人通报出现过两个【${tableTwinWarned.join('、')}】，小心变形鸭顶包嫁祸，别盲投被冒充的号位！`
+        : '';
+    })(),
+    myOwnLastSpeech ? `📌【我刚才的发言表态(投票尽量言行一致)】“${myOwnLastSpeech}”` : '',
+    duckAlibiGuide,
+    duckTeamSync,
+    deceptionBrief,
+    player.ai.playbook?.meetingSummary || player.ai.playbook?.summary
+      ? `【私密策略】${player.ai.playbook.meetingSummary || player.ai.playbook.summary}`
+      : '',
     player.coachWhisper &&
     (player.coachWhisper.scope === 'meeting' ||
       (() => {
@@ -163,23 +399,31 @@ function buildCompactContext(player, engine, aliveOthers) {
       : '',
     `【第${m.round || 1}轮案情】${
       m.reason === 'body'
-        ? `${m.reporterName}在${m.location}发现${m.victimName}遇害${
+        ? `${m.reporterName}在${m.location}发现${m.victimName}遇害并报尸报警（不是去大厅拍铜铃）${
             m.deathCause === 'bomb' ? '（死因：定时炸弹爆炸！炸弹会击鼓传花传递，说明场上有炸弹王）' : ''
           }`
         : `${m.reporterName}拍紧急会议铃`
-    }${
-      m.canadianTrigger && m.reporterId === player.id
-        ? '（你刚刀中了加拿大被迫1秒自动报警，注意圆谎！）'
-        : ''
     }`,
+    m.canadianTrigger && m.reporterId === player.id
+      ? `🚨【加拿大1秒自爆急救辩解指南】你刚才${
+          m.deathCause === 'swallow' ? '吞掉' : m.deathCause === 'bomb' ? '炸死' : '刀中'
+        }了加拿大(${m.victimName})，被系统强制1秒自动报警！想活下来必须冷静按以下话术圆谎：①咬死自己是刚推门看到尸体“主动点报警”的好人，绝不露怯、绝不说“怎么突然自动拉会了”；②立刻顺着你真实路过的房间编一条合情理的假目击甩锅（如“刚进${m.location}见尸体，瞥见某活人往隔壁方向溜走”）；③若有人怀疑你“刀/吞中加拿大自爆”，直接反击“尸体又不会亮身份，谁证明${m.victimName}是加拿大了？正常报个尸就硬扣加拿大帽子，急着抗推我的人才最可疑”！`
+      : '',
+    player.role === 'canadian' && m.reason === 'body'
+      ? `🍁【加拿大独家视角】你才是场上唯一真加拿大且你还活着！所以本轮倒地的【${m.victimName}】100% 不是加拿大，绝不可能是“触发加拿大1秒自动报警”！如果报尸人【${m.reporterName}】故意装慌结巴、像刀中加拿大自爆一样求别投，他极可能是装自爆钓鱼的【呆呆鸟】！你可以明确点破“${m.victimName}不可能是加拿大，小心${m.reporterName}是呆呆鸟装自爆骗票”！`
+      : '',
+    player.role === 'dodo' && m.reason === 'body' && m.reporterId === player.id
+      ? `🃏【呆呆鸟神级诈术·装刀中加拿大自爆！】你刚主动抢先报了 ${m.victimName} 的尸体！请故意装作“不小心刀中加拿大被迫1秒自动报警、手忙脚乱圆不回来”的样子（例如结巴辩称“真不是我刀的，怎么路过莫名其妙就自动报警了！路线我记不清了，千万别以为${m.victimName}是加拿大就投我！”），引诱全场把你当成自爆狼人全票送赢！`
+      : '',
     `【我本轮走过的房间】${player.ai.roomHistory.slice(-8).join(' → ') || '红毯宴会厅'}`,
     recentSightings.length ? `【我刚才见过的玩家】${recentSightings.join('，')}` : '',
     formattedClues.length ? `【我的重点见闻】${formattedClues.join('；')}` : '',
-    trustedNames.length ? `【同走互保/较信任】${trustedNames.join('、')}` : '',
+    coTravelNames.length ? `【曾经同行一段】${coTravelNames.join('、')}。多人可以同时同行；只为自己看见的路段作证。` : '',
+    trustedNames.length ? `【个人信任倾向】${trustedNames.join('、')}。这项分数不能证明案发时的位置。` : '',
     priorRoundsText ? `📜【前轮会议完整记录(全员听过，严禁失忆)】\n${priorRoundsText}` : '',
     player.ai.roundMemory?.length ? `【我的跨轮账本】${player.ai.roundMemory.slice(-3).join('；')}` : '',
     `【本轮已听发言（直呼号数回应，严禁报秒数、严禁模糊用“你”）】\n${
-      m.transcript.slice(-8).map((t) => `${t.speakerName}: ${t.text}`).join('\n') || '（我是首位发言，请简明报出案情/走过的房间和所见）'
+      m.transcript.slice(-12).map((t) => `${t.speakerName}: ${t.text}`).join('\n') || '（我是首位发言，请简明报出案情/走过的房间和所见）'
     }`
   ].filter(Boolean);
   return lines.join('\n');
@@ -188,24 +432,22 @@ function buildCompactContext(player, engine, aliveOthers) {
 function parseTwoLineSpeech(raw, fallbackSpeech) {
   const text = String(raw || '').trim();
   const thMatch = text.match(/心声[:：]\s*([^\n]+)/);
-  const spStart = text.match(/发言[:：]\s*/);
+  const spStart = text.match(/^\s*发言[:：]\s*/m);
   let speech = '';
   if (spStart) {
     const after = text.slice(spStart.index + spStart[0].length);
     const nextThought = after.search(/\n\s*(心声|思考)[:：]/);
     speech = (nextThought >= 0 ? after.slice(0, nextThought) : after).replace(/\r?\n+/g, ' ').trim();
-  } else {
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const nonThought = lines.filter((l) => !/^(心声|思考)[:：]/.test(l)).join(' ');
-    speech = (nonThought || lines[0] || '').replace(/^发言[:：]\s*/, '').trim();
+  } else if (!/(?:心声|思考)[:：]/.test(text)) {
+    speech = text.replace(/\r?\n+/g, ' ');
   }
   let thought = thMatch ? thMatch[1].trim() : '梳理路线再定票';
   speech = speech.replace(/^["'「“]+|["'」”]+$/g, '');
-  // Clean punctuation-aware trim at 68 chars so speeches ALWAYS stay crisp and concise!
-  if (speech.length > 68) {
-    const cut = speech.slice(0, 68);
+  // Clean punctuation-aware trim at 108 chars so deeper multi-sentence reasoning isn't cut off mid-argument!
+  if (speech.length > 108) {
+    const cut = speech.slice(0, 108);
     const punc = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'));
-    speech = punc >= 18 ? cut.slice(0, punc + 1) : cut;
+    speech = punc >= 28 ? cut.slice(0, punc + 1) : cut;
   }
   thought = thought.replace(/^["'「“]+|["'」”]+$/g, '').slice(0, 56);
   return { speech: speech || fallbackSpeech, thought };
@@ -213,7 +455,7 @@ function parseTwoLineSpeech(raw, fallbackSpeech) {
 
 /**
  * Hard safety net: strips accidental LLM calls asking ALREADY-DEAD players to speak/give routes
- * (e.g., when a Pelican silently digested someone before the meeting!).
+ * or urging the table to vote out ALREADY-DEAD players!
  */
 export function sanitizeDeadRouteRequests(speech, engine) {
   let s = String(speech || '');
@@ -221,17 +463,54 @@ export function sanitizeDeadRouteRequests(speech, engine) {
   if (!deadNames.length) return s;
   for (const dn of deadNames) {
     const esc = dn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const badRe = new RegExp(`(?:先?听|让|请|等|叫)?${esc}(?:也|再|先)?(?:补路线|报路线|报位置|说路线|解释|发言|怎么说|说清楚)[^。！？]*[。！？，,]?`, 'g');
-    if (badRe.test(s)) {
-      s = s.replace(badRe, '').replace(/[，,]\s*$/, '。').replace(/^[，,。\s]+/, '').trim();
+    const badRouteRe = new RegExp(
+      `(?:先?听|让|请|等|叫)?${esc}(?:也|再|先)?(?:补路线|报路线|报位置|说路线|解释|发言|怎么说|说清楚)[^。！？]*[。！？，,]?`,
+      'g'
+    );
+    const badVoteRe = new RegExp(
+      `(?:这轮|直接|全票|先|我|大家)?(?:先)?(?:投|出|票|放逐)(?:给|掉)?${esc}[^。！？，,]*[。！？，,]?`,
+      'g'
+    );
+    if (badRouteRe.test(s)) {
+      s = s.replace(badRouteRe, '');
+    }
+    if (badVoteRe.test(s)) {
+      s = s.replace(badVoteRe, '');
     }
   }
+  s = s.replace(/[，,]\s*$/, '。').replace(/^[，,。\s]+/, '').trim();
   return s || speech;
+}
+
+/**
+ * Prevents accidental Pelican / Duck LLM self-confessions in public Round-Table speech
+ * (e.g. Pelican blurting "6号在我肚子里" instead of keeping it in private inner thought).
+ */
+export function sanitizeSelfConfession(speech, player, fallbackSpeech) {
+  const s = String(speech || '');
+  const clauses = assertedClauses(s);
+  if (player.role === 'pelican') {
+    if (
+      /(?:在我肚子里|我(?:亲口|刚)?吞了\d+号|我把\d+号吞|谁落单我盯谁)/.test(s) ||
+      clauses.some((c) => /^\s*(?:其实)?我(?:就是|真是|确实是|本来就是|是)鹈鹕(?![吗么？?])/.test(c))
+    ) {
+      return fallbackSpeech;
+    }
+  }
+  if (isDuckRole(player.role)) {
+    if (
+      /(?:我(?:亲自|刚)?刀了\d+号|我给\d+号(?:装|埋)了(?:定时)?炸弹)/.test(s) ||
+      clauses.some((c) => /^\s*(?:其实)?我(?:就是|真是|确实是|本来就是|是)(?:坏鸭|变形鸭|炸弹王)(?![吗么？?])/.test(c))
+    ) {
+      return fallbackSpeech;
+    }
+  }
+  return s;
 }
 
 export function extractLiveSpeechPreview(fullRaw) {
   const s = String(fullRaw || '');
-  const spMatch = s.match(/发言[:：]\s*/);
+  const spMatch = s.match(/^\s*发言[:：]\s*/m);
   if (spMatch) {
     const afterSp = s.slice(spMatch.index + spMatch[0].length);
     const thIdx = afterSp.search(/\n?\s*(心声|思考)[:：]/);
@@ -257,24 +536,23 @@ function matchNameOrSeat(text, names) {
 }
 
 function parseCoachVoteHint(whisperInput, aliveOthers) {
-  if (!whisperInput) return { pushTarget: null, avoidTarget: null, forceSkip: false };
-  const isObj = typeof whisperInput === 'object';
-  const text = String(isObj ? whisperInput.text || '' : whisperInput);
-  if (!text) return { pushTarget: null, avoidTarget: null, forceSkip: false };
-  const isMeetingScope = !isObj || whisperInput.scope === 'meeting';
-  const forceSkip = /弃票|别投人|跳过/.test(text);
+  const text = String(whisperInput?.text ?? whisperInput ?? '');
+  const forceSkip = /弃票|别投人|跳过/.test(text.replace(/(?:不要|不准|禁止|不用|别|不)(?:弃票|跳过)/g, ''));
   let pushTarget = null;
   let avoidTarget = null;
-  for (const name of aliveOthers) {
-    const num = name.replace(/号$/, '');
-    const mentioned = text.includes(name) || (num !== name && new RegExp(`(?:^|[^0-9])${num}(?:号|[^0-9]|$)`).test(text));
-    if (!mentioned) continue;
-    const pat = num !== name ? `(?:${name}|${num})` : name;
-    if (new RegExp(`(别投|不要投|呆呆鸟|保|好人).*${pat}|${pat}.*(别投|不要投|呆呆鸟|是好人|保)`).test(text)) {
-      avoidTarget = name;
-    } else if ((isMeetingScope ? /投|出|踩|坏鸭|凶手|狼|刀/ : /投|出|踩|重点盘|坏鸭|凶手|狼/).test(text)) {
-      pushTarget = name;
-    }
+  // Bind each verb to its own seat so a route or alibi elsewhere cannot become a vote.
+  const orders = /((?:别|不要|暂不|先不|不)(?:投|出)|保|投|出|踩|重点盘)(?:给|掉)?\s*([1-8])(?!\d)号?/g;
+  for (const [, verb, seat] of text.matchAll(orders)) {
+    const name = seat + '号';
+    if (!aliveOthers.includes(name)) continue;
+    if (/别|不|保/.test(verb)) avoidTarget = name;
+    else pushTarget = name;
+  }
+  for (const [, seat, claim] of text.matchAll(/([1-8])号\s*(?:是|像)?(好人|呆呆鸟|坏鸭|凶手|狼)/g)) {
+    const name = seat + '号';
+    if (!aliveOthers.includes(name)) continue;
+    if (claim === '好人' || claim === '呆呆鸟') avoidTarget ??= name;
+    else pushTarget ??= name;
   }
   return { pushTarget, avoidTarget, forceSkip };
 }
@@ -300,16 +578,22 @@ export function extractDeclaredVote(text, candidateNames) {
  * connects that candidate to an accusation or vote (prevents "礼拜堂见4号，投1号" blaming 4号!).
  */
 export function extractAccusedTargets(text, candidateNames) {
-  const clauses = String(text || '').split(/[，,。！？!?;；\n]+/);
+  const clauses = assertedClauses(text);
   const hits = new Map();
   for (const clause of clauses) {
     if (!clause.trim()) continue;
     for (const name of candidateNames) {
       if (!clause.includes(name)) continue;
       const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`(?:别|不要|先不)(?:投|出)(?:给)?${esc}`).test(clause)) continue;
+      if (
+        new RegExp(
+          `(?:别|不要|先不|暂不)(?:投|出)(?:给)?${esc}|(?:两个|双|假冒|冒充|顶着)${esc}|假${esc}|${esc}[^，。！？]{0,10}(?:不是凶手|清白|无血迹|可信|作证|互证|互保|救出|脱险|跟我一起|一起赶到|一起走)`
+        ).test(clause)
+      ) {
+        continue;
+      }
       const strong = new RegExp(
-        `${esc}[^，。！？]{0,8}(?:钻密道|当面刀|刀人|刀了|吞人|是坏鸭|是狼|是鹈鹕|血手印|假做任务|纯属编|撒谎)|(?:亲眼|铁证|查杀|验出)[^，。！？]{0,8}${esc}`
+        `${esc}[^，。！？]{0,12}(?:钻(?:地下)?密道|当面刀|一刀杀|刀人|刀了|吞掉了?|吞人|当面变身|现出真身|是坏鸭|是狼|是鹈鹕|血手印|报假路线|假做任务|纯属编|撒谎)|(?:铁证|铁票出|查杀|验出)[^，。！？]{0,10}${esc}`
       ).test(clause);
       const normal =
         strong ||
@@ -317,11 +601,17 @@ export function extractAccusedTargets(text, candidateNames) {
           `(?:投|出|踩|冲)(?:给|掉)?${esc}|${esc}[^，。！？]{0,6}(?:可疑|嫌疑|最像|偏狼|像鹈鹕|没抱团)`
         ).test(clause);
       if (normal) {
-        hits.set(name, Math.max(hits.get(name) || 0, strong ? 45 : 22));
+        const retaliatory = /别乱泼脏水|反手投|反投|急着踩我/.test(text);
+        const weight = strong ? 48 : retaliatory ? 16 : 22;
+        hits.set(name, Math.max(hits.get(name) || 0, weight));
       }
     }
   }
   return hits;
+}
+
+function stackWitnessStatement(clue) {
+  return clue.split('（')[0].replace('遭遇人群混刀！案发瞬间', '遭混刀，').replace('身边的只有：', '身边的只有');
 }
 
 function getAlibiPartners(player, engine, aliveOthers) {
@@ -371,11 +661,15 @@ export class ManorMeetingBrain {
         { role: 'system', content: SPEECH_SYSTEM_PROMPT },
         { role: 'user', content: ctx }
       ],
-      { maxTokens: 115, temperature: 0.72, timeoutMs: MEETING_SPEECH_TIMEOUT_MS }
+      { maxTokens: 240, temperature: 0.45, timeoutMs: MEETING_SPEECH_TIMEOUT_MS }
     )
       .then(({ content, firstTokenMs, totalMs }) => {
+        if (!String(content || '').trim()) {
+          return { ...fallback, latencyMs: totalMs || 1, source: 'local' };
+        }
         const parsed = parseTwoLineSpeech(content, fallback.speech);
         parsed.speech = sanitizeDeadRouteRequests(parsed.speech, engine);
+        parsed.speech = sanitizeSelfConfession(parsed.speech, player, fallback.speech);
         return { ...parsed, latencyMs: firstTokenMs || totalMs, source: 'llm' };
       })
       .catch(() => ({ ...fallback, latencyMs: 1, source: 'local' }));
@@ -416,8 +710,8 @@ export class ManorMeetingBrain {
           { role: 'user', content: ctx }
         ],
         {
-          maxTokens: 115,
-          temperature: 0.72,
+          maxTokens: 240,
+          temperature: 0.45,
           timeoutMs: MEETING_SPEECH_TIMEOUT_MS,
           onDelta: (_delta, full) => {
             const preview = extractLiveSpeechPreview(full);
@@ -425,8 +719,13 @@ export class ManorMeetingBrain {
           }
         }
       );
+      if (!String(content || '').trim()) {
+        onPartial(fallback.speech);
+        return { ...fallback, latencyMs: totalMs || 1, source: 'local' };
+      }
       const parsed = parseTwoLineSpeech(content, fallback.speech);
       parsed.speech = sanitizeDeadRouteRequests(parsed.speech, engine);
+      parsed.speech = sanitizeSelfConfession(parsed.speech, player, fallback.speech);
       return { ...parsed, latencyMs: firstTokenMs || totalMs, source: 'llm' };
     } catch {
       onPartial(fallback.speech);
@@ -441,8 +740,9 @@ export class ManorMeetingBrain {
         .map((p) => p.name);
       const fallbackName = this.decideLocalVote(player, engine, aliveOthers);
       const cfg = engine.getPlayerLlmConfig ? engine.getPlayerLlmConfig(player) : null;
+      const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
 
-      if (!hasValidLlmConfig(cfg)) {
+      if (!hasValidLlmConfig(cfg) || hint.pushTarget || hint.forceSkip) {
         return { playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' };
       }
 
@@ -454,30 +754,33 @@ export class ManorMeetingBrain {
             { role: 'system', content: FAST_VOTE_SYSTEM_PROMPT },
             { role: 'user', content: ctx }
           ],
-          { maxTokens: 40, temperature: 0.25, timeoutMs: FAST_VOTE_TIMEOUT_MS }
+          { maxTokens: 100, temperature: 0.15, timeoutMs: FAST_VOTE_TIMEOUT_MS }
         );
         const clean = String(content || '').trim();
         const voteLine = clean.match(/投票[:：]\s*([^\n]+)/)?.[1] || clean.split(/\r?\n/).pop() || clean;
         const matched = matchNameOrSeat(voteLine, aliveOthers);
         let targetName = /skip|弃票/i.test(voteLine) && !matched ? 'skip' : matched || fallbackName;
 
-        // Consistency & 3-player endgame sanity guard for Good players:
-        // Never contradict your own declared vote to vote out a corroborated alibi buddy!
-        if (ROLES[player.role].faction === 'goose' && engine.meeting) {
-          const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
-          if (!hint.pushTarget && !hint.forceSkip) {
-            const myEntries = engine.meeting.transcript.filter((t) => t.speakerId === player.id);
-            const myDeclared = myEntries.length
-              ? extractDeclaredVote(myEntries[myEntries.length - 1].text, aliveOthers)
-              : null;
-            const buddies = getAlibiPartners(player, engine, aliveOthers);
-            if (myDeclared && targetName !== myDeclared && (buddies.includes(targetName) || targetName === 'skip')) {
-              targetName = myDeclared;
-            } else if (aliveOthers.length === 2 && buddies.length === 1 && targetName === buddies[0]) {
-              const outsider = aliveOthers.find((n) => n !== buddies[0]);
-              if (outsider && !hint.avoidTarget) targetName = outsider;
+        if (targetName === hint.avoidTarget) targetName = fallbackName;
+        // Guard against LLM Ducks accidentally friendly-firing an unexposed Duck teammate
+        if (isDuckRole(player.role) && targetName !== 'skip') {
+          const isMate = engine.players.some((p) => p.name === targetName && p.id !== player.id && isDuckRole(p.role));
+          if (isMate) {
+            let mateHeat = 0;
+            for (const entry of engine.meeting?.transcript || []) {
+              mateHeat += extractAccusedTargets(entry.text, [targetName]).get(targetName) || 0;
             }
+            if (mateHeat < 65) targetName = fallbackName;
           }
+        }
+        // Guard against Good LLM accidentally voting an innocent seat it personally spotted as a Morphling twin
+        if (
+          ROLES[player.role].faction === 'goose' &&
+          targetName !== 'skip' &&
+          player.ai?.spottedFakeOf?.has(targetName) &&
+          !(player.hardClues || []).some((c) => c.target === targetName && /当面变身|现出真身/.test(c.text))
+        ) {
+          targetName = fallbackName;
         }
         return { playerId: player.id, targetName, latencyMs, source: 'llm' };
       } catch {
@@ -518,7 +821,7 @@ export class ManorMeetingBrain {
     }
 
     if (role === 'dodo') {
-      return Math.random() < 0.5 ? 'skip' : aliveOthers[0] || 'skip';
+      return Math.random() < 0.5 ? 'skip' : aliveOthers.find(n => n !== hint.avoidTarget) || 'skip';
     }
 
     if (role === 'pelican') {
@@ -533,8 +836,42 @@ export class ManorMeetingBrain {
       return hot || 'skip';
     }
 
+    const isFramedByTwin = (targetName) => {
+      if (!targetName || !player.ai?.spottedFakeOf?.has(targetName)) return false;
+      const hardPool = [...(player.hardClues || []), ...(player.clues || [])].filter(
+        (c) => c.target === targetName && c.score >= 65
+      );
+      return !hardPool.some((c) => /当面变身|现出真身/.test(c.text));
+    };
+
     const hard = player.getTopHardSuspect(aliveOthers);
-    if (hard && !dodoNames.has(hard)) return hard;
+    if (hard && !dodoNames.has(hard) && !isFramedByTwin(hard)) return hard;
+
+    // Real Sheriff / Detective cross-check: expose armed Pelican killer OR any fake role claimer!
+    if (role === 'sheriff') {
+      for (const entry of meeting.transcript) {
+        const armed = witnessedPelicanKiller(entry.text, aliveOthers);
+        if (armed && !dodoNames.has(armed)) return armed;
+        if (
+          entry.speakerId !== player.id &&
+          aliveOthers.includes(entry.speakerName) &&
+          !dodoNames.has(entry.speakerName) &&
+          claimsRoleInText(entry.text, SHERIFF_CLAIM_RE)
+        ) {
+          return entry.speakerName;
+        }
+      }
+    }
+    if (role === 'detective') {
+      const fakeDet = meeting.transcript.find(
+        (entry) =>
+          entry.speakerId !== player.id &&
+          aliveOthers.includes(entry.speakerName) &&
+          !dodoNames.has(entry.speakerName) &&
+          claimsRoleInText(entry.text, DET_CLAIM_RE)
+      )?.speakerName;
+      if (fakeDet) return fakeDet;
+    }
 
     // Silenced accuser check: if Round N accuser just got murdered in Round N+1, vote their target!
     const { silencedAlerts } = buildPriorRoundsSummary(player, engine, aliveOthers);
@@ -547,13 +884,6 @@ export class ManorMeetingBrain {
     );
     if (caughtLiar) return caughtLiar.targetName;
 
-    // Pelican bell-digestion tell: ringing emergency bell right as someone vanished without a corpse!
-    const hasMissingVictim = engine.players.some(
-      (p) => !p.alive && p.name !== meeting.victimName && p.diedRound === (meeting.round || 1) && String(p.deathReason || '').includes('鹈鹕')
-    );
-    if (meeting.reason === 'bell' && hasMissingVictim && aliveOthers.includes(meeting.reporterName) && !dodoNames.has(meeting.reporterName)) {
-      crowdHeat.set(meeting.reporterName, (crowdHeat.get(meeting.reporterName) || 0) + 55);
-    }
 
     // 3-player endgame buddy-pair lock: NEVER split-vote against your corroborated walking buddy!
     const buddies = getAlibiPartners(player, engine, aliveOthers);
@@ -571,12 +901,26 @@ export class ManorMeetingBrain {
       return myDeclared;
     }
 
+    // Morphling twin protection: if we or the table witnessed TWO copies of X (or fake X),
+    // avoid blindly ejecting the framed innocent X!
+    const twinProtected = new Set(player.ai.spottedFakeOf || []);
+    for (const entry of meeting.transcript) {
+      for (const name of aliveOthers) {
+        const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp(`(?:两个|双|假冒|冒充|顶着)${esc}|假${esc}`).test(entry.text)) {
+          twinProtected.add(name);
+        }
+      }
+    }
+
     let best = 'skip';
     let bestScore = 26;
     for (const name of aliveOthers) {
       if (dodoNames.has(name)) continue;
+      if (isFramedByTwin(name)) continue;
       const buddyPenalty = buddies.includes(name) ? -35 : 0;
-      const total = (player.suspectScores.get(name) || 0) + (crowdHeat.get(name) || 0) + buddyPenalty;
+      const twinPenalty = twinProtected.has(name) ? -55 : 0;
+      const total = (player.suspectScores.get(name) || 0) + (crowdHeat.get(name) || 0) + buddyPenalty + twinPenalty;
       if (total > bestScore) {
         bestScore = total;
         best = name;
@@ -601,6 +945,9 @@ export class ManorMeetingBrain {
         speech: `我这轮走的是${myRoute}${sightText}。结合刚才的动线来看，${hint.pushTarget}的行踪破绽最大，这轮我直接出${hint.pushTarget}。`
       };
     }
+    if (hint.forceSkip) {
+      return { thought: '这轮保留判断', speech: `我走${myRoute}${sightText}。这轮我先弃票。` };
+    }
     if (hint.avoidTarget) {
       return {
         thought: `牢记耳麦提醒，先拦住大家别投${hint.avoidTarget}`,
@@ -618,26 +965,30 @@ export class ManorMeetingBrain {
 
     const accuserEntry = [...meeting.transcript]
       .reverse()
-      .find(
-        (t) =>
-          t.speakerName !== player.name &&
-          t.text.includes(player.name) &&
-          /坏鸭|凶手|可疑|投|自爆|密道|管道|站尸体|出|假做任务|破绽/.test(t.text)
-      );
+      .find(t => t.speakerName !== player.name && extractAccusedTargets(t.text, [player.name]).has(player.name));
 
-    // Find any heated accusation already made on the table so later speakers naturally weigh in!
+    // Find the strongest accusation already made on the table (hard eyewitness proof outweighs a bare counter-push!)
     const tableAccuse = [...meeting.transcript]
       .reverse()
       .map((t) => {
-        const tgt = aliveOthers.find(
-          (n) => n !== t.speakerName && t.text.includes(n) && /坏鸭|凶手|铁狼|密道|管道|刀|出|投|撒谎/.test(t.text)
-        );
-        return tgt ? { accuser: t.speakerName, target: tgt } : null;
+        const candidates = aliveOthers.filter(n => n !== t.speakerName);
+        const hits = extractAccusedTargets(t.text, candidates);
+        const tgt = extractDeclaredVote(t.text, candidates) || [...hits.keys()][0];
+        if (!tgt) return null;
+        const weight = hits.get(tgt) || 20;
+        return { accuser: t.speakerName, target: tgt, weight };
       })
-      .find(Boolean);
+      .filter(Boolean)
+      .sort((a, b) => b.weight - a.weight)[0] || null;
 
     if (role === 'dodo') {
       const baitRoom = player.ai.playbook?.baitRoom || meeting.location;
+      if (meeting.reason === 'body' && meeting.reporterName === player.name) {
+        return {
+          thought: `报尸装作刀中加拿大自动报警骗票`,
+          speech: `真不是我刀的${meeting.victimName}！我刚路过${meeting.location}不知道怎么突然就自动报警了，路线我也记乱了，千万别以为他加拿大就投我！`
+        };
+      }
       if (accuserEntry) {
         return {
           thought: `装心虚骗票`,
@@ -658,11 +1009,23 @@ export class ManorMeetingBrain {
           speech: `${accuserEntry.speakerName}别乱泼脏水，我走${myRoute}很干净，反手投${accuserEntry.speakerName}。`
         };
       }
+      if (!meeting.transcript.length) {
+        return {
+          thought: `先手带节奏盯${target}`,
+          speech: `我走${myRoute}${sightText}。刚才${target}动线有点怪，先听${target}报路线。`
+        };
+      }
       return {
         thought: `顺水推舟跟票${target}`,
         speech: `我走${myRoute}${sightText}。听下来${target}破绽最大，我投${target}。`
       };
     }
+
+    const queue = meeting.speakerQueue || [];
+    const myQIdx = queue.indexOf(player.id);
+    const remainingAfterMe = (myQIdx >= 0 ? queue.slice(myQIdx + 1) : [])
+      .map((id) => engine.players.find((p) => p.id === id && p.alive)?.name)
+      .filter(Boolean);
 
     if (isDuckRole(role)) {
       const fakeRoute = player.ai.playbook?.fakeRoute?.join('→') || myRoute;
@@ -676,7 +1039,9 @@ export class ManorMeetingBrain {
       if (meeting.reporterName === player.name && meeting.canadianTrigger) {
         return {
           thought: `自爆甩锅给${scapegoat}`,
-          speech: `我在${meeting.location}发现${meeting.victimName}倒了，刚瞄见${scapegoat}跑开，听${scapegoat}解释。`
+          speech: `我在${meeting.location}发现${meeting.victimName}倒了，刚瞄见${scapegoat}跑开，${
+            remainingAfterMe.includes(scapegoat) ? `听${scapegoat}解释` : `我直接投${scapegoat}`
+          }。`
         };
       }
       if (accuserEntry) {
@@ -693,7 +1058,9 @@ export class ManorMeetingBrain {
       }
       return {
         thought: `甩锅${scapegoat}`,
-        speech: `我走${fakeRoute}做任务。刚才${scapegoat}动线怪怪的，先听${scapegoat}报位置。`
+        speech: remainingAfterMe.includes(scapegoat)
+          ? `我走${fakeRoute}做任务。刚才${scapegoat}动线怪怪的，先听${scapegoat}报位置。`
+          : `我走${fakeRoute}做任务。刚才${scapegoat}动线怪怪的，我这轮投${scapegoat}。`
       };
     }
 
@@ -711,19 +1078,133 @@ export class ManorMeetingBrain {
       const hardPool = [...(player.hardClues || []), ...player.clues]
         .filter((c) => c.target === hardSuspect && c.score >= 65)
         .sort((a, b) => b.score - a.score);
-      const clueText = (hardPool[0]?.text || '').replace(/[！!。，,]+$/, '').slice(0, 34);
+      if (
+        player.ai?.spottedFakeOf?.has(hardSuspect) &&
+        !hardPool.some((c) => /当面变身|现出真身/.test(c.text))
+      ) {
+        return {
+          thought: `撞见过两个${hardSuspect}，刚才动手的是变形鸭嫁祸`,
+          speech: `注意！虽然我看见“${hardSuspect}”动手，但我亲眼撞见过两个${hardSuspect}！那是变形鸭顶包嫁祸，千万别投真${hardSuspect}！`
+        };
+      }
+      const rawClue = hardPool[0]?.text || '';
       const sheriffClaim = role === 'sheriff' ? '我警长，' : '';
+      if (rawClue.includes('人群混刀')) {
+        return {
+          thought: `混刀铁证直出${hardSuspect}`,
+          speech: `${sheriffClaim}我${stackWitnessStatement(rawClue)}！铁票出${hardSuspect}。`
+        };
+      }
+      const cleanClue = rawClue.split(/[（(]/)[0].replace(/[！!。，,]+$/, '').trim();
       return {
         thought: `铁证直出${hardSuspect}`,
-        speech: `${sheriffClaim}我${clueText}！路线${myRoute}，铁票出${hardSuspect}。`
+        speech: `${sheriffClaim}我${cleanClue}！铁票出${hardSuspect}。`
       };
+    }
+
+    const twinClue = (player.hardClues || []).find((c) => /同屏亲眼看见两个|假冒我|撞见.*冒充/.test(c.text));
+    if (twinClue) {
+      const cleanTwin = twinClue.text.replace(/^🚨\s*/, '').split('！')[0];
+      return {
+        thought: `通报发现变形鸭分身防嫁祸`,
+        speech: `注意场上有变形鸭！我${cleanTwin}，千万别被顶包嫁祸骗投错了！`
+      };
+    }
+
+    // Real Sheriff cross-check: expose armed Duck who knifed a Pelican OR fake-claimed Sheriff!
+    if (role === 'sheriff') {
+      const armedMatch = meeting.transcript
+        .map(t => witnessedPelicanKiller(t.text, aliveOthers))
+        .find(Boolean);
+      if (armedMatch) {
+        return {
+          thought: `证人指认${armedMatch}带刀，我要核实这条线索`,
+          speech: `我才是真警长。有人看见${armedMatch}带刀杀鹈鹕，按这条证词我投${armedMatch}。`
+        };
+      }
+      const fakeSheriff = meeting.transcript.find(
+        (t) =>
+          t.speakerId !== player.id &&
+          aliveOthers.includes(t.speakerName) &&
+          claimsRoleInText(t.text, SHERIFF_CLAIM_RE)
+      )?.speakerName;
+      if (fakeSheriff) {
+        return {
+          thought: `我是唯一真警长，${fakeSheriff}悍跳必是坏鸭`,
+          speech: `我才是真警长！${fakeSheriff}假跳警长铁坏鸭，这轮全票出${fakeSheriff}！`
+        };
+      }
+    }
+    if (role === 'detective') {
+      const fakeDet = meeting.transcript.find(
+        (t) =>
+          t.speakerId !== player.id &&
+          aliveOthers.includes(t.speakerName) &&
+          claimsRoleInText(t.text, DET_CLAIM_RE)
+      )?.speakerName;
+      if (fakeDet) {
+        return {
+          thought: `我是唯一真侦探，${fakeDet}假冒侦探必在撒谎`,
+          speech: `我才是真侦探！${fakeDet}悍跳假侦探发假消息，铁坏人，这轮全票出${fakeDet}！`
+        };
+      }
+    }
+
+    // Pelican killed & belly victims popped out -> NEVER call it a crowd stack-kill ("混刀")!
+    const pelicanRescueClue = (player.hardClues || []).find((c) =>
+      /被鹈鹕.*救出来复活|刀死了鹈鹕.*救出复活|亲手刀掉了鹈鹕|肚子里逃出复活/.test(c.text)
+    );
+    if (pelicanRescueClue) {
+      const txt = pelicanRescueClue.text;
+      if (txt.includes('亲手刀掉了鹈鹕')) {
+        const m = txt.match(/在「([^」]+)」亲手刀掉了鹈鹕\(([^)]+)\)，把肚子里的([^救]+)救出来/);
+        return {
+          thought: '表明警长身份，说清刚刀死鹈鹕救人不是混刀',
+          speech: m
+            ? `我警长，刚在${m[1]}是我刀死鹈鹕${m[2]}把${m[3]}救出来的，不是混刀！${m[3]}能作证。`
+            : `我警长，刚才是我刀死鹈鹕把肚子里的人救出来的，不是混刀！`
+        };
+      }
+      if (txt.includes('我刚才被鹈鹕')) {
+        const peliName = txt.match(/被鹈鹕\(([^)]+)\)/)?.[1] || meeting.victimName || '鹈鹕';
+        const killerName = txt.match(/在「[^」]+」(\d+号)干掉了/)?.[1] || '';
+        const killerAlive = killerName && aliveOthers.includes(killerName);
+        return {
+          thought: `说明刚从鹈鹕${peliName}肚子里被救出来，不是混刀`,
+          speech: killerAlive
+            ? `倒地的${peliName}是鹈鹕！我刚被${killerName}刀死${peliName}从肚子里救出来，不是混刀。${killerName}带刀，${
+                remainingAfterMe.includes(killerName) ? `听${killerName}报是不是警长` : `核实${killerName}是不是警长`
+              }。`
+            : `倒地的${peliName}是鹈鹕！我刚从它肚子里被救出来，绝不是混刀。`
+        };
+      }
+      const mWit = txt.match(/(\d+号)\s*在「([^」]+)」刀死了鹈鹕\s*(\d+号)，肚子里救出复活了\s*([^！（(]+)/);
+      if (mWit) {
+        const [, kName, room, peliName, freedStr] = mWit;
+        const kAlive = aliveOthers.includes(kName);
+        return {
+          thought: `说清亲眼看见刀死鹈鹕救出${freedStr}，绝非混刀`,
+          speech: kAlive
+            ? `刚在${room}亲眼看见${kName}刀死鹈鹕${peliName}蹦出${freedStr}，不是混刀！${kName}带刀，${
+                remainingAfterMe.includes(kName) ? `听${kName}报是不是警长` : `核实${kName}是不是警长`
+              }。`
+            : `刚在${room}看见鹈鹕${peliName}被刀蹦出${freedStr}，不是混刀！`
+        };
+      }
+      const mPop = txt.match(/在「([^」]+)」亲眼看见([^从]+)从(\d+号)肚子里逃出复活/);
+      if (mPop) {
+        return {
+          thought: `说清${mPop[3]}是鹈鹕，${mPop[2]}是从肚子里被救出来的`,
+          speech: `刚在${mPop[1]}亲眼看见${mPop[2]}从${mPop[3]}肚子里蹦出来！${mPop[3]}是鹈鹕，不是混刀。`
+        };
+      }
     }
 
     const stackClue = (player.hardClues || []).find((c) => c.text.includes('人群混刀'));
     if (stackClue) {
       return {
         thought: `锁定混刀范围`,
-        speech: `别盘场外人，${stackClue.text.slice(0, 42)}，只在现场几位里出。`
+        speech: `我${stackWitnessStatement(stackClue.text)}，只在他们里出。`
       };
     }
 
@@ -762,33 +1243,42 @@ export class ManorMeetingBrain {
       };
     }
 
-    const queue = meeting.speakerQueue || [];
-    const myQIdx = queue.indexOf(player.id);
-    const remaining = (myQIdx >= 0 ? queue.slice(myQIdx + 1) : [])
-      .map((id) => engine.players.find((p) => p.id === id && p.alive)?.name)
-      .filter(Boolean);
+    const remaining = remainingAfterMe;
     const isLastSpeaker = remaining.length === 0;
     const canAskSpeak = (name) => Boolean(name && remaining.includes(name));
 
-    if (tableAccuse) {
+    if (isLastSpeaker) {
+      const vote = this.decideLocalVote(player, engine, aliveOthers);
+      const partner = getAlibiPartners(player, engine, aliveOthers).find(n => n !== vote);
       return {
-        thought: isLastSpeaker ? `末置位表态` : `听焦点对质`,
+        thought: '听完发言再定票',
+        speech: `我走${myRoute}${partner ? `，和${partner}互证` : sightText}。${vote === 'skip' ? '线索不够，我先弃票' : `这轮我投${vote}`}。`
+      };
+    }
+    if (tableAccuse) {
+      const bareBellPush =
+        tableAccuse.weight < 35 &&
+        ((meeting.reason === 'bell' && tableAccuse.accuser === meeting.reporterName) ||
+          trusted === tableAccuse.target ||
+          recentSighting?.name === tableAccuse.target);
+      return {
+        thought: bareBellPush ? '没实锤不盲目跟票' : '听焦点对质',
         speech: canAskSpeak(tableAccuse.target)
           ? `我走${myRoute}${trusted ? `，和${trusted}互证` : sightText}。先听${tableAccuse.target}怎么回${tableAccuse.accuser}。`
-          : `我走${myRoute}${trusted ? `，和${trusted}互证` : sightText}。听下来${tableAccuse.target}嫌疑偏大，我跟投${tableAccuse.target}。`
+          : bareBellPush
+            ? `我走${myRoute}${trusted ? `，和${trusted}互证` : sightText}。${tableAccuse.accuser}没给实锤，别急着出${tableAccuse.target}，我先观望。`
+            : `我走${myRoute}${trusted ? `，和${trusted}互证` : sightText}。听下来${tableAccuse.target}嫌疑偏大，我跟投${tableAccuse.target}。`
       };
     }
 
     return {
-      thought: isLastSpeaker ? `末置位总结定票` : `报路线等后置位`,
+      thought: '报路线等后置位',
       speech: `我走${myRoute}${trusted ? `，和${trusted}互证` : sightText}。${
         topSuspect
           ? canAskSpeak(topSuspect)
             ? `${topSuspect}动线怪，先听${topSuspect}报位置。`
             : `${topSuspect}动线最可疑，这轮我投${topSuspect}。`
-          : isLastSpeaker
-            ? '目前信息不够，我先弃票。'
-            : `信息不多，先听${remaining[0]}报路线。`
+          : `信息不多，先听${remaining[0]}报路线。`
       }`
     };
   }

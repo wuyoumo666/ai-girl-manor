@@ -13,10 +13,12 @@ export const KILL_COOLDOWN_SEC = 24;
 export const OPENING_KILL_LOCK_SEC = 16;
 export const MORPH_COOLDOWN_SEC = 26;
 export const MORPH_DURATION_SEC = 14;
+export const MORPH_REMEMBER_MS = 2500;
+export const MORPH_REMEMBER_RANGE = 250;
 export const BOMB_FUSE_SEC = 12;
 export const BOMB_PASS_COOLDOWN_MS = 2200;
 export const INSPECT_COOLDOWN_SEC = 16;
-export const PELICAN_EAT_COOLDOWN_SEC = 22;
+export const PELICAN_EAT_COOLDOWN_SEC = 26;
 export const EMERGENCY_COOLDOWN_SEC = 18;
 export const LIGHTS_AUTO_RESTORE_SEC = 45;
 export const SABOTAGE_COOLDOWN_SEC = 32;
@@ -24,7 +26,7 @@ export const DOOR_LOCK_DURATION_SEC = 8;
 export const DOOR_LOCK_COOLDOWN_SEC = 22;
 export const ROAM_CHAT_RANGE = 310;
 export const ROAM_CHAT_COOLDOWN_MS = 10500;
-export const ROAM_CHAT_LLM_TIMEOUT_MS = 3000;
+export const ROAM_CHAT_LLM_TIMEOUT_MS = 4200;
 export const VOICE_PROXIMITY_RANGE = 520;
 export const LIGHTS_VISION_RADIUS = 175;
 export const NORMAL_VISION_RADIUS = 470;
@@ -37,9 +39,10 @@ export const EJECT_DURATION_MS = 5500;
 export const RECONNECT_GRACE_MS = 45000;
 export const COACH_WHISPERS_PER_ROUND = 1;
 
-export const TACTICAL_LLM_TIMEOUT_MS = 1800;
-export const MEETING_SPEECH_TIMEOUT_MS = 7000;
-export const FAST_VOTE_TIMEOUT_MS = 6500;
+export const TACTICAL_LLM_TIMEOUT_MS = 3200;
+export const MEETING_SPEECH_TIMEOUT_MS = 15000;
+export const FAST_VOTE_TIMEOUT_MS = 15000;
+export const MODEL_TEST_TIMEOUT_MS = 30000;
 
 // 8 authentic Bilibili @ZipZipPipe《大AI和小AI们》Q-version AI-Girl skins (CC BY-NC-SA 4.0, non-commercial)
 export const PLAYER_COLORS = [
@@ -100,7 +103,7 @@ export const ROLES = {
     canKill: false,
     canVent: false,
     canSabotage: false,
-    desc: '好人阵营最强陷阱！谁敢刀你或炸死你，1 秒后系统自动强制由凶手本人自爆报警！'
+    desc: '好人阵营最强陷阱！谁敢刀你、炸死你或吞掉你，1 秒后系统自动强制由凶手本人自爆报警！'
   },
   detective: {
     id: 'detective',
@@ -132,7 +135,7 @@ export const ROLES = {
     canVent: true,
     canSabotage: true,
     canMorph: true,
-    desc: '采样任意玩家基因后变身成对方模样持续 14 秒，当面刀人完美嫁祸制造真假美猴王！'
+    desc: '和任意好人待在一起约 2.5 秒即可记住对方样貌（可记住多人），躲在无人处变身成任意已记样貌持续 14 秒嫁祸！'
   },
   demolitionist: {
     id: 'demolitionist',
