@@ -1,7 +1,7 @@
 import { MODEL_TEST_TIMEOUT_MS } from '../shared/protocol.js';
 
 const VALID_THINKING_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'max', 'auto']);
-const THINKING_TOKEN_HEADROOM = { low: 1000, medium: 2800, high: 4500, max: 6500 };
+const THINKING_TOKEN_HEADROOM = { low: 1000, medium: 3400, high: 4500, max: 6500 };
 const THINKING_TIMEOUT_BONUS_MS = { low: 6000, medium: 12000, high: 16000, max: 20000 };
 
 function isThinkingEnabledEffort(cfg) {

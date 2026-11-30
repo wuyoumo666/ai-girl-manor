@@ -231,12 +231,15 @@ export function buildTacticalOptions(player, engine, radar, now) {
         (a, b) => (player.suspectScores.get(b.name) || 0) - (player.suspectScores.get(a.name) || 0)
       )[0];
       const sc = player.suspectScores.get(topVis.name) || 0;
+      const isThreeEndgame = aliveOtherNames.length === 2;
       riskySheriffStrike = {
         action: 'strike',
         targetId: topVis.id,
         targetName: topVis.name,
-        label: `警长赌刀 ${topVis.name}`,
-        desc: `对眼前的 ${topVis.name}(当前嫌疑分${sc}) 冒险出刀（⚠️未握100%铁证：刀中坏鸭/呆呆鸟立大功，若误杀好人则双方双死！按你的性格自行判断）`
+        label: isThreeEndgame ? `⚔️ 3人残局决胜斩杀 ${topVis.name}` : `警长赌刀 ${topVis.name}`,
+        desc: isThreeEndgame
+          ? `【3人残局生死战！】场上只剩你和另外2人，其中必有最后1只狼/鹈鹕！若放任狼先手出刀好人直接判负；结合跨轮记忆判断 ${topVis.name}(当前嫌疑分${sc}) 是真凶就果断先手拔刀（误杀好人会双死，没把握则选拍铃或拉开距离）`
+          : `对眼前的 ${topVis.name}(当前嫌疑分${sc}) 冒险出刀（⚠️未握100%铁证：刀中坏鸭/呆呆鸟立大功，若误杀好人则双方双死！按你的性格自行判断）`
       };
     }
   }
@@ -569,14 +572,15 @@ export function detectTacticalTrigger(player, engine, now) {
     }
   }
 
-  // 3. Sheriff sees a proven or heavily suspected player with kill ready (avoid waking up to blind-gamble on body reporters!)
+  // 3. Sheriff sees a proven suspect, heavily suspected player, OR faces a 3-player endgame where 1 Wolf kill ends the match!
   if (player.role === 'sheriff' && radar.killReady && radar.visibleOthers.length > 0) {
-    const aliveNames = engine.players.filter((o) => o.alive && o.id !== player.id).map((o) => o.name);
+    const aliveNames = engine.players.filter((o) => o.alive && !o.swallowedBy && o.id !== player.id).map((o) => o.name);
     const provenName = player.getTopHardSuspect(aliveNames, 95);
     const visHighSus = radar.highSuspects.find(
       (s) => s.score >= 55 && radar.visibleOthers.some((v) => v.id === s.id)
     );
-    if ((provenName && radar.visibleOthers.some((v) => v.name === provenName)) || (hasRealLlm && visHighSus)) {
+    const isThreeEndgame = aliveNames.length === 2;
+    if ((provenName && radar.visibleOthers.some((v) => v.name === provenName)) || (hasRealLlm && (visHighSus || isThreeEndgame))) {
       return { kind: 'sheriff_crossroad', radar };
     }
   }

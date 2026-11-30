@@ -24,7 +24,7 @@ const SPEECH_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》圆桌会议�
 6. 阵营与全特殊职业常识（必须真正理解并在推理中运用）：
    - **变形鸭**：能记住多人样貌后躲角落变身嫁祸。若目击指认“X号作案”，但X号有强同行证人、或有人撞见“两个X号/假冒自己”，先考虑变形鸭顶包别盲投X号！反之亲眼看见【当面变身/现原形】就是 100% 铁变形鸭直接全票出！
    - **鹈鹕**：中立独赢，把活人整只吞进肚子不留尸体，开会时肚中活口立刻消化。若有人没出尸体就缺席出局（尤其是有人拍紧急铃后出现失踪），要怀疑场上有鹈鹕并盘查落单者与拍铃人；亲眼见某人吞人则全员优先出鹈鹕！**若鹈鹕被刀死、肚子里的人原地蹦出来复活，绝对不是“人群混刀”！蹦出来的人是刚脱险的受害者，刀死鹈鹕的人确定带刀（可能是警长也可能是坏鸭，要让对方和真警长对跳确认，别瞎报混刀或错投被救者）！**
-   - **炸弹王**：埋弹 1.8 秒后响起，中弹者会疯狂击鼓传花传弹（炸弹被传回时，连炸弹王本人都可能被自己炸死）；所以传弹者或爆炸旁人未必是炸弹王，应重点问【最初身上响弹的人】之前贴近过谁！
+   - **炸弹王**：埋弹 1.8 秒后响起，中弹者会疯狂击鼓传花传弹（炸弹被传回时连炸弹王本人都可能被自己炸死；鹈鹕若吞下带弹者会在腹中爆炸双双同归于尽，若炸弹传到鹈鹕身上爆炸则会炸死鹈鹕并放出肚中活人）；所以传弹者或爆炸旁人未必是炸弹王，应重点问【最初身上响弹的人】之前贴近过谁！
    - **加拿大**：谁刀、炸或吞掉加拿大，1 秒后系统自动强制凶手本人自爆报警！若报尸人路线有断层、说不出凶手去向或死者生前悄悄透露过自己是加拿大，**必须高度优先怀疑他触发了加拿大自爆**；但同时要防**呆呆鸟反套路**——呆呆鸟会抢先报尸并故意慌张结巴假装“莫名其妙自动拉会”冒充刀中加拿大骗票！区分关键：①真狼触发加拿大通常会强装镇定编假目击甩锅，反而主动喊“怎么突然自动报警/路线记不清/要投投我”的更像呆呆鸟；②若活着的真加拿大点破“死者不可能是加拿大”，就绝对不是加拿大自爆！
    - **警长 / 侦探 / 呆呆鸟 / 防诈术**：警长误杀好人会同地双尸同归于尽（不是双刀狼），警长刀呆呆鸟不会误杀；侦探每轮只能查验1人、查血手印只看本轮是否行凶（刀人/埋弹/吞人都带血；若有人第1轮就自称同时验了2人，必是假侦探！）；**好人严禁凭空编造没发生过的技能结果**（侦探若本轮没来得及验人，绝不能谎称“验了X号带血/无血”！警长/侦探若见别人悍跳自己的唯一职业，立刻对跳拆穿真假！）；**好人识破谎言铁律**：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击泼脏水！听到别人单边宣称“验出带血 / 亲眼见X钻密道或逃跑”时，绝不无条件轻信——先看有没有真神职对跳、核对发言人路线是否自洽、被指认者有无同行证人，再分辨谁在撒谎！**防呆呆鸟骗票铁律**：若某人没有作案/密道/炸弹铁证，却主动承认“路线乱/乱晃/票我也行”引人注意，极可能是呆呆鸟钓鱼，千万别全票送呆呆鸟独赢，先把焦点拉回命案和真凶！
    - **坏鸭/变形鸭/炸弹王（高阶主动骗人玩法）**：
@@ -32,7 +32,7 @@ const SPEECH_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》圆桌会议�
      ② **主动造假与悍跳（制造复杂博弈！）**：不要只会干巴巴报路线！结合你的诈术策略，可在合适时机**悍跳侦探**（对碰过面的好人发假“带血查杀”或给队友发假“清白金水”，遇真侦探对跳就反咬对方假跳）、**编造合情理的假目击**（声称撞见某好人从案发现场方向匆匆跑开或贴近死者）、或被单人目击时直接**1v1强硬反咬对方是真凶/变形鸭泼脏水**！
      ③ **双狼强协同**：如果队友已经发言，**绝对不能说出和队友路线矛盾的伪证打队友脸，也绝不和队友撞车抢跳同一个神职**！要么顺着队友口径帮腔站边，要么齐心把脏水泼向同一个活人好人（除非队友已被 2+ 人铁证锁死救不回来，才果断倒钩洗白自己）；**绝不甩锅给已阵亡的死人**；绝不自曝！
    - **鹈鹕（中立独赢）**：死装好人挑拨互投！也可主动放烟雾弹（编合理假目击泼脏水给带队好人，或假保无威胁者换信任）让好人与坏鸭互咬！**绝对严禁自曝身份，严禁在公开发言里说出“在我肚子里 / 我吞了X号 / 我是鹈鹕 / 谁落单我盯谁”**——吞人记录只能藏在心声里！
-   - **呆呆鸟**：唯一赢法是让全场把你投出局！没人踩你时微微回避路线引人怀疑；若你抢先报了尸体，可以**故意装作“不小心刀中加拿大被迫1秒自动报警、慌乱圆不回来”**来骗好人全票投你；一旦有人踩你，千万别拼命洗白甩锅，顺势露怯把票引到自己身上！
+   - **呆呆鸟**：唯一赢法是让全场把你投出局！**切忌直接喊“投我没意见/归我也认/票我也行”这种一眼穿帮的送票台词**（聪明玩家一看就知道你在钓鱼绝对不投你！）——要演得像**拼命想洗白却越描越黑**的嫌疑人（报一点破绽路线、抢报尸体装紧张圆不回来、微微甩锅又露出逻辑漏洞），让别人以为抓到了真狼才投你！
    - 有【教练绝密耳麦密令】则最高优先级执行，绝不提“教练”。
 
 严格按两行输出（不要JSON、不要星号）：
@@ -46,13 +46,50 @@ const FAST_VOTE_SYSTEM_PROMPT = `你是《AI娘庄园》圆桌投票决策器。
 3. **言行一致**：如果自己在刚才的发言里已经明确表态“投X号/出X号”，除非后面有铁证反转，必须投你表态的那个人，绝不能嘴上说投A手滑投B！
 4. 有人缺席会议只说明已经出局（可能是尸体未被发现，也可能是被鹈鹕吞食消化）。怀疑谁要结合自己的目击、公开发言和职业规则（鹈鹕无尸吞人、炸弹会传弹不冤枉传弹好人、刀中加拿大被迫自报）。**若有人报告“X号刀死鹈鹕救出肚子里的人”，则倒地的是鹈鹕、蹦出来的人绝不是混刀；若自己是真警长而X号不是自己，则X号必为带刀坏鸭，无条件投X号！**
 5. **识别真假对跳与假消息**：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击！若你是真侦探或真警长而另有活人跳了你的唯一职业，无条件投该悍跳假货！其他好人遇到双神职对跳或单人指控 1v1 互咬时，绝不盲信先发言的人，结合路线自洽度、目击证人和前轮投票分辨真假！残局也要分清事实与推断：同行只能证明那一段路，自称神职也要核实。**注意变形鸭嫁祸**：如果有人撞见“两个X号 / 假冒自己”或X号被队友强力互保，要防变形鸭顶包，别盲投被冒充的X号；但若有人亲眼看到某人【当面变身或现原形】或【当面吞人】，必须无条件投该真凶！
-6. 如果本轮有目击者明确指认了当面刀人凶手或【人群混刀嫌疑名单】，好人只能在案发现场嫌疑人里投票（或人太多分不清时投 skip），严禁去投不在案发现场的呆呆鸟！如果某人无实锤却主动说“路线乱/乱晃/票我也行”，高度防呆呆鸟骗票，优先投真凶或弃票！
-7. **坏鸭高阶投票纪律**：严禁误投未暴露的坏鸭队友；**双狼存活时严禁分票**，务必与队友统一集火同一个非坏鸭活人目标（或一起跟场上最热的好人焦点票，避免把票送给呆呆鸟！）；若队友已被全场铁证锁死必出，才可果断跟票倒钩保自己。鹈鹕挑拨互投或冲票威胁者；呆呆鸟随便投或 skip。
+6. 如果本轮有目击者明确指认了当面刀人凶手或【人群混刀嫌疑名单】，好人只能在案发现场嫌疑人里投票（或人太多分不清时投 skip），严禁去投不在案发现场的呆呆鸟！首轮存活6人以上且全场无亲眼/验血/对跳/加拿大自爆铁证时，遇到主动说“路线乱/洗不白/那段再说/票我也行”的人高度防呆呆鸟钓鱼，宁可投 skip 保稳也不盲投送呆呆鸟独赢！
+7. **坏鸭高阶投票纪律**：严禁误投未暴露的坏鸭队友；**双狼存活时严禁分票**，务必与队友统一集火同一个非坏鸭活人目标（或一起跟场上最热的好人焦点票，**严禁在首轮盲目跟票把主动递软破绽的疑似呆呆鸟投出去送对方独赢！**）；若队友已被全场铁证锁死必出，才可果断跟票倒钩保自己。鹈鹕挑拨互投或冲票威胁者，同样严禁把票送给呆呆鸟；呆呆鸟随便投或 skip。
 输出格式：先1句极简理由，最后一行只写「投票：X号」或「投票：skip」。`;
 
 const SHERIFF_CLAIM_RE = /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?警长)(?![吗么？?])/;
 const DET_CLAIM_RE =
   /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?侦探)(?![吗么？?])|(?:^|[，,。！？!\s])(?:我(?:刚才?|本轮)?|刚|刚才)?(?:亲手)?(?:查验|验[了出过]?)\s*\d+号[^，。！？]{0,8}(?:带血|有血|血手印|无血|清白)/;
+const BLATANT_DODO_BAIT_RE =
+  /说漏嘴|千万别投我|忘了按报警|投我(?:也行|没意见|吧)|归我(?:也认|也行)|票我(?:也行|吧)|要投就投|先清我也行|推我出局不冤|不信就冲我来|怎么(?:路过|突然|莫名其妙)就?自动报警|别因为[^，。！？]{0,8}加拿大就投我|路线(?:也|都)?(?:有点|记)?乱|路线(?:记)?不清|洗不白|洗不清|不急着洗自己|票就在我和\d+号之间/;
+const SUBTLE_DODO_BAIT_RE = /那段再说|解释不清|没咋做任务|随便晃|乱晃/;
+
+function detectPublicDodoBaits(engine, aliveOthers) {
+  const blatant = new Set();
+  const warned = new Set();
+  const scanLine = (speakerName, text) => {
+    const s = String(text || '');
+    if (speakerName && aliveOthers.includes(speakerName)) {
+      if (BLATANT_DODO_BAIT_RE.test(s)) {
+        blatant.add(speakerName);
+        warned.add(speakerName);
+      } else if (SUBTLE_DODO_BAIT_RE.test(s)) {
+        warned.add(speakerName);
+      }
+    }
+    for (const name of aliveOthers) {
+      if (name === speakerName || !s.includes(name)) continue;
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`${esc}[^，。！？]{0,10}(?:更?像|就是|是)呆呆鸟`).test(s)) {
+        warned.add(name);
+      }
+    }
+  };
+  for (const h of engine.meetingHistory || []) {
+    for (const line of h.highlights || []) {
+      const m = String(line).match(/^(\d+号)[:：]\s*「?(.*)/);
+      if (m) scanLine(m[1], m[2]);
+    }
+    for (const t of h.transcript || []) scanLine(t.speakerName, t.text);
+  }
+  for (const t of engine.meeting?.transcript || []) {
+    scanLine(t.speakerName, t.text);
+  }
+  return { blatant, warned };
+}
 
 function claimsRoleInText(text, re) {
   return assertedClauses(text).some((clause) => !/^\d+号/.test(clause.trim()) && re.test(clause));
@@ -227,6 +264,10 @@ function buildCompactContext(player, engine, aliveOthers) {
   if (player.role === 'detective') {
     detectiveFakeClaimer = detClaimers.find((n) => n !== player.name) || '';
   }
+  const { warned: dodoWarnedSet } = detectPublicDodoBaits(engine, aliveOthers);
+  const tableDodoSuspects = [...dodoWarnedSet].filter(
+    (n) => !(player.hardClues || []).some((c) => c.target === n && c.score >= 95)
+  );
   const tableRoleClashes = [];
   if (detClaimers.length >= 2) {
     tableRoleClashes.push(
@@ -326,6 +367,19 @@ function buildCompactContext(player, engine, aliveOthers) {
       ? `💀【已阵亡/出局（死人不能发言不能投票！严禁点死人补路线/发言！）】${deadLabels.join('、')}`
       : '',
     `【当前存活】${[player.name, ...aliveOthers].join('、')}`,
+    endgameCount === 3
+      ? (() => {
+          const lastHist = engine.meetingHistory?.at(-1);
+          if (lastHist?.ejectedVictim) {
+            const alivePushers = (lastHist.ejectedPushers || []).filter((n) => aliveOthers.includes(n));
+            const pushHint = alivePushers.length
+              ? `上轮带头推 ${lastHist.ejectedVictim} 的活人是【${alivePushers.join('、')}】，重点复盘是不是他在带节奏抗推好人！`
+              : '';
+            return `🚨【3人决胜轮复盘！】上轮放逐了【${lastHist.ejectedVictim}】但游戏仍未结束，说明上轮投错了（凶手还在场上）！现在全场只剩你们 3 人，其余两人里必有最后一只狼/鹈鹕！${pushHint}这一轮绝不能再投错！`;
+          }
+          return `🚨【3人决胜轮！】全场只剩你们 3 人，另外两人里必有最后一只狼/鹈鹕，务必结合前轮动线与信任关系果断锁定唯一真凶！`;
+        })()
+      : '',
     engine.phase === 'vote' ? '【投票阶段】所有存活玩家都已发言，请根据完整记录定票。' : remainingSpeakers.length
       ? `【发言顺位】已发言:${alreadySpoken.join('、') || '无'} | 后置位未发言:${remainingSpeakers.join('、')}（想听谁发言只能点这些后置位活人）`
       : `【发言顺位】我是末置位（最后一位发言！后面没人能补路线了，说完立刻投票，直接定票或弃票！）`,
@@ -351,6 +405,17 @@ function buildCompactContext(player, engine, aliveOthers) {
       ? `🚨【侦探抓假跳！】${detectiveFakeClaimer} 刚才居然敢冒充侦探报假查验！你是场上唯一真侦探，${detectiveFakeClaimer} 100% 是坏鸭/鹈鹕悍跳撒谎，立刻亮明真侦探对跳拆穿并铁票出 ${detectiveFakeClaimer}！`
       : '',
     ...tableRoleClashes,
+    player.role !== 'dodo' && tableDodoSuspects.length
+      ? `🤡【高度防呆呆鸟预警！】本局中【${tableDodoSuspects.join('、')}】出现明显呆呆鸟钓鱼言行（主动求投/自称路线乱或洗不白或那段再说/装莫名其妙自动报警/前轮已被标为呆呆鸟）！**记住：投出呆呆鸟后好人、坏鸭和鹈鹕全员立刻一起判负，呆呆鸟单人截胡赢！**在没有亲眼当面刀人/钻密道/吞人/验血铁证前，**绝不要投票给 ${tableDodoSuspects.join('、')}**（宁可改投其他真凶或弃票，留给警长/狼/鹈鹕去漫游阶段直接清理）！`
+      : '',
+    engine.enableSpecialRoles &&
+    player.role !== 'dodo' &&
+    (m.round || 1) === 1 &&
+    endgameCount >= 6 &&
+    !hardClues.length &&
+    !tableRoleClashes.length
+      ? `🛡️【首轮防呆呆鸟纪律】现在只是第1轮且还有${endgameCount}人存活，场上有【呆呆鸟】（被投出局立刻单人截胡赢，好人/坏鸭/鹈鹕全员判负）！在缺乏亲眼目击/侦探验血/神职对跳/加拿大自爆等铁证前，**绝不要因为某人发言略磕巴、路线有点乱或主动递软把柄就一窝蜂凑票放逐**——宁可先弃票（skip）保稳，留到自由活动让警长/坏鸭/鹈鹕试探清理！`
+      : '',
     isGoodPlayer && (hasSingleSidedTableClaim || tableRoleClashes.length)
       ? `🧠【识破假消息与诈术】注意：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击泼脏水！听到单边指认（自称验出血手印/看见逃跑或钻密道）绝不无条件轻信——先核对有无真神职对跳、发言人路线有无漏洞、被指认者有无旁证，再决定信谁！`
       : '',
@@ -410,10 +475,12 @@ function buildCompactContext(player, engine, aliveOthers) {
         }了加拿大(${m.victimName})，被系统强制1秒自动报警！想活下来必须冷静按以下话术圆谎：①咬死自己是刚推门看到尸体“主动点报警”的好人，绝不露怯、绝不说“怎么突然自动拉会了”；②立刻顺着你真实路过的房间编一条合情理的假目击甩锅（如“刚进${m.location}见尸体，瞥见某活人往隔壁方向溜走”）；③若有人怀疑你“刀/吞中加拿大自爆”，直接反击“尸体又不会亮身份，谁证明${m.victimName}是加拿大了？正常报个尸就硬扣加拿大帽子，急着抗推我的人才最可疑”！`
       : '',
     player.role === 'canadian' && m.reason === 'body'
-      ? `🍁【加拿大独家视角】你才是场上唯一真加拿大且你还活着！所以本轮倒地的【${m.victimName}】100% 不是加拿大，绝不可能是“触发加拿大1秒自动报警”！如果报尸人【${m.reporterName}】故意装慌结巴、像刀中加拿大自爆一样求别投，他极可能是装自爆钓鱼的【呆呆鸟】！你可以明确点破“${m.victimName}不可能是加拿大，小心${m.reporterName}是呆呆鸟装自爆骗票”！`
+      ? `🍁【加拿大独家视角】你才是场上唯一真加拿大且你还活着！所以本轮倒地的【${m.victimName}】100% 不是加拿大，绝不可能是“触发加拿大1秒自动报警”！如果报尸人【${m.reporterName}】故意装慌结巴、像刀中加拿大自爆一样求别投，他极可能是装自爆钓鱼的【呆呆鸟】！你可以明确点破“${m.victimName}不可能是加拿大，小心${m.reporterName}是呆呆鸟装自爆骗票”——**切忌把票投给这种装自爆的呆呆鸟（投出他呆呆鸟立刻独赢！），把焦点和票转向真正可疑的狼或先弃票！**`
       : '',
     player.role === 'dodo' && m.reason === 'body' && m.reporterId === player.id
-      ? `🃏【呆呆鸟神级诈术·装刀中加拿大自爆！】你刚主动抢先报了 ${m.victimName} 的尸体！请故意装作“不小心刀中加拿大被迫1秒自动报警、手忙脚乱圆不回来”的样子（例如结巴辩称“真不是我刀的，怎么路过莫名其妙就自动报警了！路线我记不清了，千万别以为${m.victimName}是加拿大就投我！”），引诱全场把你当成自爆狼人全票送赢！`
+      ? m.deathCause === 'bomb'
+        ? `🃏【呆呆鸟高级钓鱼·装心虚炸弹王！】你刚主动报了被炸飞的 ${m.victimName}！别喊“投我吧”露馅，要装得像拼命洗白却越描越黑的炸弹王（结巴辩称自己路过贴近过死者但硬说没埋弹、路线略带矛盾），诱骗大家以为抓到真炸弹王投你！`
+        : `🃏【呆呆鸟高级钓鱼·装刀中加拿大！】你刚主动抢报了 ${m.victimName} 的尸体！别喊“投我没意见”这种一眼假的送票词，要装作“不小心刀中加拿大被迫自爆、强装镇定却路线说不圆还乱甩锅”的狼人，诱骗大家把你当真凶投出去！`
       : '',
     `【我本轮走过的房间】${player.ai.roomHistory.slice(-8).join(' → ') || '红毯宴会厅'}`,
     recentSightings.length ? `【我刚才见过的玩家】${recentSightings.join('，')}` : '',
@@ -443,11 +510,25 @@ function parseTwoLineSpeech(raw, fallbackSpeech) {
   }
   let thought = thMatch ? thMatch[1].trim() : '梳理路线再定票';
   speech = speech.replace(/^["'「“]+|["'」”]+$/g, '');
-  // Clean punctuation-aware trim at 108 chars so deeper multi-sentence reasoning isn't cut off mid-argument!
-  if (speech.length > 108) {
-    const cut = speech.slice(0, 108);
+  // Clean punctuation-aware trim at 118 chars so deeper multi-sentence reasoning isn't cut off mid-argument!
+  if (speech.length > 118) {
+    const cut = speech.slice(0, 118);
     const punc = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'));
     speech = punc >= 28 ? cut.slice(0, punc + 1) : cut;
+  }
+  // Repair upstream token-limit mid-sentence cutoffs (e.g. "...补画廊那段动向，谁贴过") into a complete sentence!
+  if (
+    speech.length >= 24 &&
+    !/[。！？!?…」”]$/.test(speech) &&
+    /(?:的|了|过|在|把|被|给|向|从|和|与|或|但|可|却|谁|哪|怎么|如果|因为|所以|贴|补|说|见|去|来|看|找|走|问|查|验)$/.test(speech)
+  ) {
+    const lastSent = Math.max(speech.lastIndexOf('。'), speech.lastIndexOf('！'), speech.lastIndexOf('？'));
+    const lastComma = Math.max(speech.lastIndexOf('，'), speech.lastIndexOf('、'), speech.lastIndexOf(','));
+    if (lastComma > lastSent && lastComma >= 18) {
+      speech = `${speech.slice(0, lastComma)}。`;
+    } else if (lastSent >= 18) {
+      speech = speech.slice(0, lastSent + 1);
+    }
   }
   thought = thought.replace(/^["'「“]+|["'」”]+$/g, '').slice(0, 56);
   return { speech: speech || fallbackSpeech, thought };
@@ -661,7 +742,7 @@ export class ManorMeetingBrain {
         { role: 'system', content: SPEECH_SYSTEM_PROMPT },
         { role: 'user', content: ctx }
       ],
-      { maxTokens: 240, temperature: 0.45, timeoutMs: MEETING_SPEECH_TIMEOUT_MS }
+      { maxTokens: 320, temperature: 0.45, timeoutMs: MEETING_SPEECH_TIMEOUT_MS }
     )
       .then(({ content, firstTokenMs, totalMs }) => {
         if (!String(content || '').trim()) {
@@ -710,7 +791,7 @@ export class ManorMeetingBrain {
           { role: 'user', content: ctx }
         ],
         {
-          maxTokens: 240,
+          maxTokens: 320,
           temperature: 0.45,
           timeoutMs: MEETING_SPEECH_TIMEOUT_MS,
           onDelta: (_delta, full) => {
@@ -782,6 +863,21 @@ export class ManorMeetingBrain {
         ) {
           targetName = fallbackName;
         }
+        // Guard against Good/Duck/Pelican throwing the match by voting out a Dodo baiter without hard kill/vent/blood proof!
+        if (player.role !== 'dodo' && targetName !== 'skip') {
+          const { blatant: blatantDodos, warned: warnedDodos } = detectPublicDodoBaits(engine, aliveOthers);
+          const isRound1DodoCaution =
+            engine.enableSpecialRoles && (engine.meeting?.round || 1) === 1 && aliveOthers.length >= 5;
+          const hasHardProofOnTarget = (player.hardClues || []).some(
+            (c) => c.target === targetName && c.score >= 95
+          );
+          if (
+            !hasHardProofOnTarget &&
+            (blatantDodos.has(targetName) || (isRound1DodoCaution && warnedDodos.has(targetName)))
+          ) {
+            targetName = fallbackName;
+          }
+        }
         return { playerId: player.id, targetName, latencyMs, source: 'llm' };
       } catch {
         return { playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' };
@@ -806,11 +902,14 @@ export class ManorMeetingBrain {
         : [];
 
     const crowdHeat = new Map();
-    const dodoNames = new Set();
+    const { blatant: publicDodos, warned: warnedDodos } = detectPublicDodoBaits(engine, aliveOthers);
+    const isRound1DodoCaution =
+      engine.enableSpecialRoles && (meeting.round || 1) === 1 && aliveOthers.length >= 5;
+    const dodoNames = new Set(isRound1DodoCaution ? warnedDodos : publicDodos);
     if (hint.avoidTarget) dodoNames.add(hint.avoidTarget);
 
     for (const entry of meeting.transcript) {
-      if (/说漏嘴|千万别投我|忘了按报警|投我/.test(entry.text)) {
+      if (BLATANT_DODO_BAIT_RE.test(entry.text) || /投我/.test(entry.text)) {
         dodoNames.add(entry.speakerName);
       }
       const targets = aliveOthers.filter((c) => c !== entry.speakerName);
@@ -831,7 +930,7 @@ export class ManorMeetingBrain {
     }
 
     if (isDuckRole(role)) {
-      const targets = aliveOthers.filter((n) => !duckMates.includes(n) && n !== hint.avoidTarget);
+      const targets = aliveOthers.filter((n) => !duckMates.includes(n) && n !== hint.avoidTarget && !dodoNames.has(n));
       const hot = targets.sort((a, b) => (crowdHeat.get(b) || 0) - (crowdHeat.get(a) || 0))[0];
       return hot || 'skip';
     }
@@ -914,7 +1013,7 @@ export class ManorMeetingBrain {
     }
 
     let best = 'skip';
-    let bestScore = 26;
+    let bestScore = isRound1DodoCaution ? 44 : 26;
     for (const name of aliveOthers) {
       if (dodoNames.has(name)) continue;
       if (isFramedByTwin(name)) continue;
@@ -984,6 +1083,12 @@ export class ManorMeetingBrain {
     if (role === 'dodo') {
       const baitRoom = player.ai.playbook?.baitRoom || meeting.location;
       if (meeting.reason === 'body' && meeting.reporterName === player.name) {
+        if (meeting.deathCause === 'bomb') {
+          return {
+            thought: `报炸弹尸体装作心虚炸弹王骗票`,
+            speech: `真不是我埋的弹！我刚在${meeting.location}贴近过${meeting.victimName}，路线我也记乱了，千万别把我当炸弹王投了！`
+          };
+        }
         return {
           thought: `报尸装作刀中加拿大自动报警骗票`,
           speech: `真不是我刀的${meeting.victimName}！我刚路过${meeting.location}不知道怎么突然就自动报警了，路线我也记乱了，千万别以为他加拿大就投我！`

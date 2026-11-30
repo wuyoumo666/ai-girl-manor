@@ -1068,6 +1068,7 @@ export function stepAIRoam(player, engine, dt, now) {
           o.alive &&
           !o.swallowedBy &&
           o.id !== player.id &&
+          !(o.bomb && now >= o.bomb.armedAt) &&
           canPlayerSeePoint(player, o.x, o.y, engine.lightsOut, closedDoors)
       );
       const freeOthersCount = engine.players.filter((o) => o.alive && !o.swallowedBy && o.id !== player.id).length;

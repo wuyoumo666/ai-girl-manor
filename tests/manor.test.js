@@ -3680,15 +3680,291 @@ test('Canadian trap on Pelican swallow (with rescue cancel), Dodo fake-Canadian 
 
   dodo.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
   await e3.meetingBrain.generateSpeechStream(dodo, e3);
-  assert.ok(capturedPrompt.includes('呆呆鸟神级诈术·装刀中加拿大自爆'), 'Dodo body reporter gets fake-Canadian bluff prompt');
+  assert.ok(capturedPrompt.includes('呆呆鸟高级钓鱼·装刀中加拿大'), 'Dodo body reporter gets fake-Canadian bluff prompt');
 
   canAlive.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
   await e3.meetingBrain.generateSpeechStream(canAlive, e3);
-  assert.ok(capturedPrompt.includes('加拿大独家视角') && capturedPrompt.includes('100% 不是加拿大'), 'Alive Canadian knows victim is not Canadian and suspects Dodo bait');
+  assert.ok(
+    capturedPrompt.includes('加拿大独家视角') && capturedPrompt.includes('100% 不是加拿大') && capturedPrompt.includes('切忌把票投给'),
+    'Alive Canadian knows victim is not Canadian and avoids voting Dodo'
+  );
+
+  // Dodo reporting a BOMB corpse uses bomb-guilt bluff instead of fake Canadian auto-report!
+  e3.startMeeting(dodo, 'body', victim.name, '玻璃花房', 27000, false, 'bomb');
+  await e3.meetingBrain.generateSpeechStream(dodo, e3);
+  assert.ok(capturedPrompt.includes('装心虚炸弹王') && !capturedPrompt.includes('装刀中加拿大'), 'Dodo reporting bomb corpse bluffs as Bomber, not Canadian');
 
   // Wolf teammate backing up Canadian-reporting partner
   e3.startMeeting(d1, 'body', canAlive.name, '月光后花园', 28000, true);
   d2.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
   await e3.meetingBrain.generateSpeechStream(d2, e3);
   assert.ok(capturedPrompt.includes('硬扣死者是加拿大'), 'Duck mate gets Canadian-defense backup cue when partner reports body');
+});
+
+test('Pelican bomb interactions: swallowing a bomb carrier kills BOTH on detonation (freeing other belly victims), while passing a bomb onto Pelican kills only Pelican and frees belly', () => {
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  const t0 = 40000;
+
+  // Case A: Pelican swallows someone carrying a bomb (while also holding an innocent bystander in belly)
+  const eA = new ManorGameEngine();
+  eA.registerHuman('sid_pba', { name: '吞弹同归' });
+  eA.startMatch('sid_pba', 1000);
+  const [peliA, bomberA, victimA, bystanderA, gA1, gA2] = eA.players;
+  peliA.role = 'pelican';
+  bomberA.role = 'demolitionist';
+  victimA.role = 'goose';
+  bystanderA.role = 'goose';
+  gA1.role = 'goose';
+  gA2.role = 'goose';
+  peliA.x = kitchen.x; peliA.y = kitchen.y;
+  bomberA.x = kitchen.x + 20; bomberA.y = kitchen.y;
+  victimA.x = kitchen.x + 30; victimA.y = kitchen.y;
+  bystanderA.x = kitchen.x - 20; bystanderA.y = kitchen.y;
+  gA1.x = 2400; gA1.y = 200;
+  gA2.x = 2400; gA2.y = 240;
+
+  // Pelican first swallows bystanderA, then bomberA plants bomb on victimA, then Pelican swallows victimA!
+  assert.equal(eA.pelicanSwallow(peliA, bystanderA, t0), true);
+  peliA.lastEatAt = 0;
+  assert.equal(eA.tryKill(bomberA, victimA, t0 + 1000), true);
+  assert.ok(victimA.bomb, 'Bomb planted on victimA');
+  assert.equal(eA.pelicanSwallow(peliA, victimA, t0 + 1200), true);
+  assert.ok(victimA.bomb, 'Swallowing bomb carrier MUST keep bomb ticking inside Pelican stomach');
+
+  // Bomb explodes inside Pelican's stomach -> BOTH victimA and peliA die together; bystanderA pops out ALIVE!
+  const expAt = victimA.bomb.explodesAt + 50;
+  eA.stepBombs(expAt);
+  assert.equal(victimA.alive, false, 'Swallowed bomb carrier dies on belly explosion');
+  assert.equal(peliA.alive, false, 'Pelican that swallowed bomb carrier dies together with them');
+  assert.equal(bystanderA.alive, true, 'Other innocent inside Pelican belly is released alive when Pelican explodes');
+  assert.equal(bystanderA.swallowedBy, null);
+  assert.ok(eA.bodies.some((b) => b.victimId === victimA.id && b.cause === 'bomb'));
+  assert.ok(eA.bodies.some((b) => b.victimId === peliA.id && b.cause === 'bomb'));
+
+  // Case B: Bomb passed ONTO Pelican (outside) while holding bystanderB in belly -> ONLY Pelican dies, bystanderB freed!
+  const eB = new ManorGameEngine();
+  eB.registerHuman('sid_pbb', { name: '传弹放人' });
+  eB.startMatch('sid_pbb', 1000);
+  const [peliB, bomberB, carrierB, bystanderB, gB1, gB2] = eB.players;
+  peliB.role = 'pelican';
+  bomberB.role = 'demolitionist';
+  carrierB.role = 'goose';
+  bystanderB.role = 'goose';
+  gB1.role = 'goose';
+  gB2.role = 'goose';
+  peliB.x = kitchen.x; peliB.y = kitchen.y;
+  bomberB.x = kitchen.x + 20; bomberB.y = kitchen.y;
+  carrierB.x = kitchen.x + 35; carrierB.y = kitchen.y;
+  bystanderB.x = kitchen.x - 20; bystanderB.y = kitchen.y;
+  gB1.x = 2400; gB1.y = 200;
+  gB2.x = 2400; gB2.y = 240;
+
+  assert.equal(eB.pelicanSwallow(peliB, bystanderB, t0), true);
+  assert.equal(eB.tryKill(bomberB, carrierB, t0 + 1000), true);
+  // Arm bomb & pass from carrierB onto peliB
+  eB.stepBombs(t0 + 3000);
+  assert.equal(eB.tryPassBomb(carrierB, peliB, t0 + 3500), true);
+  assert.ok(peliB.bomb && !carrierB.bomb);
+  eB.stepBombs(peliB.bomb.explodesAt + 50);
+  assert.equal(peliB.alive, false, 'Pelican holding passed bomb dies on explosion');
+  assert.equal(carrierB.alive, true, 'Original passer survives cleanly');
+  assert.equal(bystanderB.alive, true, 'Victim inside Pelican belly is freed alive when passed bomb blows up Pelican');
+  assert.equal(bystanderB.swallowedBy, null);
+});
+
+test('Sheriff wakes up with 3-player endgame strike option instead of walking passively into the last Wolf knife', () => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_sh3', { name: '残局警长' });
+  e.startMatch('sid_sh3', 1000);
+  const [sheriff, duck, det] = e.players;
+  sheriff.role = 'sheriff';
+  duck.role = 'duck';
+  det.role = 'detective';
+  e.players.slice(3).forEach((p) => { p.alive = false; });
+
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  sheriff.x = kitchen.x; sheriff.y = kitchen.y;
+  duck.x = kitchen.x + 120; duck.y = kitchen.y;
+  det.x = 2400; det.y = 200;
+  sheriff.lastKillAt = 0;
+  e.roamStartedAt = 1000;
+  const tNow = 40000;
+  const radar = buildSpatialRadar(sheriff, e, tNow);
+  const opts = buildTacticalOptions(sheriff, e, radar, tNow);
+  const strikeOpt = opts.find((o) => o.action === 'strike' && o.targetId === duck.id);
+  assert.ok(strikeOpt, 'Sheriff in 3-player endgame must get a strike option against visible opponent');
+  assert.ok(strikeOpt.label.includes('3人残局决胜斩杀') && strikeOpt.desc.includes('3人残局生死战'), 'Strike option explicitly highlights 3-player endgame urgency');
+});
+
+test('3-player endgame mis-ejection realization: Good players immediately react when ejecting someone fails to end the match and suspect the living pusher', async (t) => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_end3', { name: '残局警醒' });
+  e.startMatch('sid_end3', 1000);
+  const [ejectedGoose, det, duck, sheriff] = e.players;
+  ejectedGoose.role = 'goose';
+  det.role = 'detective';
+  duck.role = 'duck';
+  sheriff.role = 'sheriff';
+  e.players.slice(4).forEach((p) => { p.alive = false; });
+
+  // Round-Table meeting where duck aggressively pushes ejectedGoose out!
+  e.startMeeting(sheriff, 'body', e.players[4].name, '红毯宴会厅', 25000);
+  e.meeting.transcript.push({
+    speakerId: duck.id,
+    speakerName: duck.name,
+    text: `我跟${sheriff.name}一起赶到时，${ejectedGoose.name}单人站在尸体旁，归票${ejectedGoose.name}！`,
+    at: 25500
+  });
+  e.phase = 'vote';
+  e.castVote(duck.id, ejectedGoose.id, 26000);
+  e.castVote(sheriff.id, ejectedGoose.id, 26100);
+  e.castVote(det.id, ejectedGoose.id, 26200);
+  e.castVote(ejectedGoose.id, duck.id, 26300);
+  e.tallyVotesAndEject(26500);
+  assert.equal(ejectedGoose.alive, false);
+
+  // Resume roam into 3-player endgame (det, duck, sheriff) -> match did NOT end!
+  e.phaseEndsAt = 32000;
+  e.step(0.05, 32050);
+  assert.equal(e.phase, 'roam');
+
+  // Both Sheriff and Detective immediately realize "上轮投错了" and suspect pusher duck!
+  assert.ok(sheriff.bubbleText.includes('还没结束') && sheriff.bubbleText.includes(duck.name), 'Sheriff reacts with live realization bubble naming pusher');
+  assert.ok(det.lastThought.includes('投错了') && det.lastThought.includes(duck.name), 'Detective realizes previous ejection was wrong');
+  assert.ok((sheriff.suspectScores.get(duck.name) || 0) >= 28, 'Sheriff raises suspicion on living pusher of mis-ejected seat');
+  assert.equal(duck.bubbleText.includes('投错了'), false, 'Duck killer does NOT pop Good-team mis-ejection panic bubble');
+
+  // And if a 3-player meeting starts, Round-Table prompt explicitly highlights the mis-ejection & pusher!
+  e.startMeeting(det, 'bell', '', '红毯宴会厅', 55000);
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedPrompt = JSON.parse(options.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: `心声：上轮投错了，锁定${duck.name}\n发言：上轮投了${ejectedGoose.name}游戏没结束，带头推他的${duck.name}必是狼，投${duck.name}！` } }] });
+  });
+  sheriff.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  await e.meetingBrain.generateSpeechStream(sheriff, e);
+  assert.ok(
+    capturedPrompt.includes('3人决胜轮复盘') && capturedPrompt.includes(ejectedGoose.name) && capturedPrompt.includes(duck.name),
+    '3-player meeting prompt explicitly points out mis-ejection and living pusher'
+  );
+});
+
+test('Anti-Dodo cross-round radar & vote guard: Good, Duck, and Pelican all remember Round-1 Dodo baiters and refuse to hand blatant Dodo a solo win', async (t) => {
+  const e = new ManorGameEngine();
+  e.registerHuman('sid_antidodo', { name: '防呆呆鸟' });
+  e.startMatch('sid_antidodo', 1000);
+  const [dodo, g1, duck, peli, g2, victim] = e.players;
+  dodo.role = 'dodo';
+  g1.role = 'goose';
+  duck.role = 'duck';
+  peli.role = 'pelican';
+  g2.role = 'sheriff';
+  victim.role = 'goose';
+  victim.alive = false;
+
+  // Round 1 history: dodo blatantly baited ("投我没意见") and g1 flagged dodo
+  e.meetingHistory = [
+    {
+      round: 1,
+      caseInfo: '2号报尸体',
+      highlights: [`${dodo.name}:「我路线乱我认，投我没意见。」`, `${g1.name}:「${dodo.name}像呆呆鸟，别投。」`],
+      hardAccusations: [],
+      voteSummary: '弃票(4票)',
+      outcome: '多数弃票！无人被放逐'
+    }
+  ];
+
+  // Round 2 meeting: even if LLM tries to vote out blatant dodo, guard blocks Good, Duck, AND Pelican from handing Dodo a solo win!
+  e.startMeeting(dodo, 'body', victim.name, '幽暗地窖', 35000);
+  e.meeting.transcript.push({
+    speakerId: dodo.id,
+    speakerName: dodo.name,
+    text: '真不是我刀的，怎么路过就自动报警了，别因为他是加拿大就投我啊！',
+    at: 35200
+  });
+
+  let lastPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    lastPrompt = JSON.parse(options.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: `理由：${dodo.name}自爆\n投票：${dodo.name}` } }] });
+  });
+  for (const p of [g1, duck, peli]) {
+    p.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  }
+  const votes = await e.meetingBrain.decideAllVotesParallel([g1, duck, peli], e);
+  for (const v of votes) {
+    assert.notEqual(v.targetName, dodo.name, `Voter ${v.playerId} must NOT hand blatant Dodo a solo win`);
+  }
+  assert.ok(lastPrompt.includes('高度防呆呆鸟预警') && lastPrompt.includes(dodo.name), 'Prompt injects cross-round anti-Dodo alert');
+});
+
+test('Round-1 subtle-Dodo discipline & mid-sentence speech cutoff repair', async (t) => {
+  const e = new ManorGameEngine();
+  e.enableSpecialRoles = true;
+  e.totalPlayers = 8;
+  e.registerHuman('sid_r1dodo', { name: '首轮防呆' });
+  e.startMatch('sid_r1dodo', 1000);
+  const [g1, duck, peli, dodo1, dodo2, g2, g3, victim] = e.players;
+  g1.role = 'goose';
+  duck.role = 'morphling';
+  peli.role = 'pelican';
+  dodo1.role = 'dodo';
+  dodo2.role = 'goose';
+  g2.role = 'sheriff';
+  g3.role = 'detective';
+  victim.role = 'goose';
+  victim.alive = false;
+
+  // Round 1 meeting with 7 alive: dodo1 uses subtle soft-flaw bait ("那段再说" + "路线有点乱")
+  e.startMeeting(g2, 'body', victim.name, '肖像画廊', 20000);
+  e.meeting.transcript.push(
+    {
+      speakerId: dodo1.id,
+      speakerName: dodo1.name,
+      text: '我中间还晃去厨房附近，路线有点乱，陪死者那段再说。',
+      at: 20100
+    },
+    {
+      speakerId: g3.id,
+      speakerName: g3.name,
+      text: `${dodo1.name}路线有点怪，大家先看看。`,
+      at: 20200
+    }
+  );
+
+  let votePrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (body.messages[0].content.includes('圆桌投票决策器')) {
+      votePrompt = body.messages[1].content;
+      return Response.json({ choices: [{ message: { content: `理由：${dodo1.name}路线乱\n投票：${dodo1.name}` } }] });
+    }
+    return Response.json({
+      choices: [
+        {
+          message: {
+            content: '心声：提醒变形鸭\n发言：我是8号，我在肖像画廊也亲眼撞见两个4号，5号这点没说谎，别盲投5号。真凶是冒充4号的变形鸭，1号、2号补画廊那段动向，谁贴过'
+          }
+        }
+      ]
+    });
+  });
+
+  for (const p of [g1, duck, peli]) {
+    p.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
+  }
+  const votes = await e.meetingBrain.decideAllVotesParallel([g1, duck, peli], e);
+  for (const v of votes) {
+    assert.notEqual(v.targetName, dodo1.name, `Round-1 voter ${v.playerId} must NOT blindly eject subtle Dodo baiter`);
+  }
+  assert.ok(votePrompt.includes('首轮防呆呆鸟纪律'), 'Round-1 prompt includes anti-Dodo discipline banner');
+  assert.ok(votePrompt.includes('高度防呆呆鸟预警') && votePrompt.includes(dodo1.name), 'Subtle Dodo baiter triggers warning banner');
+
+  // Verify mid-sentence cutoff repair cleanly strips dangling "，谁贴过" into complete sentence ending with "。"
+  const speechRes = await e.meetingBrain.generateSpeechStream(g1, e);
+  assert.equal(
+    speechRes.speech,
+    '我是8号，我在肖像画廊也亲眼撞见两个4号，5号这点没说谎，别盲投5号。真凶是冒充4号的变形鸭，1号、2号补画廊那段动向。',
+    'Mid-sentence token cutoff is cleanly repaired to last complete clause'
+  );
 });

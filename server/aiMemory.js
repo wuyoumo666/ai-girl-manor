@@ -244,13 +244,31 @@ export function recordRoundMemory(engine, ejectResult) {
       : `放逐了${ejectResult.victimName}(身份未公布)`
     : ejectResult?.title || '无人出局';
 
+  const ejectedVictim = ejectResult?.ejected ? ejectResult.victimName : '';
+  const ejectedPushers = ejectedVictim
+    ? [
+        ...new Set(
+          transcript
+            .filter(
+              (t) =>
+                t.speakerName !== ejectedVictim &&
+                t.text.includes(ejectedVictim) &&
+                /坏鸭|凶手|投|出|踩|归票|归|假做任务|密道|管道/.test(t.text)
+            )
+            .map((t) => t.speakerName)
+        )
+      ]
+    : [];
+
   engine.meetingHistory.push({
     round,
     caseInfo,
     highlights: highlights.slice(0, 6),
     hardAccusations,
     voteSummary: voteSummary || '无投票',
-    outcome
+    outcome,
+    ejectedVictim,
+    ejectedPushers
   });
   if (engine.meetingHistory.length > 4) engine.meetingHistory.shift();
 

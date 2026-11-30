@@ -1167,7 +1167,15 @@ export class ManorGameEngine {
   }
 
   tryPassBomb(holder, target, now = Date.now()) {
-    if (this.phase !== 'roam' || !holder?.alive || !holder.bomb || !target?.alive || target.swallowedBy || target.bomb) {
+    if (
+      this.phase !== 'roam' ||
+      !holder?.alive ||
+      holder.swallowedBy ||
+      !holder.bomb ||
+      !target?.alive ||
+      target.swallowedBy ||
+      target.bomb
+    ) {
       return false;
     }
     if (holder.id === target.id) return false;
@@ -1211,48 +1219,57 @@ export class ManorGameEngine {
 
   stepBombs(now) {
     for (const p of this.players) {
-      if (!p.alive || p.swallowedBy || !p.bomb) continue;
+      if (!p.alive || !p.bomb) continue;
+      const hostPeli = p.swallowedBy
+        ? this.players.find((pl) => pl.id === p.swallowedBy && pl.alive)
+        : null;
       // Notify the initial victim ONLY once the 1.8s arming delay finishes (never early, never to bystanders!)
       if (!p.bomb.armedNotified && now >= p.bomb.armedAt) {
         p.bomb.armedNotified = true;
-        const rmArm = getRoomAt(p.x, p.y).name;
-        // Fair 1st-person deduction: recall who brushed right next to us in the last ~4.5s before the bomb started ticking!
-        const recentNear = [
-          ...new Set(
-            (p.ai.closeContacts || [])
-              .filter((c) => now - c.at <= 4500 && c.name !== p.name)
-              .map((c) => c.name)
-          )
-        ];
-        if (recentNear.length === 1) {
-          p.addClue(
-            `💣 在${rmArm}身上突然响起定时炸弹！刚贴近过我的只有【${recentNear[0]}】，${recentNear[0]}极可能是埋弹的炸弹王！`,
-            recentNear[0],
-            38,
-            now
-          );
-        } else if (recentNear.length >= 2) {
-          p.addClue(
-            `💣 在${rmArm}身上突然响起定时炸弹！刚贴近过我的是【${recentNear.slice(-2).join('、')}】，炸弹王极可能在其中！`,
-            null,
-            0,
-            now
-          );
-          for (const rn of recentNear.slice(-2)) {
-            p.suspectScores.set(rn, (p.suspectScores.get(rn) || 0) + 18);
-          }
+        if (hostPeli) {
+          p.lastThought = `💣 糟了！我身上在鹈鹕肚子里响起定时炸弹了，要一起炸飞了！`;
+          hostPeli.lastThought = `💣 糟了！肚子里突然传来定时炸弹滴答声，吞到炸弹了！`;
+          this.setPlayerBubble(hostPeli, `😱 肚子里怎么响炸弹了！`, now, 3200);
         } else {
-          p.addClue(`💣 在${rmArm}突然发现身上响起了定时炸弹（埋弹的炸弹王刚才就在附近！）`, null, 0, now);
+          const rmArm = getRoomAt(p.x, p.y).name;
+          // Fair 1st-person deduction: recall who brushed right next to us in the last ~4.5s before the bomb started ticking!
+          const recentNear = [
+            ...new Set(
+              (p.ai.closeContacts || [])
+                .filter((c) => now - c.at <= 4500 && c.name !== p.name)
+                .map((c) => c.name)
+            )
+          ];
+          if (recentNear.length === 1) {
+            p.addClue(
+              `💣 在${rmArm}身上突然响起定时炸弹！刚贴近过我的只有【${recentNear[0]}】，${recentNear[0]}极可能是埋弹的炸弹王！`,
+              recentNear[0],
+              38,
+              now
+            );
+          } else if (recentNear.length >= 2) {
+            p.addClue(
+              `💣 在${rmArm}身上突然响起定时炸弹！刚贴近过我的是【${recentNear.slice(-2).join('、')}】，炸弹王极可能在其中！`,
+              null,
+              0,
+              now
+            );
+            for (const rn of recentNear.slice(-2)) {
+              p.suspectScores.set(rn, (p.suspectScores.get(rn) || 0) + 18);
+            }
+          } else {
+            p.addClue(`💣 在${rmArm}突然发现身上响起了定时炸弹（埋弹的炸弹王刚才就在附近！）`, null, 0, now);
+          }
+          p.lastThought = `💣 糟了！身上突然绑着定时炸弹，快找人传出去！`;
+          this.setPlayerBubble(p, `💣 糟了！我身上响炸弹了！`, now, 3200);
+          this.onEvent({
+            type: 'bomb_armed',
+            targetId: p.id,
+            targetName: p.name,
+            x: p.x,
+            y: p.y
+          });
         }
-        p.lastThought = `💣 糟了！身上突然绑着定时炸弹，快找人传出去！`;
-        this.setPlayerBubble(p, `💣 糟了！我身上响炸弹了！`, now, 3200);
-        this.onEvent({
-          type: 'bomb_armed',
-          targetId: p.id,
-          targetName: p.name,
-          x: p.x,
-          y: p.y
-        });
       }
       if (now < p.bomb.explodesAt) continue;
 
@@ -1261,39 +1278,86 @@ export class ManorGameEngine {
       p.alive = false;
       p.diedRound = (this.roundNumber || 0) + 1;
       p.watchingCamIndex = -1;
-      p.deathReason = `被炸弹王(${bomb.planterName})定时炸弹炸飞`;
+      const blastX = hostPeli ? hostPeli.x : p.x;
+      const blastY = hostPeli ? hostPeli.y : p.y;
+      const rm = getRoomAt(blastX, blastY).name;
+      p.x = blastX;
+      p.y = blastY;
+      p.swallowedBy = null;
+      p.deathReason = hostPeli
+        ? `被炸弹王(${bomb.planterName})定时炸弹在鹈鹕(${hostPeli.name})腹中炸飞`
+        : `被炸弹王(${bomb.planterName})定时炸弹炸飞`;
       const planter = this.players.find((pl) => pl.id === bomb.planterId);
       // Hot-potato bombs can drift back to the planter or a Duck mate; those deaths are not kills.
       if (planter && p.id !== planter.id && !isDuckRole(p.role)) {
         planter.kills++;
         planter.killedThisRound = true;
       }
-      if (p.role === 'pelican') this.releaseSwallowed(p, now);
 
-      const rm = getRoomAt(p.x, p.y).name;
+      // Case A: Bomb was passed onto Pelican -> Pelican explodes and frees everyone alive in its belly!
+      if (!hostPeli && p.role === 'pelican') {
+        this.releaseSwallowed(p, now);
+      }
+
       const body = {
         id: `body_${p.id}_${now}`,
         victimId: p.id,
         victimName: p.name,
         color: p.color,
         cause: 'bomb',
-        x: p.x,
-        y: p.y,
+        x: blastX,
+        y: blastY,
         roomName: rm
       };
       this.bodies.push(body);
+
+      // Case B: Pelican swallowed a bomb carrier -> bomb keeps ticking inside belly and blows up BOTH the carrier AND the Pelican!
+      // Any other living bystanders inside the Pelican's belly are released alive when the Pelican explodes.
+      if (hostPeli) {
+        hostPeli.swallowedIds = (hostPeli.swallowedIds || []).filter((id) => id !== p.id);
+        hostPeli.bomb = null;
+        hostPeli.alive = false;
+        hostPeli.diedRound = (this.roundNumber || 0) + 1;
+        hostPeli.watchingCamIndex = -1;
+        hostPeli.deathReason = `吞下定时炸弹与${p.name}同归于尽`;
+        if (planter && hostPeli.id !== planter.id) {
+          planter.kills++;
+          planter.killedThisRound = true;
+        }
+        this.releaseSwallowed(hostPeli, now);
+        this.bodies.push({
+          id: `body_${hostPeli.id}_${now}`,
+          victimId: hostPeli.id,
+          victimName: hostPeli.name,
+          color: hostPeli.color,
+          cause: 'bomb',
+          x: blastX + 18,
+          y: blastY,
+          roomName: rm
+        });
+        this.onEvent({
+          type: 'bomb_exploded',
+          victimName: hostPeli.name,
+          planterName: bomb.planterName,
+          roomName: rm,
+          x: blastX + 18,
+          y: blastY,
+          color: hostPeli.color
+        });
+      }
+
       // Canadian trap applies to bombs too: the planter is forced to report 1s later, same as a knife kill.
       if (p.role === 'canadian' && planter?.alive) {
         this.pendingCanadianReport = { killerId: planter.id, body, triggerAt: now + 1000 };
       }
-      this.notifyKillSoundListeners(planter || p, p, p.x, p.y, rm, now, true);
+      this.notifyKillSoundListeners(planter || p, p, blastX, blastY, rm, now, true);
       this.onEvent({
         type: 'bomb_exploded',
         victimName: p.name,
         planterName: bomb.planterName,
         roomName: rm,
-        x: p.x,
-        y: p.y,
+        x: blastX,
+        y: blastY,
         color: p.color
       });
       this.checkWinConditions(now);
@@ -1317,15 +1381,17 @@ export class ManorGameEngine {
     target.swallowedBy = pelican.id;
     target.watchingCamIndex = -1;
     target.doingTaskId = null;
-    if (target.bomb) {
-      // Bomb inside Pelican's stomach fizzles out safely!
-      target.bomb = null;
-    }
+    // Official GGD rule: swallowing someone carrying a bomb keeps the bomb ticking inside Pelican's stomach!
     if (!pelican.swallowedIds.includes(target.id)) pelican.swallowedIds.push(target.id);
     pelican.swallowCount = (pelican.swallowCount || 0) + 1;
     const rm = getRoomAt(target.x, target.y).name;
     this.recordInstantWitnesses('pelican_swallow', pelican, target, target.x, target.y, rm, now);
-    pelican.lastThought = `🦅 美味！已把 ${target.name} 整只吞进肚子，活到开会就消化！`;
+    if (target.bomb && now >= target.bomb.armedAt) {
+      pelican.lastThought = `💣 糟了！刚吞进肚子的 ${target.name} 身上绑着正在响的定时炸弹，快炸了！`;
+      this.setPlayerBubble(pelican, `😱 糟了！吞到炸弹了！`, now, 3200);
+    } else {
+      pelican.lastThought = `🦅 美味！已把 ${target.name} 整只吞进肚子，活到开会就消化！`;
+    }
     pelican.addClue(`【私密行动】我本轮在「${rm}」亲口吞掉了 ${target.name}`, null, 0, now, true);
     target.lastThought = `😱 我被鹈鹕 ${pelican.name} 吞进肚子里了！希望有人开会前干掉它！`;
     this.onEvent({
@@ -2285,6 +2351,42 @@ export class ManorGameEngine {
             p.ai.pendingWhisper = null;
             initRoundPlaybook(p, this);
           });
+
+          // 3-player endgame realization: if ejecting someone didn't end the match and only 3 players remain,
+          // every Good player immediately realizes "we mis-ejected / the last killer is one of the other 2!"
+          if (livingNames.size === 3) {
+            const lastHist = this.meetingHistory?.at(-1);
+            const lastEjected = lastHist?.ejectedVictim || '';
+            const lastPushers = lastHist?.ejectedPushers || [];
+            for (const p of this.players) {
+              if (!p.alive || ROLES[p.role].faction !== 'goose') continue;
+              const otherPushers = lastPushers.filter((n) => livingNames.has(n) && n !== p.name);
+              const primaryPusher = otherPushers[0] || '';
+              if (!p.ai.roundMemory) p.ai.roundMemory = [];
+              if (lastEjected) {
+                const mem = primaryPusher
+                  ? `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，说明投错了！带头推 ${lastEjected} 的 ${otherPushers.join('、')} 嫌疑飙升！`
+                  : `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，说明投错了，剩下我们3人里必有最后一只狼/鹈鹕！`;
+                p.ai.roundMemory.push(mem);
+                p.addClue(mem, primaryPusher || null, primaryPusher ? 28 : 0, now);
+                p.lastThought = primaryPusher
+                  ? `😱 投了${lastEjected}游戏居然没结束！上轮投错了，带头推${lastEjected}的${primaryPusher}最可疑！`
+                  : `😱 投了${lastEjected}游戏还没结束！只剩3个人了，千万别落单！`;
+                this.setPlayerBubble(
+                  p,
+                  primaryPusher
+                    ? `😱 投了${lastEjected}还没结束！带头推他的${primaryPusher}最可疑！`
+                    : `😱 投了${lastEjected}还没结束！只剩3人了别落单！`,
+                  now,
+                  5200
+                );
+              } else {
+                p.lastThought = `😱 只剩3个人了，剩下两人里必有最后一只狼/鹈鹕，千万别落单！`;
+                this.setPlayerBubble(p, `😱 只剩3人了！必有最后一只凶手，别落单！`, now, 4800);
+              }
+            }
+          }
+
           this.onEvent({ type: 'roam_resumed' });
         }
       }
