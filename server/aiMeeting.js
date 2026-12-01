@@ -372,10 +372,14 @@ function buildCompactContext(player, engine, aliveOthers) {
           const lastHist = engine.meetingHistory?.at(-1);
           if (lastHist?.ejectedVictim) {
             const alivePushers = (lastHist.ejectedPushers || []).filter((n) => aliveOthers.includes(n));
-            const pushHint = alivePushers.length
-              ? `上轮带头推 ${lastHist.ejectedVictim} 的活人是【${alivePushers.join('、')}】，重点复盘是不是他在带节奏抗推好人！`
-              : '';
-            return `🚨【3人决胜轮复盘！】上轮放逐了【${lastHist.ejectedVictim}】但游戏仍未结束，说明上轮投错了（凶手还在场上）！现在全场只剩你们 3 人，其余两人里必有最后一只狼/鹈鹕！${pushHint}这一轮绝不能再投错！`;
+            const iHadHardProofOnEjected = (player.hardClues || []).some(
+              (c) => c.target === lastHist.ejectedVictim && c.score >= 65
+            );
+            const pushHint =
+              alivePushers.length && !iHadHardProofOnEjected
+                ? `上轮带头推 ${lastHist.ejectedVictim} 的活人是【${alivePushers.join('、')}】，重点复盘是不是他在带节奏抗推好人！`
+                : '';
+            return `🚨【3人决胜轮复盘！】上轮放逐了【${lastHist.ejectedVictim}】但游戏仍未结束，说明场上仍剩最后一只狼/鹈鹕（可能是上轮投错了，也可能是出掉一只后还剩另一阵营威胁）！现在全场只剩你们 3 人，其余两人里必有最后一只凶手！${pushHint}这一轮绝不能再投错！`;
           }
           return `🚨【3人决胜轮！】全场只剩你们 3 人，另外两人里必有最后一只狼/鹈鹕，务必结合前轮动线与信任关系果断锁定唯一真凶！`;
         })()
@@ -679,7 +683,7 @@ export function extractAccusedTargets(text, candidateNames) {
       const normal =
         strong ||
         new RegExp(
-          `(?:投|出|踩|冲)(?:给|掉)?${esc}|${esc}[^，。！？]{0,6}(?:可疑|嫌疑|最像|偏狼|像鹈鹕|没抱团)`
+          `(?:投|出|踩|冲)(?:给|掉)?${esc}|${esc}[^，。！？]{0,8}(?:可疑|嫌疑|最像|偏狼|像鹈鹕|没抱团|先交代|交代动线|带头推|抗推|逃不掉)`
         ).test(clause);
       if (normal) {
         const retaliatory = /别乱泼脏水|反手投|反投|急着踩我/.test(text);
@@ -701,10 +705,15 @@ function getAlibiPartners(player, engine, aliveOthers) {
     if ((player.suspectScores.get(name) || 0) <= -14) set.add(name);
     if ((player.ai.coTravelCounts?.get(name) || 0) >= 3) set.add(name);
   }
-  // Also recognize mutual same-room corroboration spoken at the current Round Table!
+  // Also recognize mutual same-room corroboration spoken at the current Round Table,
+  // but NEVER treat someone who just accused/pressed us at this table as an alibi buddy!
   const myRoomSet = new Set(player.ai.roomHistory.slice(-8));
   for (const entry of engine.meeting?.transcript || []) {
     if (!aliveOthers.includes(entry.speakerName)) continue;
+    if (extractAccusedTargets(entry.text, [player.name]).has(player.name)) {
+      set.delete(entry.speakerName);
+      continue;
+    }
     if (entry.text.includes(player.name) && /(?:见过|见|一起|抱团|互保|同场|作证)/.test(entry.text)) {
       const iSawThem = (player.ai.sightings || []).some((s) => s.name === entry.speakerName && myRoomSet.has(s.room));
       if (iSawThem) set.add(entry.speakerName);

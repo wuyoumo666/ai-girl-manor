@@ -684,7 +684,8 @@ function executeTacticalOrder(player, engine, dt, now) {
       player.lastThought = `⚠️ ${target.name} 旁边有目击者，暂不硬刀，假装路过！`;
       return false;
     }
-    const dispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    const rawDispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    const dispTarget = target.id !== player.id && rawDispTarget === player.name ? `假${player.name}` : rawDispTarget;
     player.statusText = player.role === 'demolitionist' ? `💣 贴近给 ${dispTarget} 埋定时炸弹` : `🔪 贴近锁定 ${dispTarget}`;
     if (dist2D(player.x, player.y, target.x, target.y) <= KILL_RANGE - 6) {
       const ok = engine.tryKill(player, target, now);
@@ -703,7 +704,8 @@ function executeTacticalOrder(player, engine, dt, now) {
       tac.minDist = 0;
       return false;
     }
-    const dispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    const rawDispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    const dispTarget = target.id !== player.id && rawDispTarget === player.name ? `假${player.name}` : rawDispTarget;
     player.statusText = tac.statusText || `🤝 与 ${dispTarget} 结伴同行`;
     if (dist2D(player.x, player.y, target.x, target.y) > (tac.minDist || 78)) {
       moveAlongPath(player, target.x, target.y, engine, dt, now, 0.98);
@@ -712,7 +714,8 @@ function executeTacticalOrder(player, engine, dt, now) {
   }
 
   if (tac.action === 'avoid') {
-    const dispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    const rawDispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
+    const dispTarget = target.id !== player.id && rawDispTarget === player.name ? `假${player.name}` : rawDispTarget;
     player.statusText = tac.statusText || `🏃 主动远离 ${dispTarget}`;
     const curRoom = getRoomAt(player.x, player.y).name;
     const candidates = ROOMS.filter((r) => r.name !== curRoom);

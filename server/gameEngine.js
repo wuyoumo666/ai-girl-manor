@@ -2361,17 +2361,20 @@ export class ManorGameEngine {
             for (const p of this.players) {
               if (!p.alive || ROLES[p.role].faction !== 'goose') continue;
               const otherPushers = lastPushers.filter((n) => livingNames.has(n) && n !== p.name);
-              const primaryPusher = otherPushers[0] || '';
+              const iHadHardProofOnEjected = Boolean(
+                lastEjected && (p.hardClues || []).some((c) => c.target === lastEjected && c.score >= 65)
+              );
+              const primaryPusher = iHadHardProofOnEjected ? '' : otherPushers[0] || '';
               if (!p.ai.roundMemory) p.ai.roundMemory = [];
               if (lastEjected) {
                 const mem = primaryPusher
-                  ? `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，说明投错了！带头推 ${lastEjected} 的 ${otherPushers.join('、')} 嫌疑飙升！`
-                  : `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，说明投错了，剩下我们3人里必有最后一只狼/鹈鹕！`;
+                  ? `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，说明投错了或还剩最后一只威胁！带头推 ${lastEjected} 的 ${otherPushers.join('、')} 嫌疑飙升！`
+                  : `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，场上还剩最后一只狼/鹈鹕，千万别落单！`;
                 p.ai.roundMemory.push(mem);
                 p.addClue(mem, primaryPusher || null, primaryPusher ? 28 : 0, now);
                 p.lastThought = primaryPusher
-                  ? `😱 投了${lastEjected}游戏居然没结束！上轮投错了，带头推${lastEjected}的${primaryPusher}最可疑！`
-                  : `😱 投了${lastEjected}游戏还没结束！只剩3个人了，千万别落单！`;
+                  ? `😱 投了${lastEjected}游戏居然没结束！上轮可能投错了，带头推${lastEjected}的${primaryPusher}最可疑！`
+                  : `😱 投了${lastEjected}游戏还没结束！只剩3个人了，场上还剩最后一只狼/鹈鹕，千万别落单！`;
                 this.setPlayerBubble(
                   p,
                   primaryPusher

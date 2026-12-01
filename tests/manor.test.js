@@ -3968,3 +3968,63 @@ test('Round-1 subtle-Dodo discipline & mid-sentence speech cutoff repair', async
     'Mid-sentence token cutoff is cleanly repaired to last complete clause'
   );
 });
+
+test('Playtest round-7 bug fixes: self-face Morphling avoid says "假1号", hard-proof ejection does not falsely blame co-voter, and local speech rebuts presser instead of calling them alibi buddy', () => {
+  const e = new ManorGameEngine();
+  e.enableSpecialRoles = true;
+  e.registerHuman('sid_r7', { name: '排障修Bug' });
+  e.startMatch('sid_r7', 1000);
+  const [p1, morph, p3, p4, p5, p6] = e.players;
+  p1.role = 'canadian';
+  morph.role = 'morphling';
+  p3.role = 'detective';
+  p4.role = 'pelican';
+  p5.role = 'goose';
+  p6.role = 'goose';
+
+  // 1) Morphling disguised as p1 -> p1 avoiding morph must show "假1号", NEVER "1号"!
+  const hall = ROOM_ANCHORS['红毯宴会厅'];
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  p1.x = hall.x; p1.y = hall.y;
+  morph.x = lib.x; morph.y = lib.y;
+  morph.morph = { name: p1.name, color: p1.color, hat: p1.hat, expiresAt: 40000 };
+  p1.ai.lastTacticalAt = 25000;
+  p1.ai.tactical = { action: 'avoid', targetId: morph.id, expiresAt: 35000 };
+  stepAIRoam(p1, e, 0.05, 25000);
+  assert.ok(
+    p1.statusText.includes(`假${p1.name}`) && !p1.statusText.endsWith(` ${p1.name}`),
+    `Self-face Morphling avoid must show 假${p1.name}, got: ${p1.statusText}`
+  );
+
+  // 2) 3-player endgame when p1 already held hard proof on ejected morph -> do NOT falsely add +28 suspicion on co-voter p3!
+  p5.alive = false;
+  p6.alive = false;
+  morph.alive = true;
+  p1.addClue(`当面看见 ${morph.name} 解除变身`, morph.name, 100, 26000, true);
+  e.startMeeting(p1, 'body', p5.name, '幽暗地窖', 27000);
+  e.phase = 'vote';
+  e.castVote(p1.id, morph.id, 27100);
+  e.castVote(p3.id, morph.id, 27200);
+  e.castVote(p4.id, morph.id, 27300);
+  e.castVote(morph.id, p1.id, 27400);
+  e.tallyVotesAndEject(28000);
+  const p3SusBefore = p1.suspectScores.get(p3.name) || 0;
+  e.phaseEndsAt = 34000;
+  e.step(0.05, 34050);
+  assert.equal(p1.suspectScores.get(p3.name) || 0, p3SusBefore, 'Player with hard proof on ejected morph must not falsely gain +28 suspicion on co-voter');
+
+  // 3) Local speech & alibi check: when p4 presses p1 ("上轮1号带头推...1号先交代"), p1 must rebut p4 instead of saying "和4号互证"!
+  p1.suspectScores.set(p4.name, -18);
+  e.startMeeting(p4, 'bell', null, '红毯宴会厅', 40000);
+  e.meeting.transcript.push({
+    speakerId: p4.id,
+    speakerName: p4.name,
+    text: `红毯厅碰见${p1.name}和${p3.name}。上轮${p1.name}带头推${morph.name}游戏却没结束，${p1.name}先交代离开雪茄厅后的完整动线。`,
+    at: 40100
+  });
+  const localRes = e.meetingBrain.runLocalDebate(p1, e, [p3.name, p4.name]);
+  assert.ok(
+    !localRes.speech.includes(`和${p4.name}互证`) && localRes.speech.includes(p4.name),
+    `Local speech must rebut presser ${p4.name} instead of hailing them as alibi partner, got: ${localRes.speech}`
+  );
+});
