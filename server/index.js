@@ -188,6 +188,9 @@ wss.on('connection', (ws, req) => {
   const requestedSid = String(urlObj.searchParams.get('sid') || '')
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 32);
+  const authToken = String(urlObj.searchParams.get('token') || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
   const clientId = requestedSid || `p_${seq++}_${Math.random().toString(36).slice(2, 6)}`;
   const requestedRoom = normalizeRoomCode(urlObj.searchParams.get('room') || '');
   const createFlag = urlObj.searchParams.get('create') === '1';
@@ -204,18 +207,19 @@ wss.on('connection', (ws, req) => {
     targetCode = created.code;
   }
 
-  const joined = roomManager.joinRoom(targetCode, clientId, ws);
+  const joined = roomManager.joinRoom(targetCode, clientId, ws, { authToken });
   if (!joined.ok) {
-    ws.send(JSON.stringify({ type: 'room_error', error: joined.error }));
-    ws.close(4004, 'room_unavailable');
+    ws.send(JSON.stringify({ type: 'room_error', code: joined.code || 'room_unavailable', error: joined.error }));
+    ws.close(joined.code === 'auth_failed' ? 4003 : 4004, joined.code || 'room_unavailable');
     return;
   }
 
-  const { room, human } = joined;
+  const { room, human, authToken: issuedToken } = joined;
   ws.send(
     JSON.stringify({
       type: 'welcome',
       clientId,
+      authToken: issuedToken,
       roomCode: room.code,
       isPublic: room.engine.isPublic,
       human: { name: human.name, color: human.color, hat: human.hat, persona: human.persona },

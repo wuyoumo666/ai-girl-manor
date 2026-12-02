@@ -152,6 +152,14 @@ export class ManorRenderer2D {
 
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    window.addEventListener('orientationchange', () => setTimeout(() => this.resize(), 120));
+    window.visualViewport?.addEventListener('resize', () => this.resize());
+  }
+
+  getBaseZoom() {
+    const minDim = Math.min(this.viewW, this.viewH);
+    if (minDim >= 760) return 1.0;
+    return Math.max(0.66, Math.min(1.0, minDim / 760 + 0.16));
   }
 
   resize() {
@@ -608,9 +616,9 @@ export class ManorRenderer2D {
         ? CCTV_CAMERAS[this.activeCamIndex]
         : null;
 
-    let zoom = 1.0;
+    let zoom = this.getBaseZoom();
     if (activeCam) {
-      zoom = 1.05;
+      zoom = 1.05 * Math.min(1.0, zoom / 0.85);
       this.camX = activeCam.x;
       this.camY = activeCam.y;
     } else if (godView) {

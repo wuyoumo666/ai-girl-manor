@@ -4,8 +4,12 @@ import { ManorAudio } from './audio.js';
 import { ManorRenderer2D } from './renderer2d.js';
 
 const STORAGE_LLM = 'manor_goose_duck_my_llm_v2';
+const STORAGE_SESSION_KEY = 'manor_goose_duck_session_key_v1';
+const STORAGE_REMEMBER_KEY = 'manor_goose_duck_remember_key_v1';
 const STORAGE_PERSONA = 'manor_goose_duck_persona_v2';
+const STORAGE_NICKNAME = 'manor_goose_duck_nick_v1';
 const STORAGE_SID = 'manor_goose_duck_sid_v1';
+const STORAGE_TOKEN = 'manor_goose_duck_tok_v1';
 const STORAGE_COACH_HINT = 'manor_goose_duck_coach_hint_v1';
 
 const renderer = new ManorRenderer2D(
@@ -48,6 +52,9 @@ const els = {
   myThinkingEffort: document.getElementById('my-thinking-effort'),
   btnProbeThinking: document.getElementById('btn-probe-thinking'),
   myApiKey: document.getElementById('my-api-key'),
+  myRememberKey: document.getElementById('my-remember-key'),
+  btnClearKey: document.getElementById('btn-clear-key'),
+  httpKeyWarning: document.getElementById('http-key-warning'),
   btnTestLlm: document.getElementById('btn-test-llm'),
   llmTestStatus: document.getElementById('llm-test-status'),
   totalPlayers: document.getElementById('total-players'),
@@ -115,10 +122,13 @@ const els = {
   ejectTitle: document.getElementById('eject-title'),
   ejectSub: document.getElementById('eject-sub'),
   ejectVotes: document.getElementById('eject-votes'),
+  btnSumCopy: document.getElementById('btn-sum-copy'),
   btnSumLobby: document.getElementById('btn-sum-lobby'),
   btnSumRematch: document.getElementById('btn-sum-rematch'),
   sumGuestWait: document.getElementById('sum-guest-wait'),
   sumWinners: document.getElementById('sum-winners'),
+  sumTimeline: document.getElementById('sum-timeline'),
+  coachNickname: document.getElementById('coach-nickname'),
   duckHint: document.getElementById('duck-hint'),
   alertReporter: document.getElementById('alert-reporter'),
   ejectSeal: document.getElementById('eject-seal'),
@@ -212,32 +222,96 @@ function getSessionId() {
   }
 }
 
-function loadMyLlm() {
+function getAuthToken() {
   try {
-    const raw = localStorage.getItem(STORAGE_LLM);
-    if (raw) {
-      const saved = JSON.parse(raw);
-      if (saved.model === 'deepseek-chat' && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/i.test(saved.baseUrl)) {
-        saved.model = 'deepseek-flash';
-        saved.baseUrl = 'https://api.deepseek.com';
-      }
-      if (!saved.thinkingEffort) saved.thinkingEffort = 'none';
-      return saved;
-    }
+    return sessionStorage.getItem(STORAGE_TOKEN) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveAuthToken(token) {
+  try {
+    if (token) sessionStorage.setItem(STORAGE_TOKEN, token);
+    else sessionStorage.removeItem(STORAGE_TOKEN);
   } catch {
     // ignore
   }
-  return {
+}
+
+function rotateSessionIdentity() {
+  try {
+    sessionStorage.removeItem(STORAGE_SID);
+    sessionStorage.removeItem(STORAGE_TOKEN);
+  } catch {
+    // ignore
+  }
+}
+
+function loadRememberKeyPref() {
+  try {
+    return localStorage.getItem(STORAGE_REMEMBER_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+let rememberApiKey = loadRememberKeyPref();
+let lastSyncedKeySig = '';
+
+function loadMyLlm() {
+  const base = {
     enabled: false,
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-flash',
     apiKey: '',
     thinkingEffort: 'none'
   };
+  try {
+    const raw = localStorage.getItem(STORAGE_LLM);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      Object.assign(base, {
+        enabled: Boolean(saved.enabled),
+        baseUrl: saved.baseUrl || base.baseUrl,
+        model: saved.model || base.model,
+        thinkingEffort: saved.thinkingEffort || 'none'
+      });
+      if (base.model === 'deepseek-chat' && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/i.test(base.baseUrl)) {
+        base.model = 'deepseek-flash';
+        base.baseUrl = 'https://api.deepseek.com';
+      }
+      // Only load persisted apiKey from localStorage if user explicitly opted in; otherwise scrub legacy disk key.
+      if (rememberApiKey && saved.apiKey) {
+        base.apiKey = String(saved.apiKey);
+      } else if (saved.apiKey) {
+        sessionStorage.setItem(STORAGE_SESSION_KEY, String(saved.apiKey));
+        localStorage.setItem(
+          STORAGE_LLM,
+          JSON.stringify({ enabled: base.enabled, baseUrl: base.baseUrl, model: base.model, thinkingEffort: base.thinkingEffort })
+        );
+      }
+    }
+    const sessKey = sessionStorage.getItem(STORAGE_SESSION_KEY);
+    if (sessKey) base.apiKey = sessKey;
+  } catch {
+    // ignore
+  }
+  return base;
 }
 
 let myLlm = loadMyLlm();
 let myPersona = loadMyPersona();
+let myNickname = loadMyNickname();
+let lastSummary = null;
+
+function loadMyNickname() {
+  try {
+    return String(localStorage.getItem(STORAGE_NICKNAME) || '').trim().slice(0, 12);
+  } catch {
+    return '';
+  }
+}
 
 function loadMyPersona() {
   try {
@@ -251,26 +325,81 @@ function loadMyPersona() {
 
 function saveMyLlm() {
   try {
-    localStorage.setItem(STORAGE_LLM, JSON.stringify(myLlm));
+    const safePrefs = {
+      enabled: Boolean(myLlm.enabled),
+      baseUrl: myLlm.baseUrl,
+      model: myLlm.model,
+      thinkingEffort: myLlm.thinkingEffort || 'none'
+    };
+    if (rememberApiKey) {
+      localStorage.setItem(STORAGE_REMEMBER_KEY, '1');
+      localStorage.setItem(STORAGE_LLM, JSON.stringify({ ...safePrefs, apiKey: myLlm.apiKey || '' }));
+    } else {
+      localStorage.removeItem(STORAGE_REMEMBER_KEY);
+      localStorage.setItem(STORAGE_LLM, JSON.stringify(safePrefs));
+    }
+    if (myLlm.apiKey) sessionStorage.setItem(STORAGE_SESSION_KEY, myLlm.apiKey);
+    else sessionStorage.removeItem(STORAGE_SESSION_KEY);
     localStorage.setItem(STORAGE_PERSONA, myPersona);
+    localStorage.setItem(STORAGE_NICKNAME, myNickname);
   } catch {
     // ignore
   }
 }
 
-function syncHuman() {
+function syncHuman(forceSendKey = false) {
   saveMyLlm();
   const skinName = getSkinByColor(myColor).name.split('·')[0] || 'AI娘';
-  send({
-    type: 'update_human',
-    config: {
-      name: skinName,
-      color: myColor,
-      hat: 'none',
-      persona: myPersona,
-      llmConfig: myLlm
+  const keySig = `${Boolean(myLlm.enabled)}|${myLlm.baseUrl}|${myLlm.apiKey}`;
+  const includeKey = forceSendKey || keySig !== lastSyncedKeySig;
+  const llmPayload = {
+    enabled: Boolean(myLlm.enabled),
+    baseUrl: myLlm.baseUrl,
+    model: myLlm.model,
+    thinkingEffort: myLlm.thinkingEffort || 'none'
+  };
+  if (includeKey) {
+    llmPayload.apiKey = myLlm.apiKey;
+  }
+  if (ws && ws.readyState === 1) {
+    lastSyncedKeySig = keySig;
+    send({
+      type: 'update_human',
+      config: {
+        name: myNickname.trim() || skinName,
+        color: myColor,
+        hat: 'none',
+        persona: myPersona,
+        llmConfig: llmPayload
+      }
+    });
+  }
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback for plain HTTP origins where navigator.clipboard is restricted
     }
-  });
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function syncLobbyRules() {
@@ -470,16 +599,23 @@ function connect(roomCode) {
 
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const sid = encodeURIComponent(getSessionId());
-  const socket = new WebSocket(`${proto}//${location.host}/ws?sid=${sid}&room=${encodeURIComponent(code)}`);
+  const tok = getAuthToken();
+  const tokQuery = tok ? `&token=${encodeURIComponent(tok)}` : '';
+  const socket = new WebSocket(`${proto}//${location.host}/ws?sid=${sid}${tokQuery}&room=${encodeURIComponent(code)}`);
   ws = socket;
   socket.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'room_error') {
+      if (msg.code === 'auth_failed') {
+        rotateSessionIdentity();
+      }
       leaveRoom(msg.error || '无法加入该房间，请核对房间码。');
       return;
     }
     if (msg.type === 'welcome') {
       clientId = msg.clientId;
+      if (msg.authToken) saveAuthToken(msg.authToken);
+      lastSyncedKeySig = '';
       if (msg.roomCode) {
         activeRoomCode = msg.roomCode;
         setUrlRoomCode(msg.roomCode);
@@ -489,7 +625,7 @@ function connect(roomCode) {
         myColor = msg.human.color || myColor;
         renderColorPicker();
       }
-      syncHuman();
+      syncHuman(true);
     } else if (msg.type === 'event') {
       handleEvent(msg.event);
     } else if (msg.type === 'state') {
@@ -1141,6 +1277,7 @@ function updateMeetingUI(state) {
 }
 
 function renderSummary(sum) {
+  lastSummary = sum;
   const w = document.getElementById('sum-winner');
   w.textContent =
     sum.headline ||
@@ -1159,7 +1296,10 @@ function renderSummary(sum) {
         : sum.winner === 'pelican'
           ? '#a78bfa'
           : '#fb7185';
-  document.getElementById('sum-reason').textContent = sum.reason;
+  const durMin = Math.floor((sum.durationSec || 0) / 60);
+  const durSec = (sum.durationSec || 0) % 60;
+  const durLabel = sum.durationSec ? ` · 用时 ${durMin > 0 ? `${durMin}分` : ''}${durSec}秒` : '';
+  document.getElementById('sum-reason').textContent = `${sum.reason}${durLabel}`;
 
   const roster = sum.roster || [];
   const winners = pickWinners(sum.winner, roster);
@@ -1178,6 +1318,10 @@ function renderSummary(sum) {
         parts.push(`任务 ${p.tasksDone}`);
       }
       const mvpTag = p === mvp ? '<span class="mvp-chip">🏆 MVP</span>' : '';
+      const coachTag = p.isHuman
+        ? `<span class="sum-coach-pill human">👤 教练：${esc(p.coachName || '真人')}</span>`
+        : `<span class="sum-coach-pill">🤖 系统AI</span>`;
+      const modelTag = `<span class="sum-model-pill">🧠 ${esc(p.llmModel || '内置瞬算')}</span>`;
       return `
       <div class="sum-person ${p === mvp ? 'is-mvp' : ''}" style="border-left-color:${p.color}">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
@@ -1195,10 +1339,28 @@ function renderSummary(sum) {
                   : '#6ee7b7'
           }">${p.roleName}</span>
         </div>
+        <div class="sum-coach-row">${coachTag}${modelTag}</div>
         <div style="color:#9389a1;margin-top:6px;font-size:11.5px">${parts.join(' · ')}</div>
       </div>`;
     })
     .join('');
+
+  if (els.sumTimeline) {
+    const events = sum.timeline || [];
+    els.sumTimeline.innerHTML = events.length
+      ? events
+          .map(
+            (ev) => `
+          <div class="timeline-item kind-${esc(ev.kind || 'info')}">
+            <span class="timeline-time">${esc(ev.time || '00:00')}</span>
+            <span>${esc(ev.icon || '•')}</span>
+            ${ev.room ? `<span class="timeline-room">${esc(ev.room)}</span>` : ''}
+            <span class="timeline-text">${esc(ev.text || '')}</span>
+          </div>`
+          )
+          .join('')
+      : '<div style="font-size:12px;color:#a8a29e">本局风平浪静，尚未触发特殊事件便已结束。</div>';
+  }
 
   document.getElementById('sum-quotes').innerHTML = sum.quotes.length
     ? sum.quotes
@@ -1211,6 +1373,51 @@ function renderSummary(sum) {
         )
         .join('')
     : '<div style="font-size:12px;color:#a8a29e">本局尚未召开圆桌辩论就已分出胜负！</div>';
+}
+
+function formatBattleReport(sum) {
+  if (!sum) return '';
+  const roster = sum.roster || [];
+  const winners = pickWinners(sum.winner, roster);
+  const mvp = pickMvp(winners);
+  const durMin = Math.floor((sum.durationSec || 0) / 60);
+  const durSec = (sum.durationSec || 0) % 60;
+  const title =
+    sum.headline ||
+    (sum.winner === 'goose'
+      ? '好人阵营胜利'
+      : sum.winner === 'dodo'
+        ? '呆呆鸟单人截胡获胜'
+        : sum.winner === 'pelican'
+          ? '鹈鹕单人独赢'
+          : '坏鸭阵营胜利');
+
+  const lines = [
+    `🏰《AI 娘庄园 · 推理对决》战报`,
+    `🏆 结局：${title}（${sum.reason}）`,
+    sum.durationSec ? `⏱️ 用时：${durMin > 0 ? `${durMin}分` : ''}${durSec}秒` : '',
+    mvp ? `⭐ 本场 MVP：${mvp.name}【${mvp.roleName}】${mvp.isHuman ? `（教练：${mvp.coachName} / ${mvp.llmModel || '内置瞬算'}）` : ''}` : '',
+    '',
+    '📋 全员身份与大脑：',
+    ...roster.map((p) => {
+      const who = p.isHuman ? `教练:${p.coachName}` : '系统AI';
+      const status = p.alive ? '存活' : p.deathReason || '淘汰';
+      return `- ${p.name}【${p.roleName}】(${who} | ${p.llmModel || '内置瞬算'}) · ${status}`;
+    })
+  ].filter((x) => x !== undefined);
+
+  const timeline = (sum.timeline || []).slice(0, 12);
+  if (timeline.length) {
+    lines.push('', '📜 凶案时间线：');
+    for (const ev of timeline) {
+      lines.push(`- [${ev.time}] ${ev.icon} ${ev.room ? `(${ev.room}) ` : ''}${ev.text}`);
+    }
+  }
+  const topQuote = (sum.quotes || []).slice(-1)[0];
+  if (topQuote) {
+    lines.push('', `💬 名场面：${topQuote.speakerName}(${topQuote.roleName}) 嘴上说“${topQuote.text}” / 内心：${topQuote.thought || '无'}`);
+  }
+  return lines.filter((l, i, arr) => l !== '' || (i > 0 && arr[i - 1] !== '')).join('\n');
 }
 
 function pickWinners(winner, roster) {
@@ -1351,7 +1558,13 @@ els.myLlmDrawer.classList.toggle('hidden', !myLlm.enabled);
 els.myBaseUrl.value = myLlm.baseUrl;
 els.myModel.value = myLlm.model;
 els.myApiKey.value = myLlm.apiKey;
+if (els.myRememberKey) els.myRememberKey.checked = rememberApiKey;
 if (els.myThinkingEffort) els.myThinkingEffort.value = myLlm.thinkingEffort || 'none';
+if (els.httpKeyWarning) {
+  const isInsecurePublic =
+    location.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(location.hostname);
+  els.httpKeyWarning.classList.toggle('hidden', !isInsecurePublic);
+}
 
 els.myLlmToggle.addEventListener('change', () => {
   myLlm.enabled = els.myLlmToggle.checked;
@@ -1382,6 +1595,20 @@ els.myThinkingEffort?.addEventListener('change', () => {
 els.myApiKey.addEventListener('input', () => {
   myLlm.apiKey = els.myApiKey.value;
   syncHuman();
+});
+els.myRememberKey?.addEventListener('change', () => {
+  rememberApiKey = Boolean(els.myRememberKey.checked);
+  saveMyLlm();
+});
+els.btnClearKey?.addEventListener('click', () => {
+  myLlm.apiKey = '';
+  els.myApiKey.value = '';
+  rememberApiKey = false;
+  if (els.myRememberKey) els.myRememberKey.checked = false;
+  saveMyLlm();
+  syncHuman(true);
+  els.llmTestStatus.textContent = '🗑️ 已彻底清除本地与本房内存中的 API Key';
+  els.llmTestStatus.style.color = '#6ee7b7';
 });
 
 els.btnFetchModels?.addEventListener('click', async () => {
@@ -1498,14 +1725,41 @@ els.btnCopyLink.addEventListener('click', async () => {
   const inviteUrl = code
     ? `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(code)}`
     : window.location.origin + window.location.pathname;
-  try {
-    await navigator.clipboard.writeText(inviteUrl);
-    els.btnCopyLink.textContent = code ? `✅ 已复制 (${code})` : '✅ 已复制链接';
-  } catch {
-    els.btnCopyLink.textContent = inviteUrl;
-  }
+  const ok = await copyTextToClipboard(inviteUrl);
+  els.btnCopyLink.textContent = ok
+    ? code
+      ? `✅ 已复制 (${code})`
+      : '✅ 已复制链接'
+    : inviteUrl;
   setTimeout(() => (els.btnCopyLink.textContent = '📋 复制链接'), 1800);
 });
+
+els.btnSumCopy?.addEventListener('click', async () => {
+  if (!lastSummary) return;
+  const report = formatBattleReport(lastSummary);
+  const ok = await copyTextToClipboard(report);
+  els.btnSumCopy.textContent = ok ? '✅ 已复制战报' : '❌ 复制失败';
+  setTimeout(() => (els.btnSumCopy.textContent = '📋 复制战报'), 1800);
+});
+
+if (els.coachNickname) {
+  els.coachNickname.value = myNickname;
+  let nickTimer = null;
+  const commitNickname = () => {
+    const next = els.coachNickname.value.trim().slice(0, 12);
+    if (next === myNickname) return;
+    myNickname = next;
+    syncHuman();
+  };
+  els.coachNickname.addEventListener('input', () => {
+    clearTimeout(nickTimer);
+    nickTimer = setTimeout(commitNickname, 260);
+  });
+  els.coachNickname.addEventListener('change', () => {
+    clearTimeout(nickTimer);
+    commitNickname();
+  });
+}
 
 els.btnLeaveRoom?.addEventListener('click', () => {
   audio.ensure();
@@ -1611,7 +1865,14 @@ els.ghostChatForm.addEventListener('submit', (e) => {
   }
 });
 
-// God-view pan & zoom (when spectating or eliminated)
+// God-view pan & zoom (keyboard/wheel on desktop + 1-finger pan / 2-finger pinch on touch devices)
+const isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches;
+if (els.godHint) {
+  els.godHint.textContent = isTouchDevice
+    ? '👁️ 幽灵观战视角 · 单指拖动平移 · 双指捏合缩放'
+    : '👁️ 幽灵观战视角 · WASD / 拖动平移 · 滚轮缩放';
+}
+
 window.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -1622,19 +1883,69 @@ window.addEventListener(
   'wheel',
   (e) => {
     if (latestState?.omniscient && latestState.phase === 'roam') {
-      renderer.specZoom = Math.max(0.45, Math.min(1.15, renderer.specZoom - Math.sign(e.deltaY) * 0.06));
+      renderer.specZoom = Math.max(0.38, Math.min(1.15, renderer.specZoom - Math.sign(e.deltaY) * 0.06));
     }
   },
   { passive: true }
 );
+
+const gameCanvas = renderer.canvas;
+const activePointers = new Map();
+let lastPinchDist = 0;
+
+function clampSpecCamera() {
+  renderer.specX = Math.max(200, Math.min(2400, renderer.specX));
+  renderer.specY = Math.max(200, Math.min(1660, renderer.specY));
+}
+
+function getPinchDistance() {
+  const pts = [...activePointers.values()];
+  if (pts.length < 2) return 0;
+  return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+}
+
+gameCanvas.addEventListener('pointerdown', (e) => {
+  if (!latestState?.omniscient || latestState.phase !== 'roam') return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  lastPinchDist = getPinchDistance();
+  gameCanvas.setPointerCapture?.(e.pointerId);
+});
+
+gameCanvas.addEventListener('pointermove', (e) => {
+  if (!activePointers.has(e.pointerId)) return;
+  const prev = activePointers.get(e.pointerId);
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!latestState?.omniscient || latestState.phase !== 'roam') return;
+
+  if (activePointers.size >= 2) {
+    const dist = getPinchDistance();
+    if (lastPinchDist > 0 && dist > 0) {
+      renderer.specZoom = Math.max(0.38, Math.min(1.15, renderer.specZoom * (dist / lastPinchDist)));
+    }
+    lastPinchDist = dist;
+    return;
+  }
+  const scale = Math.max(0.35, renderer.specZoom || 0.5);
+  renderer.specX -= (e.clientX - prev.x) / scale;
+  renderer.specY -= (e.clientY - prev.y) / scale;
+  clampSpecCamera();
+});
+
+function releasePointer(e) {
+  activePointers.delete(e.pointerId);
+  lastPinchDist = getPinchDistance();
+}
+gameCanvas.addEventListener('pointerup', releasePointer);
+gameCanvas.addEventListener('pointercancel', releasePointer);
 
 setInterval(() => {
   if (!latestState) return;
   if (latestState.phase === 'roam' && latestState.omniscient) {
     const mx = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
     const my = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
-    renderer.specX = Math.max(200, Math.min(2400, renderer.specX + mx * 16));
-    renderer.specY = Math.max(200, Math.min(1660, renderer.specY + my * 16));
+    renderer.specX += mx * 16;
+    renderer.specY += my * 16;
+    clampSpecCamera();
   }
 }, 33);
 

@@ -102,6 +102,38 @@ export class ManorGameEngine {
     this.phaseEndsAt = 0;
     this.summary = null;
     this.allQuotes = [];
+    this.matchStartedAt = 0;
+    this.matchTimeline = [];
+  }
+
+  recordTimeline(icon, kind, text, room = '', now = Date.now()) {
+    if (!text) return;
+    const sec = Math.max(0, Math.round((now - (this.matchStartedAt || now)) / 1000));
+    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    this.matchTimeline.push({
+      sec,
+      time: `${mm}:${ss}`,
+      round: (this.roundNumber || 0) + 1,
+      icon,
+      kind,
+      room: room || '',
+      text
+    });
+    if (this.matchTimeline.length > 60) this.matchTimeline.shift();
+  }
+
+  getPlayerLlmDisplayLabel(player) {
+    if (player?.llmConfig?.enabled && player.llmConfig.apiKey && player.llmConfig.baseUrl && player.llmConfig.model) {
+      return player.llmConfig.model;
+    }
+    if (this.shareHostLlmForBots && this.hostId) {
+      const host = this.humans.get(this.hostId);
+      if (host?.llmConfig?.enabled && host.llmConfig.apiKey && host.llmConfig.baseUrl && host.llmConfig.model) {
+        return `${host.llmConfig.model}（请客）`;
+      }
+    }
+    return '内置瞬算';
   }
 
   pickUniqueAppearance(excludeId = null) {
@@ -154,18 +186,25 @@ export class ManorGameEngine {
       apiKey: '',
       thinkingEffort: 'none'
     };
-    const nextLlm = cfg.llmConfig
-      ? {
-          enabled: Boolean(cfg.llmConfig.enabled),
-          baseUrl: String(cfg.llmConfig.baseUrl || 'https://api.deepseek.com').trim(),
-          model: String(cfg.llmConfig.model || 'deepseek-flash').trim(),
-          apiKey:
-            cfg.llmConfig.apiKey !== undefined
-              ? String(cfg.llmConfig.apiKey).trim()
-              : prevLlm.apiKey,
-          thinkingEffort: String(cfg.llmConfig.thinkingEffort ?? prevLlm.thinkingEffort ?? 'none').trim() || 'none'
-        }
-      : prevLlm;
+    let nextLlm = prevLlm;
+    if (cfg.llmConfig) {
+      const nextBaseUrl = String(cfg.llmConfig.baseUrl || 'https://api.deepseek.com').trim();
+      const baseUrlChanged = Boolean(prevLlm.baseUrl && nextBaseUrl !== prevLlm.baseUrl);
+      // Security: NEVER carry a stored API key over to a different baseUrl (blocks baseUrl-swap exfiltration).
+      const nextApiKey =
+        cfg.llmConfig.apiKey !== undefined
+          ? String(cfg.llmConfig.apiKey).trim()
+          : baseUrlChanged
+            ? ''
+            : prevLlm.apiKey;
+      nextLlm = {
+        enabled: Boolean(cfg.llmConfig.enabled),
+        baseUrl: nextBaseUrl,
+        model: String(cfg.llmConfig.model || 'deepseek-flash').trim(),
+        apiKey: nextApiKey,
+        thinkingEffort: String(cfg.llmConfig.thinkingEffort ?? prevLlm.thinkingEffort ?? 'none').trim() || 'none'
+      };
+    }
 
     const human = {
       id: clientId,
@@ -355,11 +394,13 @@ export class ManorGameEngine {
     if (typeof cfg.isPublic === 'boolean') this.isPublic = cfg.isPublic;
     if (cfg.globalLlmConfig) {
       const g = cfg.globalLlmConfig;
+      const nextBaseUrl = String(g.baseUrl || '').trim();
+      const baseUrlChanged = Boolean(this.globalLlmConfig.baseUrl && nextBaseUrl !== this.globalLlmConfig.baseUrl);
       this.globalLlmConfig = {
         enabled: Boolean(g.enabled),
-        baseUrl: String(g.baseUrl || '').trim(),
+        baseUrl: nextBaseUrl,
         model: String(g.model || '').trim(),
-        apiKey: g.apiKey !== undefined ? String(g.apiKey).trim() : this.globalLlmConfig.apiKey
+        apiKey: g.apiKey !== undefined ? String(g.apiKey).trim() : baseUrlChanged ? '' : this.globalLlmConfig.apiKey
       };
     }
     return true;
@@ -395,6 +436,8 @@ export class ManorGameEngine {
     this.ejectResult = null;
     this.summary = null;
     this.allQuotes = [];
+    this.matchStartedAt = now;
+    this.matchTimeline = [];
 
     const activeHumans = [...this.humans.values()].filter((h) => !h.spectator && h.connected);
     const targetTotal = Math.max(activeHumans.length, Math.min(8, Math.max(5, this.totalPlayers)));
@@ -651,6 +694,8 @@ export class ManorGameEngine {
     this.summary = null;
     this.ejectResult = null;
     this.ghostChat = [];
+    this.matchStartedAt = 0;
+    this.matchTimeline = [];
     for (const [id, h] of this.humans.entries()) {
       if (!h.connected) this.humans.delete(id);
       else h.ready = false;
@@ -853,6 +898,7 @@ export class ManorGameEngine {
     this.lastSabotageAt = now;
     for (const pl of this.players) pl.watchingCamIndex = -1;
     this.onEvent({ type: 'lights_out', by: player.name });
+    this.recordTimeline('⚡', 'sabotage', `${player.name}（${ROLES[player.role].name}）拉闸切断了庄园供电`, '', now);
     return true;
   }
 
@@ -865,6 +911,7 @@ export class ManorGameEngine {
       this.powerFixProgress = 0;
       this.lastSabotageAt = now;
       this.onEvent({ type: 'lights_fixed', by: player.name });
+      this.recordTimeline('💡', 'fix', `${player.name}（${ROLES[player.role].name}）修好了配电箱恢复供电`, '配电房', now);
       this.checkWinConditions(now);
     }
   }
@@ -1080,6 +1127,7 @@ export class ManorGameEngine {
       x: morphling.x,
       y: morphling.y
     });
+    this.recordTimeline('🎭', 'morph', `${morphling.name}（变形鸭）变身伪装成了 ${picked.name}`, rm, now);
     return true;
   }
 
@@ -1130,6 +1178,14 @@ export class ManorGameEngine {
       x: target.x,
       y: target.y
     });
+    const inspectRoom = getRoomAt(target.x, target.y).name;
+    this.recordTimeline(
+      '🔍',
+      'inspect',
+      `${detective.name}（侦探）查验了 ${target.name}（${hasBlood ? '🩸带血手印' : '🟢清白'}）`,
+      inspectRoom,
+      now
+    );
     return { ok: true, hasBlood, targetName: disp.name };
   }
 
@@ -1158,6 +1214,7 @@ export class ManorGameEngine {
     };
     demo.lastThought = `💣 已偷偷给 ${target.name} 装上 ${BOMB_FUSE_SEC} 秒定时炸弹，快撤！`;
     demo.addClue(`【私密行动】我本轮在「${rmPlant}」悄悄给 ${target.name} 装了定时炸弹`, null, 0, now, true);
+    this.recordTimeline('💣', 'bomb', `${demo.name}（炸弹王）偷偷给 ${target.name} 埋下了定时炸弹`, rmPlant, now);
     this.onEvent({
       type: 'bomb_planted',
       planterId: demo.id,
@@ -1196,6 +1253,7 @@ export class ManorGameEngine {
     holder.lastThought = `😅 险！成功把定时炸弹传给了 ${target.name}，快跑远点！`;
     target.lastThought = `💣 糟了！${holder.name} 把定时炸弹传到了我身上，快找人传出去！`;
     this.setPlayerBubble(target, `💣 糟了！炸弹传到我身上了！`, now, 3200);
+    this.recordTimeline('🏃', 'bomb', `${holder.name} 把身上的定时炸弹传给了 ${target.name}`, rm, now);
     // Anyone in direct sightline of the bomb handoff immediately scatters away from the new carrier!
     const closedDoors = this.getClosedDoors(now);
     for (const w of this.players) {
@@ -1292,6 +1350,23 @@ export class ManorGameEngine {
         ? `被炸弹王(${bomb.planterName})定时炸弹在鹈鹕(${hostPeli.name})腹中炸飞`
         : `被炸弹王(${bomb.planterName})定时炸弹炸飞`;
       const planter = this.players.find((pl) => pl.id === bomb.planterId);
+      if (hostPeli) {
+        this.recordTimeline(
+          '💥',
+          'kill',
+          `${bomb.planterName} 埋的定时炸弹在鹈鹕 ${hostPeli.name} 腹中引爆，炸死 ${p.name}（${ROLES[p.role].name}）并与 ${hostPeli.name} 同归于尽！`,
+          rm,
+          now
+        );
+      } else {
+        this.recordTimeline(
+          '💥',
+          'kill',
+          `${p.name}（${ROLES[p.role].name}）被 ${bomb.planterName} 的定时炸弹炸飞`,
+          rm,
+          now
+        );
+      }
       // Hot-potato bombs can drift back to the planter or a Duck mate; those deaths are not kills.
       if (planter && p.id !== planter.id && !isDuckRole(p.role)) {
         planter.kills++;
@@ -1389,6 +1464,13 @@ export class ManorGameEngine {
     if (!pelican.swallowedIds.includes(target.id)) pelican.swallowedIds.push(target.id);
     pelican.swallowCount = (pelican.swallowCount || 0) + 1;
     const rm = getRoomAt(target.x, target.y).name;
+    this.recordTimeline(
+      '🦅',
+      'swallow',
+      `${pelican.name}（鹈鹕）整只吞掉了 ${target.name}（${ROLES[target.role].name}）`,
+      rm,
+      now
+    );
     this.recordInstantWitnesses('pelican_swallow', pelican, target, target.x, target.y, rm, now);
     if (target.bomb && now >= target.bomb.armedAt) {
       pelican.lastThought = `💣 糟了！刚吞进肚子的 ${target.name} 身上绑着正在响的定时炸弹，快炸了！`;
@@ -1492,6 +1574,15 @@ export class ManorGameEngine {
       this.setPlayerBubble(victim, `😮‍💨 死里逃生！刚才被${pelican.name}吞进肚子了！`, now, 4500);
       freedIds.push(victim.id);
       freedNames.push(victim.name);
+    }
+    if (freedNames.length) {
+      this.recordTimeline(
+        '🎉',
+        'rescue',
+        `鹈鹕 ${pelican.name} 倒下，腹中活人脱困复活：${freedNames.join('、')}`,
+        rm,
+        now
+      );
     }
     pelican.swallowedIds = [];
     if (freedNames.length) {
@@ -1848,6 +1939,13 @@ export class ManorGameEngine {
           roomName: rmT
         }
       );
+      this.recordTimeline(
+        '💥',
+        'kill',
+        `警长 ${killer.name} 误杀好人 ${target.name}（${ROLES[target.role].name}），当场双双淘汰！`,
+        rmT,
+        now
+      );
       this.recordInstantWitnesses('sheriff_misfire', killer, target, target.x, target.y, rmT, now);
       this.notifyKillSoundListeners(killer, target, target.x, target.y, rmT, now);
       this.onEvent({
@@ -1876,6 +1974,13 @@ export class ManorGameEngine {
       pelicanRelease = this.releaseSwallowed(target, now, killer);
     }
     const rm = getRoomAt(target.x, target.y).name;
+    this.recordTimeline(
+      killer.role === 'sheriff' ? '⚔️' : '🔪',
+      'kill',
+      `${killer.name}（${ROLES[killer.role].name}）${killer.role === 'sheriff' ? '拔刀正法了' : '击杀了'} ${target.name}（${ROLES[target.role].name}）`,
+      rm,
+      now
+    );
     if (isDuckRole(killer.role)) {
       killer.ai.avoidRoom = { roomName: rm, until: now + 22000 };
       killer.addClue(`【私密行动】我本轮在「${rm}」亲自刀杀了 ${target.name}`, null, 0, now, true);
@@ -2061,6 +2166,13 @@ export class ManorGameEngine {
         p.swallowedBy = null;
         p.deathReason = `被鹈鹕(${peli?.name || ''})吞食消化`;
         if (peli) peli.kills++;
+        this.recordTimeline(
+          '🦅',
+          'kill',
+          `开会结算：鹈鹕 ${peli?.name || ''} 消化了腹中的 ${p.name}（${ROLES[p.role].name}）`,
+          '',
+          now
+        );
       }
       p.swallowedIds = [];
       p.bomb = null; // Unexploded bombs defuse cleanly on meeting!
@@ -2078,6 +2190,17 @@ export class ManorGameEngine {
     }
     // Check win conditions immediately after Pelican belly digestion so dead 1v1s settle right away without a pointless tie meeting!
     if (this.checkWinConditions(now)) return;
+    if (reporter) {
+      this.recordTimeline(
+        reason === 'body' ? '📣' : '🔔',
+        'meeting',
+        reason === 'body'
+          ? `${reporter.name} 报告了 ${victimName || '一名选手'} 的倒地现场${canadianTrigger ? '（加拿大鹅强制报警）' : ''}`
+          : `${reporter.name} 拍响紧急铜铃召开圆桌会议`,
+        location || '',
+        now
+      );
+    }
     // Split whispers: every living coach gets 1 fresh meeting whisper even after using their roam whisper!
     for (const p of this.players) {
       if (p.alive) p.whispersLeft = COACH_WHISPERS_PER_ROUND;
@@ -2221,6 +2344,7 @@ export class ManorGameEngine {
       };
       this.phase = 'eject';
       this.phaseEndsAt = now + EJECT_DURATION_MS;
+      this.recordTimeline('⚖️', 'vote', `圆桌投票：${tied ? '平票' : '多数弃票'}，无人被放逐`, '红毯圆桌', now);
       recordRoundMemory(this, this.ejectResult);
       this.onEvent({ type: 'eject_result', result: this.ejectResult });
       return;
@@ -2252,6 +2376,13 @@ export class ManorGameEngine {
       };
       this.phase = 'eject';
       this.phaseEndsAt = now + (willSettleNow && !isDodoWin ? 2200 : EJECT_DURATION_MS);
+      this.recordTimeline(
+        '🚪',
+        'eject',
+        `圆桌投票放逐了 ${victim.name}（${ROLES[victim.role].name}）${isDodoWin ? ' — 呆呆鸟截胡独赢！' : ''}`,
+        '红毯圆桌',
+        now
+      );
       recordRoundMemory(this, this.ejectResult);
       this.onEvent({ type: 'eject_result', result: this.ejectResult });
 
@@ -2757,10 +2888,13 @@ export class ManorGameEngine {
       winner,
       headline,
       reason,
+      durationSec: Math.max(1, Math.round((now - (this.matchStartedAt || now)) / 1000)),
       roster: this.players.map((p) => ({
         id: p.id,
         name: p.name,
         coachName: p.coachName || '',
+        isHuman: Boolean(p.coachId),
+        llmModel: this.getPlayerLlmDisplayLabel(p),
         color: p.color,
         hat: p.hat,
         roleId: p.role,
@@ -2772,6 +2906,7 @@ export class ManorGameEngine {
         swallowCount: p.swallowCount || 0,
         tasksDone: ROLES[p.role].faction === 'goose' ? p.completedTasks.size : 0
       })),
+      timeline: this.matchTimeline.slice(),
       quotes: this.allQuotes.slice(-6),
       endedAt: now
     };

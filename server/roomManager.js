@@ -1,5 +1,11 @@
+import crypto from 'node:crypto';
 import { isDuckRole } from '../shared/protocol.js';
 import { ManorGameEngine } from './gameEngine.js';
+
+function tokensMatch(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LEN = 6;
@@ -61,6 +67,7 @@ export class RoomManager {
   constructor({ maxRooms = MAX_ROOMS, defaultShareHostLlm = false, silent = false } = {}) {
     this.rooms = new Map(); // code -> { code, engine, clients: Map<clientId, ws>, createdAt, emptySince }
     this.clientRoom = new Map(); // clientId -> code
+    this.clientTokens = new Map(); // clientId -> private reconnect authToken (NEVER broadcast!)
     this.maxRooms = maxRooms;
     this.defaultShareHostLlm = defaultShareHostLlm;
     this.silent = silent;
@@ -129,10 +136,21 @@ export class RoomManager {
     return list.sort((a, b) => (a.phase === 'lobby' ? -1 : 1) - (b.phase === 'lobby' ? -1 : 1) || b.humansCount - a.humansCount);
   }
 
-  joinRoom(code, clientId, ws, { now = Date.now() } = {}) {
+  joinRoom(code, clientId, ws, { now = Date.now(), authToken = '' } = {}) {
     const room = this.getRoom(code);
     if (!room) {
       return { ok: false, error: '房间不存在或已关闭，请核对 6 位房间码或新建房间。' };
+    }
+
+    // Security: once a clientId has an issued private token, any reconnect/takeover MUST present the matching token.
+    // Copying another player's public id from DevTools (F12) cannot hijack their seat or API config!
+    const existingToken = this.clientTokens.get(clientId);
+    if (existingToken && !tokensMatch(existingToken, String(authToken || ''))) {
+      return {
+        ok: false,
+        code: 'auth_failed',
+        error: '身份令牌校验失败，无法接管他人席位。'
+      };
     }
 
     // If reconnecting to a different room, detach cleanly from previous room first
@@ -148,6 +166,9 @@ export class RoomManager {
       return { ok: false, error: `房间 ${room.code} 真人教练席位已满（最多 ${MAX_HUMANS_PER_ROOM} 人）。` };
     }
 
+    const issuedToken = existingToken || crypto.randomBytes(24).toString('hex');
+    this.clientTokens.set(clientId, issuedToken);
+
     const prevSock = room.clients.get(clientId);
     if (prevSock && prevSock !== ws && prevSock.readyState === 1) {
       prevSock.close(1000, 'reconnected');
@@ -157,7 +178,7 @@ export class RoomManager {
     room.emptySince = 0;
     this.clientRoom.set(clientId, room.code);
     const human = e.registerHuman(clientId, {});
-    return { ok: true, room, human };
+    return { ok: true, room, human, authToken: issuedToken };
   }
 
   leaveRoom(clientId, ws = null, now = Date.now()) {
@@ -203,6 +224,9 @@ export class RoomManager {
       if (room.clients.size > 0 || !room.emptySince) continue;
       const ttl = room.engine.phase === 'lobby' ? EMPTY_LOBBY_TTL_MS : EMPTY_ACTIVE_TTL_MS;
       if (now - room.emptySince >= ttl) {
+        for (const cid of room.engine.humans.keys()) {
+          if (!this.clientRoom.has(cid)) this.clientTokens.delete(cid);
+        }
         room.engine.meetingBrain.clearPrefetch();
         this.rooms.delete(code);
       }

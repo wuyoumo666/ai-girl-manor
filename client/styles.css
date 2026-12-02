@@ -24,10 +24,16 @@
 
   --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
 }
 
 * {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -36,12 +42,20 @@ body {
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
   user-select: none;
   -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select {
+  touch-action: manipulation;
 }
 
 ::-webkit-scrollbar {
@@ -59,7 +73,9 @@ body {
   inset: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   display: block;
+  touch-action: none;
 }
 
 .overlay {
@@ -351,6 +367,48 @@ select option {
 .avatar-caption span {
   font-size: 11.5px;
   color: var(--ink-muted);
+}
+
+.nickname-bar {
+  width: 100%;
+  max-width: 260px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+}
+
+.nickname-bar:focus-within {
+  border-color: var(--line-gold);
+}
+
+.nick-ico {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.nickname-bar input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--gold-bright);
+  font-weight: 600;
+  text-align: center;
+}
+
+.nickname-bar input:focus {
+  outline: none;
+}
+
+.nickname-bar input::placeholder {
+  color: var(--ink-muted);
+  font-weight: 400;
 }
 
 /* 8 AI-Girl Portrait Selector */
@@ -816,7 +874,10 @@ select option {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 700;
-  white-space: nowrap;
+  max-width: calc(100vw - 24px);
+  white-space: normal;
+  text-align: center;
+  line-height: 1.35;
   backdrop-filter: blur(12px);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
 }
@@ -2052,6 +2113,99 @@ select option {
   font-size: 12px;
 }
 
+.sum-coach-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  font-size: 10.5px;
+}
+
+.sum-coach-pill,
+.sum-model-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sum-coach-pill.human {
+  color: var(--gold-bright);
+  border-color: var(--line-gold);
+  background: rgba(236, 200, 130, 0.12);
+}
+
+.sum-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.timeline-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-left: 3px solid rgba(255, 255, 255, 0.22);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.timeline-item.kind-kill,
+.timeline-item.kind-bomb {
+  border-left-color: var(--crimson);
+}
+
+.timeline-item.kind-swallow,
+.timeline-item.kind-morph {
+  border-left-color: var(--violet);
+}
+
+.timeline-item.kind-rescue,
+.timeline-item.kind-fix,
+.timeline-item.kind-inspect {
+  border-left-color: var(--emerald);
+}
+
+.timeline-item.kind-meeting,
+.timeline-item.kind-eject,
+.timeline-item.kind-vote {
+  border-left-color: var(--gold);
+}
+
+.timeline-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--gold);
+  flex-shrink: 0;
+}
+
+.timeline-room {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 0 6px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.timeline-text {
+  color: var(--ink);
+  min-width: 0;
+}
+
 .sum-quotes {
   display: flex;
   flex-direction: column;
@@ -2169,84 +2323,7 @@ select option {
   }
 }
 
-/* Short screens / phones: shrink HUD furniture so it stops covering the play field */
-@media (max-width: 860px) {
-  .fighter-pill {
-    max-width: min(420px, 60vw);
-  }
-  .hud-top-center {
-    top: auto;
-    bottom: 70px;
-  }
-}
-
-@media (max-width: 600px), (max-height: 700px) {
-  #minimap-canvas {
-    width: 132px;
-    height: 95px;
-  }
-  .icon-orb {
-    width: 30px;
-    height: 30px;
-    font-size: 13px;
-  }
-  .skill-orb-bar {
-    gap: 7px;
-    right: 10px;
-    bottom: 12px;
-  }
-  .skill-orb {
-    width: 46px;
-    height: 46px;
-  }
-  .skill-orb .orb-ico {
-    font-size: 16px;
-  }
-  .skill-orb .orb-txt {
-    font-size: 8.5px;
-  }
-  .hud-avatar {
-    width: 36px;
-    height: 36px;
-  }
-  .roam-chat-feed {
-    width: min(240px, 46vw);
-    bottom: 12px;
-  }
-  .whisper-dock {
-    bottom: 12px;
-  }
-}
-
-@media (max-width: 600px) {
-  .fighter-pill {
-    min-width: 0;
-    max-width: calc(100vw - 180px);
-  }
-  .roam-chat-feed {
-    bottom: 120px;
-  }
-  .onboard-steps {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 860px) {
-  .mobile-lobby {
-    height: auto;
-    max-height: 94vh;
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto;
-    overflow-y: auto;
-  }
-  .hero-stage {
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-  }
-  .meeting-body {
-    grid-template-columns: 1fr;
-  }
-}
+/* Responsive breakpoints are unified at the end of this stylesheet. */
 
 /* ====== MULTI-ROOM ONLINE PORTAL ====== */
 #portal-screen {
@@ -2474,8 +2551,869 @@ select option {
   line-height: 1.45;
 }
 
-@media (max-width: 760px) {
+.http-key-warning {
+  font-size: 11px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 10px;
+  padding: 7px 10px;
+  line-height: 1.45;
+}
+
+.test-row {
+  flex-wrap: wrap;
+}
+
+/* ====== MULTI-DEVICE RESPONSIVE LAYOUT (TABLET / PHONE PORTRAIT & LANDSCAPE) ====== */
+.portal-shell,
+.mobile-lobby,
+.tab-pane,
+.transcript-list,
+.summary-card,
+.eject-card {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 1. Tablet Landscape & Compact Desktop (<= 1080px) */
+@media (max-width: 1080px) {
+  .mobile-lobby {
+    width: min(960px, calc(100vw - 24px));
+    height: min(640px, calc(100dvh - 24px));
+    grid-template-columns: 320px 1fr;
+  }
+  .hero-stage {
+    padding: 14px 16px;
+  }
+  .avatar-pedestal {
+    width: 168px;
+    height: 168px;
+  }
+  .avatar-preview {
+    width: 160px;
+    height: 160px;
+  }
+  .meeting-card {
+    width: min(980px, calc(100vw - 24px));
+    height: min(680px, calc(100dvh - 24px));
+  }
+  .meeting-body {
+    grid-template-columns: 332px 1fr;
+    gap: 14px;
+  }
+  .table-rug-halo {
+    width: 214px;
+    height: 214px;
+  }
+  .table-wood-img {
+    width: 126px;
+    height: 126px;
+  }
+  .whisper-popover {
+    width: min(410px, 64vw);
+  }
+}
+
+/* 2. Short Viewports (Laptops / Tablets <= 700px height) */
+@media (max-height: 700px) {
+  #minimap-canvas {
+    width: 138px;
+    height: 99px;
+  }
+  .icon-orb {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+  .skill-orb-bar {
+    gap: 8px;
+    right: max(12px, var(--safe-right));
+    bottom: max(12px, var(--safe-bottom));
+  }
+  .skill-orb {
+    width: 48px;
+    height: 48px;
+  }
+  .skill-orb .orb-ico {
+    font-size: 17px;
+  }
+  .skill-orb .orb-txt {
+    font-size: 8.5px;
+  }
+  .hud-avatar {
+    width: 36px;
+    height: 36px;
+  }
+  .roam-chat-feed {
+    width: min(244px, 40vw);
+    bottom: max(12px, var(--safe-bottom));
+  }
+  .whisper-dock {
+    bottom: max(12px, var(--safe-bottom));
+  }
+}
+
+/* 3. Tablet Portrait & Narrow Screens (<= 860px) */
+@media (max-width: 860px) {
+  #portal-screen,
+  #lobby-screen,
+  #meeting-screen,
+  #eject-screen,
+  #summary-screen {
+    padding: max(12px, var(--safe-top)) max(12px, var(--safe-right)) max(12px, var(--safe-bottom))
+      max(12px, var(--safe-left));
+  }
+
+  .portal-shell {
+    width: min(680px, 100%);
+    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
+    padding: 18px;
+    gap: 14px;
+  }
   .portal-grid {
     grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .mobile-lobby {
+    width: min(680px, 100%);
+    height: auto;
+    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    overflow-y: auto;
+  }
+  .hero-stage {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    overflow-y: visible;
+    padding: 14px 18px;
+    gap: 8px;
+  }
+  .avatar-pedestal {
+    width: 124px;
+    height: 124px;
+    margin-top: 0;
+  }
+  .avatar-preview {
+    width: 118px;
+    height: 118px;
+  }
+  .avatar-picker {
+    grid-template-columns: repeat(8, 1fr);
+    gap: 6px;
+    padding: 2px 0;
+  }
+  .lobby-tabs-col {
+    padding: 14px 18px;
+    gap: 10px;
+  }
+  .tab-pane {
+    overflow-y: visible;
+  }
+
+  /* Tablet portrait HUD: keep task pill top-center & shrink fighter pill cleanly */
+  .hud-top-left {
+    top: max(12px, var(--safe-top));
+    left: max(12px, var(--safe-left));
+  }
+  .hud-top-right {
+    top: max(12px, var(--safe-top));
+    right: max(12px, var(--safe-right));
+  }
+  .hud-top-center {
+    top: max(12px, var(--safe-top));
+  }
+  .task-pill {
+    width: 214px;
+    padding: 6px 12px;
+  }
+  .task-batch-note {
+    display: none;
+  }
+  .fighter-pill {
+    min-width: 0;
+    max-width: min(260px, calc(50vw - 122px));
+  }
+  .whisper-popover {
+    width: min(420px, calc(100vw - 32px));
+  }
+
+  /* Tablet portrait courtroom: balanced top circular table + spacious transcript below */
+  .meeting-card {
+    width: min(720px, 100%);
+    height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
+    max-height: 880px;
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .meeting-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  .meeting-left {
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .round-table-stage {
+    flex: none;
+    min-height: 0;
+    height: clamp(244px, 31dvh, 290px);
+  }
+  .table-seats-ring {
+    inset: 14px 6px 8px;
+  }
+  .table-rug-halo {
+    width: 162px;
+    height: 162px;
+  }
+  .table-wood-img {
+    width: 100px;
+    height: 100px;
+  }
+  .table-seat {
+    width: 70px;
+  }
+  .seat-avatar-wrap,
+  .seat-avatar {
+    width: 42px;
+    height: 42px;
+  }
+  .seat-label {
+    font-size: 10.5px;
+    padding: 1px 6px;
+  }
+  .seat-note-chip {
+    font-size: 9px;
+  }
+  .meet-coach-note {
+    font-size: 10.5px;
+    padding: 5px 8px;
+  }
+
+  .summary-card {
+    width: min(720px, 100%);
+    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
+    padding: 18px 18px 0;
+  }
+}
+
+/* 4. Phone Portrait (<= 600px) */
+@media (max-width: 600px) {
+  #portal-screen,
+  #lobby-screen,
+  #meeting-screen,
+  #eject-screen,
+  #summary-screen {
+    padding: max(8px, var(--safe-top)) max(8px, var(--safe-right)) max(8px, var(--safe-bottom))
+      max(8px, var(--safe-left));
+  }
+
+  .portal-shell {
+    padding: 14px;
+    border-radius: 18px;
+    gap: 12px;
+  }
+  .portal-sub {
+    font-size: 12px;
+  }
+  .portal-card {
+    padding: 12px;
+    border-radius: 14px;
+  }
+  .portal-join-btn {
+    padding: 0 14px;
+  }
+  .portal-room-list {
+    min-height: 112px;
+    max-height: 200px;
+  }
+  .room-row-card {
+    padding: 9px 10px;
+    flex-wrap: wrap;
+  }
+
+  .mobile-lobby {
+    border-radius: 18px;
+  }
+  .hero-stage {
+    padding: 12px 14px;
+    gap: 7px;
+  }
+  .avatar-pedestal {
+    width: 96px;
+    height: 96px;
+  }
+  .avatar-preview {
+    width: 90px;
+    height: 90px;
+  }
+  .avatar-caption strong {
+    font-size: 15px;
+  }
+  .avatar-picker {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    max-width: 248px;
+  }
+  .onboard-steps li {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
+  .lobby-tabs-col {
+    padding: 12px 12px 14px;
+    gap: 10px;
+  }
+  .seg-tab {
+    font-size: 11.5px;
+    padding: 7px 6px;
+  }
+  .pane-card {
+    padding: 12px;
+    border-radius: 14px;
+  }
+  .pane-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .room-actions-bar {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .room-actions-bar .btn-pill-sm {
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+  .inline-field-row {
+    gap: 6px;
+  }
+  .inline-field-row .btn-pill-sm {
+    padding: 6px 10px;
+    font-size: 11.5px;
+  }
+  .role-row {
+    grid-template-columns: 74px 1fr;
+    font-size: 11.5px;
+  }
+
+  /* Phone Portrait HUD: zero overlap between top capsule, task bar, minimap, whisper & skill orbs */
+  .hud-top-left {
+    top: max(10px, var(--safe-top));
+    left: max(10px, var(--safe-left));
+    gap: 6px;
+  }
+  .fighter-pill {
+    min-width: 0;
+    max-width: calc(100vw - 134px);
+    padding: 4px 6px 4px 5px;
+    gap: 7px;
+  }
+  .hud-avatar {
+    width: 34px;
+    height: 34px;
+  }
+  .role-name {
+    font-size: 12px;
+  }
+  .ai-live-status {
+    font-size: 10.5px;
+  }
+  .btn-detail-toggle {
+    width: 30px;
+    height: 30px;
+    font-size: 13px;
+  }
+  .hud-detail-drawer {
+    width: min(320px, calc(100vw - 20px));
+  }
+
+  .hud-top-right {
+    top: max(10px, var(--safe-top));
+    right: max(10px, var(--safe-right));
+    gap: 5px;
+  }
+  .top-icons {
+    gap: 5px;
+  }
+  .icon-orb {
+    width: 30px;
+    height: 30px;
+    font-size: 13px;
+  }
+  .minimap-frame {
+    padding: 3px;
+    border-radius: 12px;
+  }
+  #minimap-canvas {
+    width: 104px;
+    height: 75px;
+    border-radius: 9px;
+  }
+
+  /* Task bar sits neatly under the top-left fighter capsule, clear of the minimap on the right */
+  .hud-top-center {
+    top: calc(max(10px, var(--safe-top)) + 56px);
+    left: max(10px, var(--safe-left));
+    transform: none;
+    align-items: flex-start;
+    max-width: calc(100vw - 132px);
+  }
+  .task-pill {
+    width: min(210px, calc(100vw - 132px));
+    padding: 5px 10px;
+  }
+  .task-pill-row {
+    gap: 6px;
+    font-size: 11px;
+  }
+  .alert-banner-stack {
+    align-items: flex-start;
+  }
+  .hud-banner {
+    font-size: 11px;
+    padding: 5px 11px;
+    border-radius: 12px;
+    text-align: left;
+  }
+
+  /* Bottom bar splits cleanly: whisper button on bottom-left, skill orbs on bottom-right */
+  .whisper-dock {
+    left: max(10px, var(--safe-left));
+    bottom: max(12px, var(--safe-bottom));
+    transform: none;
+    align-items: flex-start;
+  }
+  .whisper-fab {
+    padding: 8px 13px;
+    font-size: 12px;
+  }
+  .whisper-popover {
+    position: fixed;
+    left: max(10px, var(--safe-left));
+    right: max(10px, var(--safe-right));
+    bottom: calc(max(12px, var(--safe-bottom)) + 48px);
+    width: auto;
+    margin-bottom: 0;
+    padding: 10px 12px;
+  }
+  .skill-orb-bar {
+    right: max(10px, var(--safe-right));
+    bottom: max(12px, var(--safe-bottom));
+    gap: 6px;
+  }
+  .skill-orb {
+    width: 44px;
+    height: 44px;
+  }
+  .skill-orb .orb-ico {
+    font-size: 15px;
+  }
+  .skill-orb .orb-txt {
+    font-size: 8px;
+  }
+  .roam-chat-feed {
+    left: max(10px, var(--safe-left));
+    bottom: calc(max(12px, var(--safe-bottom)) + 54px);
+    width: min(250px, calc(100vw - 128px));
+  }
+  .coach-hint {
+    bottom: calc(max(12px, var(--safe-bottom)) + 56px);
+    width: calc(100vw - 20px);
+    padding: 12px 14px 10px;
+    font-size: 12px;
+  }
+  .god-hint {
+    bottom: max(12px, var(--safe-bottom));
+    padding: 6px 12px;
+    font-size: 11px;
+    max-width: calc(100vw - 20px);
+    text-align: center;
+  }
+
+  /* Phone Portrait Meeting Courtroom */
+  .meeting-card {
+    height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    border-radius: 16px;
+    padding: 10px 11px;
+    gap: 8px;
+  }
+  .meeting-header {
+    padding-bottom: 7px;
+  }
+  .meet-title {
+    font-size: 15px;
+  }
+  .meet-sub {
+    font-size: 11px;
+  }
+  .phase-pill {
+    font-size: 11px;
+    padding: 4px 9px;
+    white-space: nowrap;
+  }
+  .round-table-stage {
+    height: clamp(214px, 30dvh, 246px);
+    border-radius: 14px;
+  }
+  .table-seats-ring {
+    inset: 22px 4px 4px;
+  }
+  .table-rug-halo {
+    width: 136px;
+    height: 136px;
+  }
+  .table-wood-img {
+    width: 84px;
+    height: 84px;
+  }
+  .table-center-plaque {
+    font-size: 10px;
+    padding: 3px 8px;
+  }
+  .table-seat {
+    width: 62px;
+  }
+  .seat-avatar-wrap,
+  .seat-avatar {
+    width: 36px;
+    height: 36px;
+  }
+  .seat-corner-badge {
+    min-width: 16px;
+    height: 16px;
+    font-size: 9.5px;
+  }
+  .seat-push-btn {
+    width: 19px;
+    height: 19px;
+    font-size: 10px;
+  }
+  .seat-label {
+    font-size: 10px;
+    padding: 1px 5px;
+  }
+  .meet-coach-note {
+    font-size: 10px;
+    padding: 5px 6px;
+  }
+  .speaker-banner {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .speech-bubble {
+    padding: 8px 10px;
+    font-size: 12.5px;
+  }
+
+  /* Alert, Eject & Summary on Portrait Phones */
+  .alert-ribbon {
+    padding: 18px 14px;
+    gap: 12px;
+    flex-wrap: wrap;
+    text-align: center;
+  }
+  .alert-reporter {
+    width: 64px;
+    height: 64px;
+  }
+  .alert-seal {
+    width: 48px;
+    height: 48px;
+    font-size: 22px;
+  }
+  #alert-title {
+    font-size: 19px;
+  }
+  .alert-sub {
+    font-size: 12px;
+  }
+  .eject-card {
+    padding: 20px 16px;
+    border-radius: 18px;
+    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
+    overflow-y: auto;
+  }
+  .eject-door {
+    width: 120px;
+    height: 136px;
+  }
+  .eject-portrait {
+    width: 136px;
+    height: 136px;
+  }
+  .eject-title {
+    font-size: 20px;
+  }
+  .summary-card {
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    padding: 14px 14px 0;
+    border-radius: 18px;
+    gap: 12px;
+  }
+  .sum-winner {
+    font-size: 21px;
+  }
+  .sum-reason {
+    font-size: 12.5px;
+  }
+  .winner-face img {
+    width: 58px;
+    height: 58px;
+  }
+  .winner-face.mvp img {
+    width: 74px;
+    height: 74px;
+  }
+  .sum-roster {
+    grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+    gap: 7px;
+  }
+  .summary-actions {
+    padding: 10px 0 max(14px, var(--safe-bottom));
+  }
+}
+
+/* 4b. Very Narrow Phones (<= 380px) */
+@media (max-width: 380px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .room-code-tag {
+    font-size: 11px;
+    padding: 2px 6px;
+  }
+}
+
+/* 5. Phone Landscape (wide & short, e.g. 844x390 / 667x375) */
+@media (max-height: 520px) and (min-width: 540px) {
+  #portal-screen,
+  #lobby-screen,
+  #meeting-screen,
+  #eject-screen,
+  #summary-screen {
+    padding: max(8px, var(--safe-top)) max(12px, var(--safe-right)) max(8px, var(--safe-bottom))
+      max(12px, var(--safe-left));
+  }
+
+  .portal-shell {
+    width: min(820px, 100%);
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    padding: 12px 16px;
+    gap: 10px;
+    border-radius: 18px;
+  }
+  .portal-header {
+    gap: 4px;
+  }
+  .portal-header h1 {
+    font-size: 20px;
+  }
+  .portal-sub {
+    display: none;
+  }
+  .portal-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .portal-card {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .portal-room-list {
+    min-height: 96px;
+    max-height: 150px;
+  }
+  .portal-privacy {
+    padding: 7px 10px;
+    font-size: 11px;
+  }
+
+  /* Side-by-side compact lobby on landscape phones */
+  .mobile-lobby {
+    width: min(860px, 100%);
+    height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    grid-template-columns: clamp(232px, 34vw, 286px) 1fr;
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
+    border-radius: 18px;
+  }
+  .hero-stage {
+    padding: 10px 12px;
+    gap: 6px;
+    border-right: 1px solid var(--line);
+    border-bottom: none;
+    overflow-y: auto;
+  }
+  .stage-top .brand-chip,
+  .stage-top .host-pill {
+    font-size: 10px;
+    padding: 3px 7px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .avatar-pedestal {
+    width: 82px;
+    height: 82px;
+    margin-top: 0;
+  }
+  .avatar-preview {
+    width: 76px;
+    height: 76px;
+  }
+  .avatar-caption strong {
+    font-size: 13.5px;
+  }
+  .avatar-caption span {
+    display: none;
+  }
+  .avatar-picker {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+    padding: 2px;
+    max-width: none;
+  }
+  .onboard-steps,
+  .art-credit {
+    display: none;
+  }
+  .lobby-tabs-col {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .tab-pane {
+    overflow-y: auto;
+  }
+
+  /* Ultra-clean Landscape Phone HUD */
+  .hud-top-left {
+    top: max(8px, var(--safe-top));
+    left: max(10px, var(--safe-left));
+  }
+  .fighter-pill {
+    min-width: 0;
+    max-width: calc(50vw - 118px);
+    padding: 4px 6px;
+    gap: 7px;
+  }
+  .hud-avatar {
+    width: 32px;
+    height: 32px;
+  }
+  .hud-top-center {
+    top: max(8px, var(--safe-top));
+    left: 50%;
+    transform: translateX(-50%);
+    align-items: center;
+    max-width: 240px;
+  }
+  .task-pill {
+    width: 204px;
+    padding: 5px 10px;
+  }
+  .task-batch-note {
+    display: none;
+  }
+  .hud-top-right {
+    top: max(8px, var(--safe-top));
+    right: max(10px, var(--safe-right));
+    gap: 4px;
+  }
+  .icon-orb {
+    width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+  #minimap-canvas {
+    width: 114px;
+    height: 82px;
+  }
+  .whisper-dock {
+    left: 50%;
+    bottom: max(8px, var(--safe-bottom));
+    transform: translateX(-50%);
+    align-items: center;
+  }
+  .whisper-popover {
+    position: static;
+    width: min(400px, 72vw);
+  }
+  .skill-orb-bar {
+    right: max(10px, var(--safe-right));
+    bottom: max(8px, var(--safe-bottom));
+    gap: 6px;
+  }
+  .skill-orb {
+    width: 42px;
+    height: 42px;
+  }
+  .roam-chat-feed {
+    left: max(10px, var(--safe-left));
+    bottom: max(8px, var(--safe-bottom));
+    width: min(220px, 32vw);
+  }
+
+  /* Side-by-side Courtroom on Landscape Phones */
+  .meeting-card {
+    width: min(920px, 100%);
+    height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    padding: 8px 12px;
+    gap: 6px;
+    border-radius: 16px;
+  }
+  .meeting-header {
+    padding-bottom: 6px;
+  }
+  .meet-title {
+    font-size: 15px;
+  }
+  .meeting-body {
+    grid-template-columns: clamp(220px, 36vw, 286px) 1fr;
+    grid-template-rows: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .round-table-stage {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+  .table-seats-ring {
+    inset: 10px 4px 6px;
+  }
+  .table-rug-halo {
+    width: 140px;
+    height: 140px;
+  }
+  .table-wood-img {
+    width: 86px;
+    height: 86px;
+  }
+  .table-seat {
+    width: 62px;
+  }
+  .seat-avatar-wrap,
+  .seat-avatar {
+    width: 36px;
+    height: 36px;
+  }
+  .seat-label {
+    font-size: 10px;
+  }
+  .meet-coach-note {
+    font-size: 10px;
+    padding: 4px 6px;
+  }
+}
+
+/* 6. Touch Devices: prevent iOS Safari auto-zoom on form focus */
+@media (hover: none) and (pointer: coarse) {
+  input[type='text'],
+  input[type='password'],
+  input:not([type]),
+  select {
+    font-size: 16px;
   }
 }

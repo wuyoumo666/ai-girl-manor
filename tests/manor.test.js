@@ -3988,6 +3988,8 @@ test('Playtest round-7 bug fixes: self-face Morphling avoid says "假1号", hard
   const lib = ROOM_ANCHORS['古典图书馆'];
   p1.x = hall.x; p1.y = hall.y;
   morph.x = lib.x; morph.y = lib.y;
+  // Keep bystanders out of roam-chat range so random banter does not overwrite p1's avoid order
+  for (const other of [p3, p4, p5, p6]) { other.x = lib.x; other.y = lib.y; }
   morph.morph = { name: p1.name, color: p1.color, hat: p1.hat, expiresAt: 40000 };
   p1.ai.tactical = { action: 'avoid', targetId: morph.id, expiresAt: 35000, lastAskedAt: 25000 };
   stepAIRoam(p1, e, 0.05, 25000);
@@ -4158,3 +4160,119 @@ test('Multi-room online manager isolates rooms & per-player APIs, enforces defau
   assert.equal(rm.getRoom(rB.code), null, 'Empty lobby room is cleaned up after TTL');
   assert.notEqual(rm.getRoom(rA.code), null, 'Active room A remains alive');
 });
+
+test('Coach nickname, post-game murder timeline, and model tags appear in summary without leaking API keys', () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', {
+    name: '幽默大魔王',
+    color: '#38bdf8',
+    llmConfig: {
+      enabled: true,
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      model: 'glm-5.3-flashx',
+      apiKey: 'sk-secret-never-leak'
+    }
+  });
+  // Empty nickname resets cleanly to skin default name
+  g.registerHuman('h2', { name: '临时名', color: '#fb923c' });
+  g.registerHuman('h2', { name: '', color: '#fb923c' });
+  assert.equal(g.humans.get('h1').name, '幽默大魔王');
+  assert.equal(g.humans.get('h2').name, 'Claude');
+
+  g.totalPlayers = 5;
+  g.duckCount = 1;
+  g.enableSpecialRoles = false;
+  g.startMatch('h1', 10000);
+
+  const duck = g.players.find((p) => p.role === 'duck');
+  const victim = g.players.find((p) => p.role !== 'duck');
+  const reporter = g.players.find((p) => p.role !== 'duck' && p.id !== victim.id);
+
+  // Trigger lights-out + kill + body report + finishMatch
+  g.lastSabotageAt = 0;
+  assert.equal(g.triggerLightsOut(duck, 45000), true);
+  duck.x = victim.x;
+  duck.y = victim.y;
+  duck.lastKillAt = 0;
+  g.roamStartedAt = 0;
+  assert.equal(g.tryKill(duck, victim, 52000), true);
+  g.startMeeting(reporter, 'body', victim.name, '书房', 60000, false);
+  g.finishMatch('goose', '测试结束', 85000);
+
+  const sum = g.summary;
+  assert.ok(sum, 'Summary created');
+  assert.equal(sum.durationSec, 75);
+  assert.ok(Array.isArray(sum.timeline) && sum.timeline.length >= 3, 'Timeline records sabotage, kill, and meeting');
+  assert.ok(sum.timeline.some((e) => e.kind === 'sabotage' && e.time === '00:35'));
+  assert.ok(sum.timeline.some((e) => e.kind === 'kill' && e.time === '00:42'));
+  assert.ok(sum.timeline.some((e) => e.kind === 'meeting' && e.time === '00:50'));
+
+  const h1Row = sum.roster.find((r) => r.id === 'h1');
+  const botRow = sum.roster.find((r) => !r.isHuman);
+  assert.equal(h1Row.isHuman, true);
+  assert.equal(h1Row.coachName, '幽默大魔王');
+  assert.equal(h1Row.llmModel, 'glm-5.3-flashx');
+  assert.equal(botRow.isHuman, false);
+  assert.equal(botRow.llmModel, '内置瞬算');
+  assert.ok(!JSON.stringify(sum).includes('sk-secret-never-leak'), 'Summary must never contain API keys');
+});
+
+test('Security: F12 seat-ID hijack is blocked by private authToken and baseUrl swap wipes stored API key', () => {
+  const rm = new RoomManager({ silent: true });
+  const r = rm.createRoom({ isPublic: true, now: 1000 });
+  const mkSock = () => ({ readyState: 1, closed: false, sent: [], send(m) { this.sent.push(m); }, close() { this.closed = true; this.readyState = 3; } });
+
+  const victimSock = mkSock();
+  const attackerSock = mkSock();
+  const vJoin = rm.joinRoom(r.code, 'u_victim', victimSock, { now: 1100 });
+  assert.equal(vJoin.ok, true);
+  assert.ok(vJoin.authToken && vJoin.authToken.length >= 32, 'Server issues high-entropy private authToken');
+
+  rm.handleMessage('u_victim', {
+    type: 'update_human',
+    config: {
+      name: '受害者',
+      llmConfig: { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-victim-secret' }
+    }
+  });
+
+  // 1) Snapshot and public room list MUST NEVER leak authToken or apiKey
+  const aJoin = rm.joinRoom(r.code, 'u_other', mkSock(), { now: 1150 });
+  assert.equal(aJoin.ok, true);
+  const snapOther = JSON.stringify(r.room.engine.getSnapshotFor('u_other', 1200));
+  assert.ok(!snapOther.includes(vJoin.authToken), 'Private authToken must never appear in room snapshots');
+  assert.ok(!snapOther.includes('sk-victim-secret'), 'API key must never appear in room snapshots');
+
+  // 2) Attacker copies u_victim from F12 snapshot and tries to take over without token or with wrong token -> BLOCKED
+  const hijackNoTok = rm.joinRoom(r.code, 'u_victim', attackerSock, { now: 1250 });
+  assert.equal(hijackNoTok.ok, false);
+  assert.equal(hijackNoTok.code, 'auth_failed');
+  assert.equal(victimSock.closed, false, 'Failed hijack must not disconnect the real victim');
+
+  const hijackWrongTok = rm.joinRoom(r.code, 'u_victim', attackerSock, { now: 1260, authToken: 'wrong-token' });
+  assert.equal(hijackWrongTok.ok, false);
+  assert.equal(hijackWrongTok.code, 'auth_failed');
+
+  // 3) Real victim reconnecting with valid authToken succeeds
+  const victimRejoin = rm.joinRoom(r.code, 'u_victim', mkSock(), { now: 1300, authToken: vJoin.authToken });
+  assert.equal(victimRejoin.ok, true);
+
+  // 4) Defense-in-depth: updating model on SAME baseUrl preserves key, but changing baseUrl without apiKey WIPES old key!
+  rm.handleMessage('u_victim', {
+    type: 'update_human',
+    config: { llmConfig: { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-reasoner' } }
+  });
+  assert.equal(r.room.engine.humans.get('u_victim').llmConfig.apiKey, 'sk-victim-secret');
+
+  rm.handleMessage('u_victim', {
+    type: 'update_human',
+    config: { llmConfig: { enabled: true, baseUrl: 'https://evil-attacker.example/v1', model: 'steal' } }
+  });
+  assert.equal(
+    r.room.engine.humans.get('u_victim').llmConfig.apiKey,
+    '',
+    'Changing baseUrl without explicitly passing apiKey MUST wipe stored apiKey'
+  );
+});
+
+

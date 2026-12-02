@@ -2,7 +2,8 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0c0a12" />
     <title>《AI 娘庄园 · 推理对决》手游风联机大厅</title>
     <link rel="stylesheet" href="/client/styles.css" />
   </head>
@@ -61,7 +62,7 @@
         </div>
 
         <div class="portal-privacy">
-          🔑 <strong>API Key 隐私保障</strong>：每位玩家的 API Key 仅保存在各自浏览器本地，对局期间只直连你填写的模型厂商，服务端不落盘、绝不发送给房主或其他玩家。
+          🔑 <strong>API Key 安全说明</strong>：Key 默认仅保存在当前标签页会话（<strong>关闭即焚</strong>，不落本地硬盘）；对局期间由房间服务端内存代为转发调用大模型，不写硬盘、不记日志、绝不广播给房主或其他玩家，并受私密会话令牌保护。
         </div>
       </div>
     </div>
@@ -83,6 +84,18 @@
           <div class="avatar-caption">
             <strong id="avatar-preview-name">DeepSeek·鲸鱼娘</strong>
             <span id="avatar-preview-tag">蓝发鲸尾女仆 · 蓝色大肥鱼</span>
+          </div>
+
+          <div class="nickname-bar">
+            <span class="nick-ico" aria-hidden="true">🏷️</span>
+            <input
+              id="coach-nickname"
+              type="text"
+              maxlength="12"
+              autocomplete="off"
+              placeholder="教练昵称（留空用皮肤名）"
+              aria-label="教练昵称"
+            />
           </div>
 
           <!-- 8 ZipZipPipe AI-Girl Avatar Selector -->
@@ -184,8 +197,9 @@
             </div>
 
             <div class="pane-card">
-              <div class="pane-bar"><span class="pane-title">独立大模型 API（仅存本地）</span></div>
-              <div class="api-privacy-note">🔑 Key 仅保存在你自己的浏览器本地，同房玩家各自独立调用自己的模型，互不可见、服务端不落盘。</div>
+              <div class="pane-bar"><span class="pane-title">独立大模型 API（默认关页即焚）</span></div>
+              <div class="api-privacy-note">🔑 Key 默认仅存于当前标签页会话，对局期间经房间服务端内存转发调用（不落盘、不打日志、同房不可见且防接管）。</div>
+              <div id="http-key-warning" class="http-key-warning hidden">⚠️ 当前为未加密 HTTP 连接：请勿在不可信公共 Wi-Fi 下填入高额主 Key（建议用低额度专用 Key）。</div>
               <label class="switch-row accent">
                 <input id="my-llm-toggle" class="manor-switch" type="checkbox" />
                 <span>启用我的 OpenAI 兼容 API（预设 DeepSeek）</span>
@@ -199,7 +213,11 @@
                   <button type="button" class="preset-btn" data-url="https://api.moonshot.cn/v1" data-model="moonshot-v1-8k">Kimi</button>
                 </div>
                 <input id="my-base-url" value="https://api.deepseek.com" placeholder="Base URL" />
-                <input id="my-api-key" type="password" placeholder="API Key (仅存本地)" />
+                <input id="my-api-key" type="password" autocomplete="off" placeholder="API Key（默认关闭标签页自动销毁）" />
+                <label class="switch-row">
+                  <input id="my-remember-key" class="manor-switch" type="checkbox" />
+                  <span>在本机记住 Key（公用电脑请勿勾选；关闭则关页即焚）</span>
+                </label>
                 <div class="inline-field-row">
                   <input id="my-model" value="deepseek-flash" placeholder="模型名（可手填或点右侧获取）" />
                   <button type="button" id="btn-fetch-models" class="btn-pill-sm">📋 获取模型</button>
@@ -218,6 +236,7 @@
                 </div>
                 <div class="test-row">
                   <button type="button" id="btn-test-llm" class="btn-pill-sm">⚡ 测速验证</button>
+                  <button type="button" id="btn-clear-key" class="btn-pill-sm">🗑️ 清除 Key</button>
                   <span id="llm-test-status" class="helper-note">未勾选时自动用内置瞬算引擎</span>
                 </div>
               </div>
@@ -441,6 +460,11 @@
 
         <div id="sum-roster" class="sum-roster"></div>
 
+        <section class="summary-timeline-sec">
+          <div class="pane-title" style="margin-bottom: 8px">📜 本局凶案时间线</div>
+          <div id="sum-timeline" class="sum-timeline"></div>
+        </section>
+
         <section class="summary-quotes-sec">
           <div class="pane-title" style="margin-bottom: 8px">名场面发言 · 嘴上 vs 内心</div>
           <div id="sum-quotes" class="sum-quotes"></div>
@@ -448,6 +472,7 @@
 
         <footer class="summary-actions">
           <span id="sum-guest-wait" class="hidden guest-wait">⏳ 等待房主开下一局…</span>
+          <button id="btn-sum-copy" class="btn-pill-sm">📋 复制战报</button>
           <button id="btn-sum-lobby" class="btn-pill-sm">返回大厅</button>
           <button id="btn-sum-rematch" class="btn-play btn-sm">再来一局</button>
         </footer>
