@@ -1,8 +1,14 @@
 import { MODEL_TEST_TIMEOUT_MS } from '../shared/protocol.js';
 
 const VALID_THINKING_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'max', 'auto']);
-const THINKING_TOKEN_HEADROOM = { low: 1000, medium: 3400, high: 4500, max: 6500 };
-const THINKING_TIMEOUT_BONUS_MS = { low: 6000, medium: 12000, high: 16000, max: 20000 };
+const THINKING_TOKEN_HEADROOM = { low: 2200, medium: 3400, high: 4500, max: 6500 };
+const THINKING_TIMEOUT_BONUS_MS = { low: 10000, medium: 12000, high: 16000, max: 20000 };
+const alwaysThinkingModels = new Set();
+const noReasoningEffortModels = new Set();
+
+function modelCapabilityKey(url, model) {
+  return `${url.origin}|${String(model || '').trim().toLowerCase()}`;
+}
 
 function isThinkingEnabledEffort(cfg) {
   const eff = normalizeThinkingEffort(cfg?.thinkingEffort);
@@ -33,19 +39,33 @@ function buildApiUrl(baseUrl, endpoint) {
   return url;
 }
 
-function applyThinkingParams(body, url, cfg) {
-  const eff = resolveEffectiveEffort(cfg, url, body.model);
+function applyThinkingParams(body, url, cfg, { allowAlwaysThinkingUpgrade = true } = {}) {
+  const key = modelCapabilityKey(url, body.model);
+  let eff = resolveEffectiveEffort(cfg, url, body.model);
+  if (eff === 'none' && allowAlwaysThinkingUpgrade && alwaysThinkingModels.has(key)) {
+    eff = 'low';
+  }
   const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(body.model);
   const isQwen = url.hostname.includes('dashscope') || /^qwen/i.test(body.model);
+  const isZhipu =
+    url.hostname.includes('bigmodel.cn') ||
+    url.hostname.includes('z.ai') ||
+    url.hostname.includes('zhipu') ||
+    /^glm/i.test(body.model);
 
   if (eff === 'none') {
-    if (isDeepSeek) body.thinking = { type: 'disabled' };
+    if (isDeepSeek || isZhipu) body.thinking = { type: 'disabled' };
     else if (isQwen) body.enable_thinking = false;
   } else if (eff === 'low' || eff === 'medium' || eff === 'high' || eff === 'max') {
     if (isDeepSeek) {
       body.thinking = { type: 'enabled' };
       body.reasoning_effort = eff;
       delete body.temperature;
+    } else if (isZhipu) {
+      body.thinking = { type: 'enabled' };
+      if ((/^glm-5/i.test(body.model) || alwaysThinkingModels.has(key)) && !noReasoningEffortModels.has(key)) {
+        body.reasoning_effort = eff === 'medium' ? 'high' : eff;
+      }
     } else if (isQwen) {
       body.enable_thinking = true;
       body.thinking_budget = { low: 512, medium: 1536, high: 3072, max: 6144 }[eff];
@@ -63,12 +83,17 @@ function getTimeoutBonus(cfg) {
   return THINKING_TIMEOUT_BONUS_MS[eff] || 0;
 }
 
-async function requestCompletion(cfg, messages, { maxTokens, temperature, stream, signal }) {
+async function requestCompletion(
+  cfg,
+  messages,
+  { maxTokens, temperature, stream, signal, allowAlwaysThinkingUpgrade = true, _retried = false }
+) {
   const url = new URL(cfg.baseUrl.trim());
   const path = url.pathname.replace(/\/+$/, '');
   url.pathname = path.endsWith('/chat/completions') ? path : path + '/chat/completions';
   const body = { model: cfg.model.trim(), messages, max_tokens: maxTokens, temperature, stream };
-  applyThinkingParams(body, url, cfg);
+  const eff = applyThinkingParams(body, url, cfg, { allowAlwaysThinkingUpgrade });
+  const key = modelCapabilityKey(url, body.model);
   const res = await fetch(url.href, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiToken(cfg.apiKey)}` },
@@ -85,6 +110,27 @@ async function requestCompletion(cfg, messages, { maxTokens, temperature, stream
     } catch {
       // ignore non-json error body
     }
+    if ((res.status === 400 || res.status === 422) && !_retried) {
+      if (allowAlwaysThinkingUpgrade && eff === 'none' && /始终思考|不支持关闭思考|always.*think|cannot disable thinking/i.test(detail)) {
+        alwaysThinkingModels.add(key);
+        return requestCompletion(
+          { ...cfg, thinkingEffort: 'low' },
+          messages,
+          { maxTokens, temperature, stream, signal, allowAlwaysThinkingUpgrade, _retried: true }
+        );
+      }
+      if (body.reasoning_effort && /reasoning_effort/i.test(detail)) {
+        noReasoningEffortModels.add(key);
+        return requestCompletion(cfg, messages, {
+          maxTokens,
+          temperature,
+          stream,
+          signal,
+          allowAlwaysThinkingUpgrade,
+          _retried: true
+        });
+      }
+    }
     throw new Error(detail ? `HTTP ${res.status}：${String(detail).slice(0, 120)}` : `HTTP ${res.status}`);
   }
   return res;
@@ -97,25 +143,38 @@ export function hasValidLlmConfig(cfg) {
 export async function fastSingleCompletion(
   cfg,
   messages,
-  { maxTokens = 80, temperature = 0.65, timeoutMs = 1500 } = {}
+  { maxTokens = 80, temperature = 0.65, timeoutMs = 1500, allowAlwaysThinkingUpgrade = true, _retried = false } = {}
 ) {
   const startedAt = Date.now();
   const controller = new AbortController();
   const totalTimeout = timeoutMs + getTimeoutBonus(cfg);
   const timer = setTimeout(() => controller.abort(), totalTimeout);
   try {
-    const res = await requestCompletion(cfg, messages, { maxTokens, temperature, stream: false, signal: controller.signal });
+    const res = await requestCompletion(cfg, messages, {
+      maxTokens,
+      temperature,
+      stream: false,
+      signal: controller.signal,
+      allowAlwaysThinkingUpgrade
+    });
     const data = await res.json();
     const msg = data?.choices?.[0]?.message || {};
     const content = msg.content || '';
     const reasoning = msg.reasoning_content || msg.reasoning || '';
     const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens || 0;
-    if (!content.trim() && isThinkingEnabledEffort(cfg)) {
+    if (!content.trim() && isThinkingEnabledEffort(cfg) && !_retried) {
       clearTimeout(timer);
+      const key = modelCapabilityKey(new URL(cfg.baseUrl.trim()), cfg.model.trim());
+      const alwaysOn = alwaysThinkingModels.has(key);
       const retry = await fastSingleCompletion(
-        { ...cfg, thinkingEffort: 'none' },
+        { ...cfg, thinkingEffort: alwaysOn ? 'low' : 'none' },
         messages,
-        { maxTokens, temperature, timeoutMs: Math.min(timeoutMs, 6500) }
+        {
+          maxTokens: alwaysOn ? Math.max(maxTokens, 320) + 1600 : maxTokens,
+          temperature,
+          timeoutMs: Math.min(timeoutMs, 10000),
+          _retried: true
+        }
       );
       return { ...retry, latencyMs: Date.now() - startedAt };
     }
@@ -128,7 +187,7 @@ export async function fastSingleCompletion(
 export async function streamChatCompletion(
   cfg,
   messages,
-  { maxTokens = 130, temperature = 0.8, timeoutMs = 4800, onDelta = () => {} } = {}
+  { maxTokens = 130, temperature = 0.8, timeoutMs = 4800, onDelta = () => {}, _retried = false } = {}
 ) {
   const startedAt = Date.now();
   let firstTokenMs = 0;
@@ -143,12 +202,20 @@ export async function streamChatCompletion(
     if (!res.body || ctype.includes('application/json')) {
       const data = await res.json();
       const content = data?.choices?.[0]?.message?.content || '';
-      if (!content.trim() && isThinkingEnabledEffort(cfg)) {
+      if (!content.trim() && isThinkingEnabledEffort(cfg) && !_retried) {
         clearTimeout(timer);
+        const key = modelCapabilityKey(new URL(cfg.baseUrl.trim()), cfg.model.trim());
+        const alwaysOn = alwaysThinkingModels.has(key);
         const retry = await streamChatCompletion(
-          { ...cfg, thinkingEffort: 'none' },
+          { ...cfg, thinkingEffort: alwaysOn ? 'low' : 'none' },
           messages,
-          { maxTokens, temperature, timeoutMs: Math.min(timeoutMs, 6500), onDelta }
+          {
+            maxTokens: alwaysOn ? Math.max(maxTokens, 320) + 1600 : maxTokens,
+            temperature,
+            timeoutMs: Math.min(timeoutMs, 10000),
+            onDelta,
+            _retried: true
+          }
         );
         const totalMs = Date.now() - startedAt;
         return { content: retry.content, firstTokenMs: retry.firstTokenMs || totalMs, totalMs };
@@ -188,12 +255,20 @@ export async function streamChatCompletion(
       }
     }
 
-    if (!full.trim() && isThinkingEnabledEffort(cfg)) {
+    if (!full.trim() && isThinkingEnabledEffort(cfg) && !_retried) {
       clearTimeout(timer);
+      const key = modelCapabilityKey(new URL(cfg.baseUrl.trim()), cfg.model.trim());
+      const alwaysOn = alwaysThinkingModels.has(key);
       const retry = await streamChatCompletion(
-        { ...cfg, thinkingEffort: 'none' },
+        { ...cfg, thinkingEffort: alwaysOn ? 'low' : 'none' },
         messages,
-        { maxTokens, temperature, timeoutMs: Math.min(timeoutMs, 6500), onDelta }
+        {
+          maxTokens: alwaysOn ? Math.max(maxTokens, 320) + 1600 : maxTokens,
+          temperature,
+          timeoutMs: Math.min(timeoutMs, 10000),
+          onDelta,
+          _retried: true
+        }
       );
       const totalMs = Date.now() - startedAt;
       return { content: retry.content, firstTokenMs: retry.firstTokenMs || totalMs, totalMs };
@@ -253,6 +328,11 @@ export async function detectThinkingSupport(cfg) {
   const url = new URL(cfg.baseUrl.trim());
   const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(model);
   const isQwen = url.hostname.includes('dashscope') || /^qwen/i.test(model);
+  const isZhipu =
+    url.hostname.includes('bigmodel.cn') ||
+    url.hostname.includes('z.ai') ||
+    url.hostname.includes('zhipu') ||
+    /^glm/i.test(model);
 
   try {
     const probe = await fastSingleCompletion(
@@ -264,7 +344,23 @@ export async function detectThinkingSupport(cfg) {
     if (!probe.content.trim() && !observedReasoning) {
       return { ok: false, error: '探测接口已返回，但内容为空，请确认模型名正确。' };
     }
-    const levels = isDeepSeek
+    const key = modelCapabilityKey(url, model);
+    let alwaysThinking = alwaysThinkingModels.has(key);
+    if (observedReasoning && !alwaysThinking) {
+      try {
+        await fastSingleCompletion(
+          { ...cfg, thinkingEffort: 'none' },
+          [{ role: 'user', content: '回复：好' }],
+          { maxTokens: 8, temperature: 0.1, timeoutMs: 10000, allowAlwaysThinkingUpgrade: false }
+        );
+      } catch (noneErr) {
+        if (/始终思考|不支持关闭思考|always.*think|cannot disable thinking/i.test(String(noneErr?.message || ''))) {
+          alwaysThinking = true;
+          alwaysThinkingModels.add(key);
+        }
+      }
+    }
+    const baseLevels = isDeepSeek || alwaysThinking
       ? [
           { value: 'none', label: '关闭（极速）' },
           { value: 'low', label: '低思考（推荐推理）' },
@@ -279,17 +375,21 @@ export async function detectThinkingSupport(cfg) {
           { value: 'high', label: '高思考（深度推演）' },
           { value: 'auto', label: '跟随模型默认' }
         ];
+    const levels = alwaysThinking ? baseLevels.filter((l) => l.value !== 'none') : baseLevels;
     return {
       ok: true,
       supported: true,
-      mode: isDeepSeek ? 'deepseek' : isQwen ? 'qwen' : 'openai',
+      mode: isDeepSeek ? 'deepseek' : isZhipu ? 'zhipu' : isQwen ? 'qwen' : 'openai',
       levels,
       recommended: observedReasoning ? 'low' : 'none',
       observedReasoning,
+      alwaysThinking,
       probeLatencyMs: probe.latencyMs,
-      note: observedReasoning
-        ? `已实测支持思考深度（低思考耗时 ${probe.latencyMs}ms，已检测到思维链），推荐选“低思考”增强推理！`
-        : `接口接受思考参数（耗时 ${probe.latencyMs}ms），但未返回思维链字段，可能该模型本身为非思考模型。`
+      note: alwaysThinking
+        ? `已实测该模型始终开启思考（不支持关闭，低思考耗时 ${probe.latencyMs}ms），推荐选“低思考”兼顾速度与推理！`
+        : observedReasoning
+          ? `已实测支持思考深度（低思考耗时 ${probe.latencyMs}ms，已检测到思维链），推荐选“低思考”增强推理！`
+          : `接口接受思考参数（耗时 ${probe.latencyMs}ms），但未返回思维链字段，可能该模型本身为非思考模型。`
     };
   } catch (err) {
     const msg = String(err?.message || '');

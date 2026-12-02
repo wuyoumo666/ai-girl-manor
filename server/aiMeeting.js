@@ -16,7 +16,7 @@ const SPEECH_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》圆桌会议�
 【核心说话铁律】
 1. **紧扣全场核心矛盾，绝不各说各话！** 只要握有🚨【我的永久铁证】（当面刀人/混刀/钻密道/吞人/血手印），第一句直接点出号数与房间！若前面已出现核心焦点（报尸人路线断层、两人说法矛盾、炸弹首传链、有人被直接点名质疑），后面发言必须**顺着焦点深挖、核实或正面回应**，把全场讨论往真相和归票方向带！
 2. **路线必须前后自洽，严禁报精确秒数！** 不要说“十几秒前/时间线对不上”，直接讲真实走过的房间和碰见过谁；**绝不能嘴上说“我在X房见过某人”却在自己路线里漏掉X房**！（总任务条每满4项才跳一次，绝不能靠盯进度条判假任务！）
-3. 严禁模糊指代“你/他”！多人圆桌提到任何玩家必须直呼编号（如“2号”“5号”）。
+3. 严禁模糊指代“你/他”！多人圆桌提到任何玩家必须直呼编号（如“2号”“5号”）。**全程用自然中文发言，严禁夹杂英文单词**（例如说“庄园厨房”而非“kitchen”）。
 4. 禁止反复念口头禅、禁止故作惊讶、禁止尬演！用聪明真人开黑的平实锐利口吻，直接讲推理和证据。
 5. **干货精炼（28~68 字，2~3 句完整短话，逻辑讲透不废话！）**：
    ① 正面回应被点名的问题或切入核心矛盾，并简明交代自洽路线+目击；
@@ -54,7 +54,7 @@ const SHERIFF_CLAIM_RE = /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?�
 const DET_CLAIM_RE =
   /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?侦探)(?![吗么？?])|(?:^|[，,。！？!\s])(?:我(?:刚才?|本轮)?|刚|刚才)?(?:亲手)?(?:查验|验[了出过]?)\s*\d+号[^，。！？]{0,8}(?:带血|有血|血手印|无血|清白)/;
 const BLATANT_DODO_BAIT_RE =
-  /说漏嘴|千万别投我|忘了按报警|投我(?:也行|没意见|吧)|归我(?:也认|也行)|票我(?:也行|吧)|要投就投|先清我也行|推我出局不冤|不信就冲我来|怎么(?:路过|突然|莫名其妙)就?自动报警|别因为[^，。！？]{0,8}加拿大就投我|路线(?:也|都)?(?:有点|记)?乱|路线(?:记)?不清|洗不白|洗不清|不急着洗自己|票就在我和\d+号之间/;
+  /说漏嘴|千万别投我|忘了按报警|(?:投|归|票|出)我(?:也行|没意见|也认|吧|不反对|无所谓|随便)|要投就投|先清我也行|推我出局不冤|不信就冲我来|怎么(?:路过|突然|莫名其妙)就?自动报警|别因为[^，。！？]{0,8}加拿大就投我|路线我?(?:也|都)?(?:有点|记)?乱|路线(?:记)?不清|洗不白|洗不清|不急着洗自己|票就在我和\d+号之间/;
 const SUBTLE_DODO_BAIT_RE = /那段再说|解释不清|没咋做任务|随便晃|乱晃/;
 
 function detectPublicDodoBaits(engine, aliveOthers) {
@@ -755,6 +755,7 @@ export class ManorMeetingBrain {
     )
       .then(({ content, firstTokenMs, totalMs }) => {
         if (!String(content || '').trim()) {
+          console.warn(`[LLM-PREFETCH-EMPTY] ${player.name} (${totalMs || 0}ms)`);
           return { ...fallback, latencyMs: totalMs || 1, source: 'local' };
         }
         const parsed = parseTwoLineSpeech(content, fallback.speech);
@@ -762,7 +763,10 @@ export class ManorMeetingBrain {
         parsed.speech = sanitizeSelfConfession(parsed.speech, player, fallback.speech);
         return { ...parsed, latencyMs: firstTokenMs || totalMs, source: 'llm' };
       })
-      .catch(() => ({ ...fallback, latencyMs: 1, source: 'local' }));
+      .catch((err) => {
+        console.warn(`[LLM-PREFETCH-ERR] ${player.name}: ${String(err?.message || err || 'unknown').slice(0, 120)}`);
+        return { ...fallback, latencyMs: 1, source: 'local' };
+      });
 
     this.prefetchCache.set(player.id, { promise, transcriptLen: tLen, whisperAt });
   }
@@ -810,6 +814,7 @@ export class ManorMeetingBrain {
         }
       );
       if (!String(content || '').trim()) {
+        console.warn(`[LLM-SPEECH-EMPTY] ${player.name} (${totalMs || 0}ms)`);
         onPartial(fallback.speech);
         return { ...fallback, latencyMs: totalMs || 1, source: 'local' };
       }
@@ -817,7 +822,8 @@ export class ManorMeetingBrain {
       parsed.speech = sanitizeDeadRouteRequests(parsed.speech, engine);
       parsed.speech = sanitizeSelfConfession(parsed.speech, player, fallback.speech);
       return { ...parsed, latencyMs: firstTokenMs || totalMs, source: 'llm' };
-    } catch {
+    } catch (err) {
+      console.warn(`[LLM-SPEECH-ERR] ${player.name}: ${String(err?.message || err || 'unknown').slice(0, 120)}`);
       onPartial(fallback.speech);
       return { ...fallback, latencyMs: 1, source: 'local' };
     }

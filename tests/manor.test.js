@@ -56,7 +56,7 @@ import {
 } from '../server/aiMemory.js';
 import { buildTacticalOptions, interpretWhisperOrder } from '../server/aiTactical.js';
 import { ManorGameEngine } from '../server/gameEngine.js';
-import { detectThinkingSupport, fetchLlmModels, streamChatCompletion, testLlmLatency } from '../server/fastLlm.js';
+import { detectThinkingSupport, fastSingleCompletion, fetchLlmModels, streamChatCompletion, testLlmLatency } from '../server/fastLlm.js';
 
 test('Model connection test and streamed gameplay accept a pasted Bearer prefix', async t => {
   const cfg = { baseUrl: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', apiKey: '  Bearer fixture-token  ' };
@@ -3921,7 +3921,7 @@ test('Round-1 subtle-Dodo discipline & mid-sentence speech cutoff repair', async
     {
       speakerId: dodo1.id,
       speakerName: dodo1.name,
-      text: '我中间还晃去厨房附近，路线有点乱，陪死者那段再说。',
+      text: '我中间还晃去厨房附近，路线有点乱，陪死者那段再说，票我不反对。',
       at: 20100
     },
     {
@@ -4027,4 +4027,63 @@ test('Playtest round-7 bug fixes: self-face Morphling avoid says "假1号", hard
     !localRes.speech.includes(`和${p4.name}互证`) && localRes.speech.includes(p4.name),
     `Local speech must rebut presser ${p4.name} instead of hailing them as alibi partner, got: ${localRes.speech}`
   );
+});
+
+test('Zhipu GLM API uses thinking.type enabled/disabled without unsupported reasoning_effort', async (t) => {
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    return Response.json({ choices: [{ message: { content: '好', reasoning_content: '思考中' } }] });
+  });
+  const baseCfg = { enabled: true, apiKey: 'zhipu-key', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.5-air' };
+  await fastSingleCompletion({ ...baseCfg, thinkingEffort: 'none' }, [{ role: 'user', content: 'hi' }], { maxTokens: 64 });
+  await fastSingleCompletion({ ...baseCfg, thinkingEffort: 'medium' }, [{ role: 'user', content: 'hi' }], { maxTokens: 64 });
+  assert.deepEqual(bodies[0].thinking, { type: 'disabled' }, 'Zhipu thinkingEffort=none sends thinking.type=disabled');
+  assert.equal(bodies[0].reasoning_effort, undefined, 'Zhipu does not send unsupported reasoning_effort');
+  assert.deepEqual(bodies[1].thinking, { type: 'enabled' }, 'Zhipu thinkingEffort=medium sends thinking.type=enabled');
+  assert.equal(bodies[1].reasoning_effort, undefined, 'Zhipu thinking enabled does not send reasoning_effort');
+  assert.ok(bodies[1].max_tokens >= 3400, 'Zhipu medium thinking gets token headroom');
+});
+
+test('Always-thinking Zhipu glm-5.3-flash: passes reasoning_effort=low, auto-upgrades none->low on HTTP 400, retries empty content with boosted low, and hides none in probe', async (t) => {
+  const bodies = [];
+  let streamAttempt = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    if (body.thinking?.type === 'disabled') {
+      return Response.json(
+        { error: { message: '该模型始终思考，不支持关闭思考；请使用 low、high 或 max。' } },
+        { status: 400 }
+      );
+    }
+    if (body.stream) {
+      streamAttempt++;
+      if (streamAttempt === 1) {
+        return Response.json({ choices: [{ message: { content: '', reasoning_content: '太长了' } }] });
+      }
+      return Response.json({ choices: [{ message: { content: '心声：推理完毕\n发言：我走图书馆见3号，先听4号补路线。' } }] });
+    }
+    return Response.json({ choices: [{ message: { content: '45', reasoning_content: '17+28=45' } }] });
+  });
+
+  const cfg = { enabled: true, apiKey: 'zhipu-key', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flash' };
+
+  // 1) Probe detects alwaysThinking and hides 'none'
+  const probe = await detectThinkingSupport(cfg);
+  assert.equal(probe.ok, true);
+  assert.equal(probe.alwaysThinking, true);
+  assert.equal(probe.levels.some((l) => l.value === 'none'), false, 'Probe hides unsupported none option for always-thinking model');
+
+  // 2) Roam banter requesting thinkingEffort='none' transparently upgrades to low without throwing HTTP 400!
+  const banter = await fastSingleCompletion({ ...cfg, thinkingEffort: 'none' }, [{ role: 'user', content: 'hi' }], { maxTokens: 64 });
+  assert.equal(banter.content, '45');
+  const lastBanterBody = bodies.at(-1);
+  assert.equal(lastBanterBody.thinking?.type, 'enabled');
+  assert.equal(lastBanterBody.reasoning_effort, 'low');
+
+  // 3) Empty-content stream retry boosts low max_tokens instead of crashing with thinkingEffort='none'!
+  const streamRes = await streamChatCompletion({ ...cfg, thinkingEffort: 'low' }, [{ role: 'user', content: 'speak' }], { maxTokens: 320 });
+  assert.ok(streamRes.content.includes('我走图书馆见3号'), 'Always-thinking empty-content retry recovers cleanly with boosted low');
+  assert.ok(bodies.at(-1).max_tokens > bodies.at(-2).max_tokens, 'Retry boosts max_tokens headroom');
 });
