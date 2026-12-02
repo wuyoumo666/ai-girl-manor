@@ -4,14 +4,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { isDuckRole, PLAYER_COLORS, PLAYER_HATS, QUICK_SHOUTS, ROLES, TICK_RATE } from '../shared/protocol.js';
+import { PLAYER_COLORS, PLAYER_HATS, QUICK_SHOUTS, ROLES, TICK_RATE } from '../shared/protocol.js';
 import { detectThinkingSupport, fetchLlmModels, testLlmLatency } from './fastLlm.js';
-import { ManorGameEngine } from './gameEngine.js';
+import { normalizeRoomCode, RoomManager } from './roomManager.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const PORT = Number(process.env.PORT || 3001);
+const SERVER_STARTED_AT = Date.now();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -33,6 +34,36 @@ function getLanUrls(port) {
   return urls;
 }
 
+function getClientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwarded || req.socket?.remoteAddress || 'unknown';
+}
+
+// Lightweight per-IP sliding-window rate limiter for public HTTP API endpoints
+const rateBuckets = new Map();
+function allowApiRequest(ip, bucket, limit = 30, windowMs = 60000) {
+  const now = Date.now();
+  const key = `${bucket}:${ip}`;
+  const stamps = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (stamps.length >= limit) {
+    rateBuckets.set(key, stamps);
+    return false;
+  }
+  stamps.push(now);
+  rateBuckets.set(key, stamps);
+  if (rateBuckets.size > 2000) {
+    for (const [k, list] of rateBuckets.entries()) {
+      if (!list.length || now - list[list.length - 1] >= windowMs) rateBuckets.delete(k);
+    }
+  }
+  return true;
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
 function readJsonBody(req) {
   return new Promise((resolve) => {
     let body = '';
@@ -50,101 +81,86 @@ function readJsonBody(req) {
   });
 }
 
-const clients = new Map(); // sessionId -> { ws, id }
-const engine = new ManorGameEngine((event) => {
-  if (event.type === 'match_started' || event.type === 'match_ended') {
-    const alive = engine.players.filter((p) => p.alive);
-    const ducks = alive.filter((p) => isDuckRole(p.role)).length;
-    console.log(
-      `[MANOR] ${event.type} | alive=${alive.length}(ducks=${ducks})${
-        event.summary ? ` winner=${event.summary.winner} reason=${event.summary.reason}` : ''
-      }`
-    );
-  } else if (event.type === 'kill') {
-    console.log(
-      `[MANOR] kill | ${event.killerName} -> ${event.victimName} @${event.roomName} lightsOut=${Boolean(
-        event.lightsOut
-      )} stack=${Boolean(event.isStackKill)}(${(event.stackNames || []).join(',')}) witnesses=[${(
-        event.witnessNames || []
-      ).join(',')}]`
-    );
-  } else if (event.type === 'morph_fx') {
-    console.log(`[SKILL] morph | ${event.playerId} -> disguisedAs ${event.disguisedAs}`);
-  } else if (event.type === 'inspect_fx') {
-    console.log(`[SKILL] inspect | detective=${event.detectiveId} -> ${event.targetName} hasBlood=${event.hasBlood}`);
-  } else if (event.type === 'bomb_planted') {
-    console.log(`[SKILL] bomb_planted | ${event.planterName} -> ${event.targetName}`);
-  } else if (event.type === 'bomb_passed') {
-    console.log(`[SKILL] bomb_passed | ${event.fromName} -> ${event.toName}`);
-  } else if (event.type === 'bomb_exploded') {
-    console.log(`[SKILL] bomb_exploded | victim=${event.victimName} planter=${event.planterName} @${event.roomName}`);
-  } else if (event.type === 'pelican_swallow') {
-    console.log(`[SKILL] pelican_swallow | ${event.pelicanName} ate ${event.victimName} @${event.roomName}`);
-  } else if (event.type === 'pelican_release') {
-    console.log(`[SKILL] pelican_release | ${event.pelicanName} died -> freed=[${(event.freedNames || []).join(',')}]`);
-  } else if (event.type === 'vent') {
-    console.log(
-      `[SKILL] vent | ${event.playerName || event.playerId} ${event.fromRoom || ''}->${event.toRoom || ''} witnesses=[${(
-        event.witnessNames || []
-      ).join(',')}]`
-    );
-  } else if (event.type === 'meeting_alert') {
-    console.log(
-      `[MANOR] meeting_alert | reason=${event.reason} by=${event.reporterName} victim=${event.victimName || '-'} @${event.location}`
-    );
-  } else if (event.type === 'sheriff_misfire') {
-    console.log(`[MANOR] sheriff_misfire | ${event.sheriffName} x ${event.targetName} @${event.roomName || ''}`);
-  } else if (event.type === 'meeting_speech' && event.text) {
-    console.log(`[SPEECH] ${event.speakerName}(${event.source || 'human'}): ${event.text}`);
-  } else if (event.type === 'eject_result' && event.result) {
-    const tStr = (event.result.voteTotals || []).map((v) => `${v.targetName}:${v.count}`).join(' ');
-    console.log(`[EJECT] ${event.result.title} | votes=[${tStr}]`);
-  }
-  // Server log keeps the full event; each socket only gets what that viewer may know.
-  for (const [clientId, { ws }] of clients.entries()) {
-    if (ws.readyState !== 1) continue;
-    const view = engine.filterEventFor(event, clientId);
-    if (view) ws.send(JSON.stringify({ type: 'event', event: view }));
-  }
+const roomManager = new RoomManager({
+  defaultShareHostLlm: process.env.DEFAULT_SHARE_HOST_LLM === '1'
 });
 
 const server = http.createServer(async (req, res) => {
   const reqPath = (req.url || '/').split('?')[0];
+  const ip = getClientIp(req);
+
+  if (reqPath === '/healthz' || reqPath === '/health') {
+    const stats = roomManager.getStats();
+    sendJson(res, 200, {
+      ok: true,
+      rooms: stats.rooms,
+      onlineClients: stats.onlineClients,
+      uptimeSec: Math.floor((Date.now() - SERVER_STARTED_AT) / 1000)
+    });
+    return;
+  }
+
   if (reqPath === '/api/info') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(
-      JSON.stringify({
-        urls: getLanUrls(PORT),
-        roles: ROLES,
-        colors: PLAYER_COLORS,
-        hats: PLAYER_HATS,
-        shouts: QUICK_SHOUTS
-      })
-    );
+    sendJson(res, 200, {
+      urls: getLanUrls(PORT),
+      roles: ROLES,
+      colors: PLAYER_COLORS,
+      hats: PLAYER_HATS,
+      shouts: QUICK_SHOUTS
+    });
+    return;
+  }
+
+  if (reqPath === '/api/rooms' && req.method === 'GET') {
+    sendJson(res, 200, { ok: true, rooms: roomManager.listPublicRooms() });
+    return;
+  }
+
+  if (reqPath === '/api/rooms' && req.method === 'POST') {
+    if (!allowApiRequest(ip, 'create_room', 20, 60000)) {
+      sendJson(res, 429, { ok: false, error: '建房过于频繁，请稍后再试。' });
+      return;
+    }
+    const body = await readJsonBody(req);
+    const created = roomManager.createRoom({ isPublic: body.isPublic !== false });
+    if (!created.ok) {
+      sendJson(res, 503, created);
+      return;
+    }
+    sendJson(res, 200, { ok: true, code: created.code, isPublic: created.isPublic });
     return;
   }
 
   if (reqPath === '/api/test-llm' && req.method === 'POST') {
+    if (!allowApiRequest(ip, 'llm_api', 30, 60000)) {
+      sendJson(res, 429, { ok: false, error: '请求过于频繁，请 1 分钟后再试。' });
+      return;
+    }
     const cfg = await readJsonBody(req);
     const result = await testLlmLatency(cfg);
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(result));
+    sendJson(res, 200, result);
     return;
   }
 
   if (reqPath === '/api/models' && req.method === 'POST') {
+    if (!allowApiRequest(ip, 'llm_api', 30, 60000)) {
+      sendJson(res, 429, { ok: false, error: '请求过于频繁，请 1 分钟后再试。' });
+      return;
+    }
     const cfg = await readJsonBody(req);
     const result = await fetchLlmModels(cfg);
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(result));
+    sendJson(res, 200, result);
     return;
   }
 
   if (reqPath === '/api/probe-thinking' && req.method === 'POST') {
+    if (!allowApiRequest(ip, 'llm_api', 30, 60000)) {
+      sendJson(res, 429, { ok: false, error: '请求过于频繁，请 1 分钟后再试。' });
+      return;
+    }
     const cfg = await readJsonBody(req);
     const result = await detectThinkingSupport(cfg);
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(result));
+    sendJson(res, 200, result);
     return;
   }
 
@@ -173,19 +189,35 @@ wss.on('connection', (ws, req) => {
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 32);
   const clientId = requestedSid || `p_${seq++}_${Math.random().toString(36).slice(2, 6)}`;
+  const requestedRoom = normalizeRoomCode(urlObj.searchParams.get('room') || '');
+  const createFlag = urlObj.searchParams.get('create') === '1';
+  const publicFlag = urlObj.searchParams.get('public') !== '0';
 
-  // Replace stale socket on fast reconnect
-  const prev = clients.get(clientId);
-  if (prev && prev.ws !== ws && prev.ws.readyState === 1) {
-    prev.ws.close(1000, 'reconnected');
+  let targetCode = requestedRoom;
+  if (!targetCode || (createFlag && !roomManager.getRoom(targetCode))) {
+    const created = roomManager.createRoom({ isPublic: publicFlag, code: targetCode || null });
+    if (!created.ok) {
+      ws.send(JSON.stringify({ type: 'room_error', error: created.error }));
+      ws.close(4008, 'room_limit');
+      return;
+    }
+    targetCode = created.code;
   }
 
-  clients.set(clientId, { ws, id: clientId });
-  const human = engine.registerHuman(clientId, {});
+  const joined = roomManager.joinRoom(targetCode, clientId, ws);
+  if (!joined.ok) {
+    ws.send(JSON.stringify({ type: 'room_error', error: joined.error }));
+    ws.close(4004, 'room_unavailable');
+    return;
+  }
+
+  const { room, human } = joined;
   ws.send(
     JSON.stringify({
       type: 'welcome',
       clientId,
+      roomCode: room.code,
+      isPublic: room.engine.isPublic,
       human: { name: human.name, color: human.color, hat: human.hat, persona: human.persona },
       urls: getLanUrls(PORT)
     })
@@ -198,15 +230,11 @@ wss.on('connection', (ws, req) => {
     } catch {
       return;
     }
-    engine.handleClientMessage(clientId, msg, Date.now());
+    roomManager.handleMessage(clientId, msg, Date.now());
   });
 
   ws.on('close', () => {
-    const cur = clients.get(clientId);
-    if (cur && cur.ws === ws) {
-      clients.delete(clientId);
-      engine.markHumanDisconnected(clientId, Date.now());
-    }
+    roomManager.leaveRoom(clientId, ws, Date.now());
   });
 });
 
@@ -215,15 +243,10 @@ setInterval(() => {
   const now = Date.now();
   const dt = Math.min(0.08, (now - lastTick) / 1000);
   lastTick = now;
-
-  engine.step(dt, now);
-  for (const [clientId, { ws }] of clients.entries()) {
-    if (ws.readyState !== 1) continue;
-    ws.send(JSON.stringify({ type: 'state', state: engine.getSnapshotFor(clientId, now) }));
-  }
+  roomManager.stepAll(dt, now);
 }, Math.round(1000 / TICK_RATE));
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`《AI 娘庄园 · 推理对决》服务已启动:`);
+  console.log(`《AI 娘庄园 · 推理对决》联机多房间服务已启动:`);
   for (const u of getLanUrls(PORT)) console.log(`  -> ${u}`);
 });

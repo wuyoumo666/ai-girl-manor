@@ -59,8 +59,10 @@ import {
 } from './physics.js';
 
 export class ManorGameEngine {
-  constructor(onEvent = () => {}) {
+  constructor(onEvent = () => {}, options = {}) {
     this.onEvent = onEvent;
+    this.roomCode = String(options.roomCode || '').trim().toUpperCase();
+    this.isPublic = options.isPublic !== undefined ? Boolean(options.isPublic) : true;
     this.meetingBrain = new ManorMeetingBrain();
     this.phase = 'lobby'; // 'lobby' | 'roam' | 'alert' | 'discuss' | 'vote' | 'eject' | 'ended'
     this.humans = new Map();
@@ -70,7 +72,8 @@ export class ManorGameEngine {
     this.totalPlayers = 6; // 5~8 players
     this.duckCount = 1;
     this.enableSpecialRoles = true;
-    this.shareHostLlmForBots = true; // Test mode: let host's API drive all unconfigured/bot seats; toggle off when sharing!
+    this.shareHostLlmForBots =
+      options.shareHostLlmForBots !== undefined ? Boolean(options.shareHostLlmForBots) : true; // Public online rooms pass false by default; local unit tests keep true!
 
     this.globalLlmConfig = {
       enabled: false,
@@ -349,6 +352,7 @@ export class ManorGameEngine {
     if (cfg.duckCount === 1 || cfg.duckCount === 2) this.duckCount = cfg.duckCount;
     if (typeof cfg.enableSpecialRoles === 'boolean') this.enableSpecialRoles = cfg.enableSpecialRoles;
     if (typeof cfg.shareHostLlmForBots === 'boolean') this.shareHostLlmForBots = cfg.shareHostLlmForBots;
+    if (typeof cfg.isPublic === 'boolean') this.isPublic = cfg.isPublic;
     if (cfg.globalLlmConfig) {
       const g = cfg.globalLlmConfig;
       this.globalLlmConfig = {
@@ -3016,6 +3020,8 @@ export class ManorGameEngine {
     const activeHostLlm = this.getPlayerLlmConfig(me || {});
     return {
       phase: this.phase,
+      roomCode: this.roomCode,
+      isPublic: this.isPublic,
       selfId: clientId,
       hostId: this.hostId,
       isHost: clientId === this.hostId,

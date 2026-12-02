@@ -15,7 +15,18 @@ const renderer = new ManorRenderer2D(
 const audio = new ManorAudio();
 
 const els = {
+  portal: document.getElementById('portal-screen'),
+  portalPublic: document.getElementById('portal-public'),
+  btnCreateRoom: document.getElementById('btn-create-room'),
+  portalJoinForm: document.getElementById('portal-join-form'),
+  portalRoomCode: document.getElementById('portal-room-code'),
+  portalError: document.getElementById('portal-error'),
+  btnRefreshRooms: document.getElementById('btn-refresh-rooms'),
+  portalRoomList: document.getElementById('portal-room-list'),
   lobby: document.getElementById('lobby-screen'),
+  lobbyRoomCode: document.getElementById('lobby-room-code'),
+  btnLeaveRoom: document.getElementById('btn-leave-room'),
+  toggleRoomPublic: document.getElementById('toggle-room-public'),
   hostRoleBadge: document.getElementById('host-role-badge'),
   roamHud: document.getElementById('roam-hud'),
   alertScreen: document.getElementById('alert-screen'),
@@ -152,6 +163,11 @@ const ROAM_INTENT_TAG = {
 let ws = null;
 let clientId = null;
 let latestState = null;
+let activeRoomCode = '';
+let manualLeave = false;
+let reconnectTimer = null;
+let portalRefreshTimer = null;
+let hydratedRoomCode = '';
 let myColor = PLAYER_COLORS[0].hex;
 let whisperOpen = false;
 let detailOpen = false;
@@ -265,6 +281,7 @@ function syncLobbyRules() {
       totalPlayers: Number(els.totalPlayers.value || 6),
       duckCount: Number(els.duckCount.value || 1),
       enableSpecialRoles: els.toggleSpecial.checked,
+      isPublic: els.toggleRoomPublic ? els.toggleRoomPublic.checked : true,
       shareHostLlmForBots: els.toggleShareHostLlm.checked
     }
   });
@@ -326,14 +343,148 @@ function renderPersonaPresets() {
   }
 }
 
-function connect() {
+function normalizeRoomCode(raw) {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+}
+
+function setUrlRoomCode(code) {
+  try {
+    const nextUrl = code ? `${window.location.pathname}?room=${encodeURIComponent(code)}` : window.location.pathname;
+    window.history.replaceState(null, '', nextUrl);
+  } catch {
+    // ignore history errors in sandboxed iframes
+  }
+}
+
+function showPortalError(msg) {
+  if (!els.portalError) return;
+  if (!msg) {
+    els.portalError.textContent = '';
+    els.portalError.classList.add('hidden');
+  } else {
+    els.portalError.textContent = msg;
+    els.portalError.classList.remove('hidden');
+  }
+}
+
+async function loadPublicRooms() {
+  if (!els.portalRoomList) return;
+  try {
+    const res = await fetch('/api/rooms', { cache: 'no-store' });
+    const data = await res.json();
+    const rooms = Array.isArray(data?.rooms) ? data.rooms : [];
+    if (!rooms.length) {
+      els.portalRoomList.innerHTML =
+        '<div class="portal-empty">暂无公开房间，点左侧「创建新房间」开一局，再把链接发给朋友吧！</div>';
+      return;
+    }
+    els.portalRoomList.innerHTML = rooms
+      .map((r) => {
+        const statusTxt = r.phase === 'lobby' ? '⏳ 等待开局' : '🎮 对局中';
+        return `<div class="room-row-card">
+          <div class="room-row-meta">
+            <div class="room-row-title">
+              <span class="room-code-tag">${esc(r.code)}</span>
+              <strong>${esc(r.hostName)} 的房间</strong>
+            </div>
+            <div class="room-row-sub">${statusTxt} · 真人 ${r.humansCount}/${r.totalPlayers} · ${r.duckCount}只坏鸭${r.enableSpecialRoles ? ' · 9职业' : ''}</div>
+          </div>
+          <button type="button" class="btn-pill-sm" data-join-code="${esc(r.code)}">加入</button>
+        </div>`;
+      })
+      .join('');
+  } catch {
+    els.portalRoomList.innerHTML = '<div class="portal-empty">无法读取房间列表，请点刷新重试。</div>';
+  }
+}
+
+function showPortal(errorMsg = '') {
+  els.portal?.classList.remove('hidden');
+  els.lobby.classList.add('hidden');
+  els.roamHud.classList.add('hidden');
+  els.alertScreen.classList.add('hidden');
+  els.meetingScreen.classList.add('hidden');
+  els.ejectScreen.classList.add('hidden');
+  els.summaryScreen.classList.add('hidden');
+  showPortalError(errorMsg);
+  loadPublicRooms();
+  if (!portalRefreshTimer) {
+    portalRefreshTimer = setInterval(() => {
+      if (els.portal && !els.portal.classList.contains('hidden')) loadPublicRooms();
+    }, 5000);
+  }
+}
+
+function leaveRoom(errorMsg = '') {
+  manualLeave = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (ws) {
+    try {
+      ws.close(1000, 'leave_room');
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  activeRoomCode = '';
+  hydratedRoomCode = '';
+  latestState = null;
+  lastHumansOnlineKey = '';
+  lastLobbyChatKey = '';
+  setUrlRoomCode('');
+  showPortal(errorMsg);
+}
+
+function connect(roomCode) {
+  const code = normalizeRoomCode(roomCode || activeRoomCode);
+  if (!code) {
+    showPortal();
+    return;
+  }
+  activeRoomCode = code;
+  manualLeave = false;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (ws) {
+    try {
+      ws.onclose = null;
+      ws.close(1000, 'switch_room');
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  els.portal?.classList.add('hidden');
+  els.lobby.classList.remove('hidden');
+  if (els.lobbyRoomCode) els.lobbyRoomCode.textContent = `房间码：${code}`;
+  setUrlRoomCode(code);
+
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const sid = encodeURIComponent(getSessionId());
-  ws = new WebSocket(`${proto}//${location.host}/ws?sid=${sid}`);
-  ws.onmessage = (ev) => {
+  const socket = new WebSocket(`${proto}//${location.host}/ws?sid=${sid}&room=${encodeURIComponent(code)}`);
+  ws = socket;
+  socket.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
+    if (msg.type === 'room_error') {
+      leaveRoom(msg.error || '无法加入该房间，请核对房间码。');
+      return;
+    }
     if (msg.type === 'welcome') {
       clientId = msg.clientId;
+      if (msg.roomCode) {
+        activeRoomCode = msg.roomCode;
+        setUrlRoomCode(msg.roomCode);
+        if (els.lobbyRoomCode) els.lobbyRoomCode.textContent = `房间码：${msg.roomCode}`;
+      }
       if (msg.human) {
         myColor = msg.human.color || myColor;
         renderColorPicker();
@@ -347,7 +498,10 @@ function connect() {
       updateUI(latestState);
     }
   };
-  ws.onclose = () => setTimeout(connect, 1500);
+  socket.onclose = () => {
+    if (ws !== socket || manualLeave || !activeRoomCode) return;
+    reconnectTimer = setTimeout(() => connect(activeRoomCode), 1500);
+  };
 }
 
 function isEventAudible(ev, maxDist) {
@@ -443,17 +597,24 @@ function updateLobbyUI(state) {
   const isHost = Boolean(state.isHost);
   const meHuman = state.humans.find((h) => h.id === state.selfId);
 
+  if (els.lobbyRoomCode && state.roomCode) {
+    els.lobbyRoomCode.textContent = `房间码：${state.roomCode}`;
+  }
   els.hostRoleBadge.textContent = isHost ? '👑 你是房主（可调局数并开局）' : '🎧 联机教练（等待房主开局）';
   els.hostRoleBadge.classList.toggle('is-host', isHost);
 
   els.totalPlayers.disabled = !isHost;
   els.duckCount.disabled = !isHost;
   els.toggleSpecial.disabled = !isHost;
+  if (els.toggleRoomPublic) els.toggleRoomPublic.disabled = !isHost;
   els.toggleShareHostLlm.disabled = !isHost;
-  if (!isHost) {
+  const shouldSyncFromServer = !isHost || hydratedRoomCode !== (state.roomCode || 'default');
+  if (shouldSyncFromServer) {
+    hydratedRoomCode = state.roomCode || 'default';
     els.totalPlayers.value = String(state.totalPlayers);
     els.duckCount.value = String(state.duckCount);
     els.toggleSpecial.checked = Boolean(state.enableSpecialRoles);
+    if (els.toggleRoomPublic) els.toggleRoomPublic.checked = Boolean(state.isPublic);
     els.toggleShareHostLlm.checked = Boolean(state.shareHostLlmForBots);
   }
   if (syncDuckOption() && isHost) syncLobbyRules();
@@ -1181,6 +1342,7 @@ els.totalPlayers.addEventListener('change', () => {
 });
 els.duckCount.addEventListener('change', syncLobbyRules);
 els.toggleSpecial.addEventListener('change', syncLobbyRules);
+els.toggleRoomPublic?.addEventListener('change', syncLobbyRules);
 els.toggleShareHostLlm.addEventListener('change', syncLobbyRules);
 
 // Per-player independent Universal API (DeepSeek preset)
@@ -1332,14 +1494,69 @@ els.btnTestLlm.addEventListener('click', async () => {
 });
 
 els.btnCopyLink.addEventListener('click', async () => {
-  const inviteUrl = window.location.origin + window.location.pathname;
+  const code = activeRoomCode || latestState?.roomCode || '';
+  const inviteUrl = code
+    ? `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(code)}`
+    : window.location.origin + window.location.pathname;
   try {
     await navigator.clipboard.writeText(inviteUrl);
-    els.btnCopyLink.textContent = '✅ 已复制链接';
+    els.btnCopyLink.textContent = code ? `✅ 已复制 (${code})` : '✅ 已复制链接';
   } catch {
     els.btnCopyLink.textContent = inviteUrl;
   }
-  setTimeout(() => (els.btnCopyLink.textContent = '📋 复制房间链接'), 1800);
+  setTimeout(() => (els.btnCopyLink.textContent = '📋 复制链接'), 1800);
+});
+
+els.btnLeaveRoom?.addEventListener('click', () => {
+  audio.ensure();
+  leaveRoom();
+});
+
+els.btnCreateRoom?.addEventListener('click', async () => {
+  audio.ensure();
+  els.btnCreateRoom.disabled = true;
+  showPortalError('');
+  try {
+    const res = await fetch('/api/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isPublic: els.portalPublic ? els.portalPublic.checked : true })
+    });
+    const data = await res.json();
+    if (data.ok && data.code) {
+      connect(data.code);
+    } else {
+      showPortalError(data.error || '创建房间失败，请稍后重试。');
+    }
+  } catch {
+    showPortalError('无法连接服务器，请检查网络或服务状态。');
+  } finally {
+    els.btnCreateRoom.disabled = false;
+  }
+});
+
+els.portalJoinForm?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  audio.ensure();
+  const code = normalizeRoomCode(els.portalRoomCode?.value || '');
+  if (code.length < 4) {
+    showPortalError('请输入完整的 6 位房间码。');
+    return;
+  }
+  showPortalError('');
+  connect(code);
+});
+
+els.btnRefreshRooms?.addEventListener('click', () => {
+  loadPublicRooms();
+});
+
+els.portalRoomList?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-join-code]');
+  if (!btn) return;
+  audio.ensure();
+  showPortalError('');
+  connect(btn.dataset.joinCode);
 });
 
 els.btnTts.addEventListener('click', () => {
@@ -1426,5 +1643,10 @@ function loop(now) {
   renderer.render(latestState, now);
 }
 
-connect();
+const initialRoom = normalizeRoomCode(new URLSearchParams(window.location.search).get('room') || '');
+if (initialRoom) {
+  connect(initialRoom);
+} else {
+  showPortal();
+}
 requestAnimationFrame(loop);

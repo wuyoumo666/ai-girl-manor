@@ -28,12 +28,29 @@ npm start
 ## 大模型 API 配置说明（不配 Key 也能免费玩）
 
 - **零配置直接玩**：不开启自定义大模型时，游戏内置完整本地 AI 推理与走位引擎，打开即可开局。
-- **接入大模型（强烈推荐，推理与骗术智力大幅提升）**：
-  1. 在大厅「AI 大脑」区域打开 **自定义大模型开关**；
-  2. 填写你的 **Base URL**（支持 DeepSeek 及任意 OpenAI 兼容接口）与 **API Key**；
-  3. 点击 **获取模型** 选择模型（如 `deepseek-flash` / `deepseek-chat`），并可点击 **检测思考** 选择思考深度（推荐 `low` 或 `medium`）；
-  4. 勾选 **「测试模式：用房主 API 驱动全场未配 Key 的 AI」**，即可让你自己的 Key 驱动整桌 6~8 个 AI。
-- **隐私安全**：你的 API Key 仅保存在你自己浏览器的 `localStorage` 中，不会写入代码仓库，也不会泄露给其他玩家。
+- **多人同房各自配 API（公网联机推荐）**：
+  1. 点「创建新房间」获得 **6 位房间码**，或直接点 **「📋 复制邀请链接」**（形如 `https://你的域名/?room=AB3K9P`）发给朋友；
+  2. 每个人打开链接进同一个房间，在「🧠 AI 大脑」里各自填自己的 **Base URL、模型名、API Key**（支持 DeepSeek、智谱 GLM、通义千问、OpenAI、Kimi 等任意 OpenAI 兼容接口）；
+  3. 房主「请客模式（用房主 API 驱动未配 Key 的 AI）」默认**关闭**，防止房主误替陌生人垫付费用；如果只想用一个人的 Key 跑全场测试，房主可手动开启；
+  4. 各自点「✋ 点击准备就绪」，房主点「开始 AI 娘对决」即可开战。
+- **隐私与公网安全**：
+  - API Key 仅保存在你自己浏览器的 `localStorage` 中，服务端只在内存里转发到你填的模型厂商，不落盘、绝不发送给其他玩家；
+  - 服务端默认拦截指向本机/内网的 `Base URL`（防 SSRF）；如在本地连接 Ollama 等本地模型，启动时设置环境变量 `ALLOW_PRIVATE_LLM_URL=1` 即可。
+
+---
+
+## 公网部署上线（支持 Render / Zeabur / Railway / Docker / 自有服务器）
+
+### 方式一：一键托管平台（推荐，自带 HTTPS 域名）
+- **Render**：已内置 `render.yaml`，直接连接本 GitHub 仓库选择 Blueprint 部署即可（健康检查 `/healthz`）。
+- **Zeabur / Railway / Fly.io**：直接导入本 GitHub 仓库，自动识别根目录 `Dockerfile` 构建并监听 `PORT` 环境变量（支持 WebSocket `wss://` 自动升级）。
+
+### 方式二：Docker 一键运行（自有 VPS / 阿里云 / 腾讯云）
+```bash
+docker build -t ai-girl-manor .
+docker run -d --name ai-girl-manor -p 3001:3001 --restart unless-stopped ai-girl-manor
+```
+如前面套了 Nginx / Caddy 反向代理，只需对 `/ws` 路径开启 WebSocket 升级（`Upgrade` / `Connection: upgrade`）即可。
 
 ---
 
@@ -62,7 +79,7 @@ npm start
 ## 常用开发命令
 
 ```bash
-npm test        # 运行 89 项核心逻辑与 AI 回归测试
+npm test        # 运行 98 项核心逻辑、多房间安全与 AI 回归测试
 npm run build   # 构建前端生产包到 dist/
 npm start       # 启动游戏服务端（默认端口 3001，可通过 PORT 环境变量修改）
 ```

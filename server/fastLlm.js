@@ -32,8 +32,45 @@ function resolveEffectiveEffort(cfg, url, model) {
   return 'auto';
 }
 
+function isPrivateOrLoopbackHost(hostname) {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === 'metadata.google.internal') {
+    return true;
+  }
+  if (h === '::1' || h === '0:0:0:0:0:0:0:1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) {
+    return true;
+  }
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+export function validateSafeBaseUrl(baseUrl) {
+  let url;
+  try {
+    url = new URL(String(baseUrl || '').trim());
+  } catch {
+    throw new Error('Base URL 格式不正确，请填写以 https:// 开头的完整接口地址。');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('Base URL 仅支持 https:// 或 http:// 协议。');
+  }
+  if (process.env.ALLOW_PRIVATE_LLM_URL !== '1' && isPrivateOrLoopbackHost(url.hostname)) {
+    throw new Error('安全限制：不允许将 Base URL 指向本机或内网地址，请填写公网模型厂商地址。');
+  }
+  return url;
+}
+
 function buildApiUrl(baseUrl, endpoint) {
-  const url = new URL(String(baseUrl || '').trim());
+  const url = validateSafeBaseUrl(baseUrl);
   const cleanPath = url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '').replace(/\/models$/i, '');
   url.pathname = `${cleanPath}/${endpoint.replace(/^\/+/, '')}`;
   return url;
@@ -88,7 +125,7 @@ async function requestCompletion(
   messages,
   { maxTokens, temperature, stream, signal, allowAlwaysThinkingUpgrade = true, _retried = false }
 ) {
-  const url = new URL(cfg.baseUrl.trim());
+  const url = validateSafeBaseUrl(cfg.baseUrl);
   const path = url.pathname.replace(/\/+$/, '');
   url.pathname = path.endsWith('/chat/completions') ? path : path + '/chat/completions';
   const body = { model: cfg.model.trim(), messages, max_tokens: maxTokens, temperature, stream };
@@ -325,7 +362,12 @@ export async function detectThinkingSupport(cfg) {
     return { ok: false, error: '请先填写 Base URL、模型名和 API Key' };
   }
   const model = cfg.model.trim();
-  const url = new URL(cfg.baseUrl.trim());
+  let url;
+  try {
+    url = validateSafeBaseUrl(cfg.baseUrl);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
   const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(model);
   const isQwen = url.hostname.includes('dashscope') || /^qwen/i.test(model);
   const isZhipu =

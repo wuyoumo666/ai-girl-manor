@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: ai-girl-manor
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node server/index.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production

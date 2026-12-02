@@ -2247,3 +2247,235 @@ select option {
     grid-template-columns: 1fr;
   }
 }
+
+/* ====== MULTI-ROOM ONLINE PORTAL ====== */
+#portal-screen {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 24%, rgba(36, 26, 56, 0.86), rgba(10, 8, 16, 0.94));
+  backdrop-filter: blur(10px);
+}
+
+.portal-shell {
+  width: min(880px, 96vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--glass-strong);
+  border: 1px solid var(--line-gold);
+  border-radius: 24px;
+  padding: 24px 26px;
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.portal-header {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.portal-header h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(22px, 3.2vw, 30px);
+  color: var(--gold-bright);
+  letter-spacing: 0.04em;
+}
+
+.portal-sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+  max-width: 600px;
+  line-height: 1.5;
+}
+
+.portal-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.portal-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.portal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.portal-full-btn {
+  width: 100%;
+}
+
+.portal-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.portal-divider::before,
+.portal-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.portal-join-row {
+  display: flex;
+  gap: 8px;
+}
+
+.portal-join-row input {
+  flex: 1;
+  min-width: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+  text-align: center;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: var(--gold-bright);
+  font-size: 14px;
+}
+
+.portal-join-row input::placeholder {
+  letter-spacing: 0;
+  font-weight: 400;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.portal-join-btn {
+  padding: 0 18px;
+  white-space: nowrap;
+  border-color: var(--line-gold);
+  color: var(--gold-bright);
+}
+
+.portal-error {
+  font-size: 12px;
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.34);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.portal-room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 168px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.portal-empty {
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-align: center;
+  padding: 46px 12px;
+}
+
+.room-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+}
+
+.room-row-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.room-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.room-code-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--gold-bright);
+  background: rgba(236, 200, 130, 0.14);
+  border: 1px solid var(--line-gold);
+  border-radius: 8px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.room-row-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.portal-privacy {
+  font-size: 12px;
+  color: var(--ink-soft);
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  border-radius: 12px;
+  padding: 10px 14px;
+  line-height: 1.5;
+}
+
+.room-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.room-actions-bar .btn-pill-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.api-privacy-note {
+  font-size: 11px;
+  color: var(--ink-soft);
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 10px;
+  padding: 7px 10px;
+  line-height: 1.45;
+}
+
+@media (max-width: 760px) {
+  .portal-grid {
+    grid-template-columns: 1fr;
+  }
+}

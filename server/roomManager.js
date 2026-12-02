@@ -1,0 +1,217 @@
+import { isDuckRole } from '../shared/protocol.js';
+import { ManorGameEngine } from './gameEngine.js';
+
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_LEN = 6;
+const MAX_ROOMS = 60;
+const MAX_HUMANS_PER_ROOM = 8;
+const EMPTY_LOBBY_TTL_MS = 3 * 60 * 1000;
+const EMPTY_ACTIVE_TTL_MS = 15 * 60 * 1000;
+
+export function normalizeRoomCode(raw) {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, ROOM_CODE_LEN);
+}
+
+function generateRoomCode(existing) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    let code = '';
+    for (let i = 0; i < ROOM_CODE_LEN; i++) {
+      code += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
+    }
+    if (!existing.has(code)) return code;
+  }
+  return `R${Date.now().toString(36).toUpperCase().slice(-5)}`;
+}
+
+function logRoomEvent(roomCode, engine, event) {
+  const tag = roomCode ? `[${roomCode}] ` : '';
+  if (event.type === 'match_started' || event.type === 'match_ended') {
+    const alive = engine.players.filter((p) => p.alive);
+    const ducks = alive.filter((p) => isDuckRole(p.role)).length;
+    console.log(
+      `${tag}[MANOR] ${event.type} | alive=${alive.length}(ducks=${ducks})${
+        event.summary ? ` winner=${event.summary.winner} reason=${event.summary.reason}` : ''
+      }`
+    );
+  } else if (event.type === 'kill') {
+    console.log(
+      `${tag}[MANOR] kill | ${event.killerName} -> ${event.victimName} @${event.roomName} lightsOut=${Boolean(
+        event.lightsOut
+      )} stack=${Boolean(event.isStackKill)}(${(event.stackNames || []).join(',')}) witnesses=[${(
+        event.witnessNames || []
+      ).join(',')}]`
+    );
+  } else if (event.type === 'meeting_alert') {
+    console.log(
+      `${tag}[MANOR] meeting_alert | reason=${event.reason} by=${event.reporterName} victim=${event.victimName || '-'} @${event.location}`
+    );
+  } else if (event.type === 'meeting_speech' && event.text) {
+    console.log(`${tag}[SPEECH] ${event.speakerName}(${event.source || 'human'}): ${event.text}`);
+  } else if (event.type === 'eject_result' && event.result) {
+    const tStr = (event.result.voteTotals || []).map((v) => `${v.targetName}:${v.count}`).join(' ');
+    console.log(`${tag}[EJECT] ${event.result.title} | votes=[${tStr}]`);
+  }
+}
+
+export class RoomManager {
+  constructor({ maxRooms = MAX_ROOMS, defaultShareHostLlm = false, silent = false } = {}) {
+    this.rooms = new Map(); // code -> { code, engine, clients: Map<clientId, ws>, createdAt, emptySince }
+    this.clientRoom = new Map(); // clientId -> code
+    this.maxRooms = maxRooms;
+    this.defaultShareHostLlm = defaultShareHostLlm;
+    this.silent = silent;
+  }
+
+  createRoom({ isPublic = true, code = null, now = Date.now() } = {}) {
+    this.cleanupEmptyRooms(now);
+    if (this.rooms.size >= this.maxRooms) {
+      return { ok: false, error: '当前在线房间数已达上限，请稍后再试或加入已有公开房间。' };
+    }
+    const desired = normalizeRoomCode(code);
+    const roomCode = desired.length === ROOM_CODE_LEN && !this.rooms.has(desired)
+      ? desired
+      : generateRoomCode(this.rooms);
+
+    const room = {
+      code: roomCode,
+      clients: new Map(),
+      createdAt: now,
+      emptySince: now,
+      engine: null
+    };
+    room.engine = new ManorGameEngine(
+      (event) => {
+        if (!this.silent) logRoomEvent(roomCode, room.engine, event);
+        for (const [cid, sock] of room.clients.entries()) {
+          if (sock.readyState !== 1) continue;
+          const view = room.engine.filterEventFor(event, cid);
+          if (view) sock.send(JSON.stringify({ type: 'event', event: view }));
+        }
+      },
+      {
+        roomCode,
+        isPublic: Boolean(isPublic),
+        shareHostLlmForBots: this.defaultShareHostLlm
+      }
+    );
+    this.rooms.set(roomCode, room);
+    return { ok: true, code: roomCode, isPublic: room.engine.isPublic, room };
+  }
+
+  getRoom(code) {
+    const norm = normalizeRoomCode(code);
+    return norm ? this.rooms.get(norm) || null : null;
+  }
+
+  listPublicRooms() {
+    const list = [];
+    for (const room of this.rooms.values()) {
+      const e = room.engine;
+      if (!e.isPublic) continue;
+      const connectedHumans = [...e.humans.values()].filter((h) => h.connected);
+      if (connectedHumans.length === 0) continue;
+      const host = e.hostId ? e.humans.get(e.hostId) : connectedHumans[0];
+      list.push({
+        code: room.code,
+        hostName: host?.name || '庄园房主',
+        humansCount: connectedHumans.length,
+        totalPlayers: e.totalPlayers,
+        duckCount: e.duckCount,
+        enableSpecialRoles: e.enableSpecialRoles,
+        phase: e.phase,
+        isPublic: e.isPublic
+      });
+    }
+    return list.sort((a, b) => (a.phase === 'lobby' ? -1 : 1) - (b.phase === 'lobby' ? -1 : 1) || b.humansCount - a.humansCount);
+  }
+
+  joinRoom(code, clientId, ws, { now = Date.now() } = {}) {
+    const room = this.getRoom(code);
+    if (!room) {
+      return { ok: false, error: '房间不存在或已关闭，请核对 6 位房间码或新建房间。' };
+    }
+
+    // If reconnecting to a different room, detach cleanly from previous room first
+    const prevCode = this.clientRoom.get(clientId);
+    if (prevCode && prevCode !== room.code) {
+      this.leaveRoom(clientId, null, now);
+    }
+
+    const e = room.engine;
+    const isReturning = e.humans.has(clientId);
+    const connectedCount = [...e.humans.values()].filter((h) => h.connected && h.id !== clientId).length;
+    if (!isReturning && connectedCount >= MAX_HUMANS_PER_ROOM) {
+      return { ok: false, error: `房间 ${room.code} 真人教练席位已满（最多 ${MAX_HUMANS_PER_ROOM} 人）。` };
+    }
+
+    const prevSock = room.clients.get(clientId);
+    if (prevSock && prevSock !== ws && prevSock.readyState === 1) {
+      prevSock.close(1000, 'reconnected');
+    }
+
+    room.clients.set(clientId, ws);
+    room.emptySince = 0;
+    this.clientRoom.set(clientId, room.code);
+    const human = e.registerHuman(clientId, {});
+    return { ok: true, room, human };
+  }
+
+  leaveRoom(clientId, ws = null, now = Date.now()) {
+    const code = this.clientRoom.get(clientId);
+    if (!code) return;
+    const room = this.rooms.get(code);
+    if (!room) {
+      this.clientRoom.delete(clientId);
+      return;
+    }
+    const cur = room.clients.get(clientId);
+    if (ws && cur && cur !== ws) return; // stale socket close event after fast reconnect
+    room.clients.delete(clientId);
+    this.clientRoom.delete(clientId);
+    room.engine.markHumanDisconnected(clientId, now);
+    if (room.clients.size === 0) {
+      room.emptySince = now;
+    }
+  }
+
+  handleMessage(clientId, msg, now = Date.now()) {
+    const code = this.clientRoom.get(clientId);
+    if (!code) return false;
+    const room = this.rooms.get(code);
+    if (!room) return false;
+    return room.engine.handleClientMessage(clientId, msg, now);
+  }
+
+  stepAll(dt, now = Date.now()) {
+    for (const room of this.rooms.values()) {
+      if (room.clients.size === 0 && room.engine.phase === 'lobby') continue;
+      room.engine.step(dt, now);
+      for (const [clientId, ws] of room.clients.entries()) {
+        if (ws.readyState !== 1) continue;
+        ws.send(JSON.stringify({ type: 'state', state: room.engine.getSnapshotFor(clientId, now) }));
+      }
+    }
+    this.cleanupEmptyRooms(now);
+  }
+
+  cleanupEmptyRooms(now = Date.now()) {
+    for (const [code, room] of this.rooms.entries()) {
+      if (room.clients.size > 0 || !room.emptySince) continue;
+      const ttl = room.engine.phase === 'lobby' ? EMPTY_LOBBY_TTL_MS : EMPTY_ACTIVE_TTL_MS;
+      if (now - room.emptySince >= ttl) {
+        room.engine.meetingBrain.clearPrefetch();
+        this.rooms.delete(code);
+      }
+    }
+  }
+
+  getStats() {
+    let onlineClients = 0;
+    for (const r of this.rooms.values()) onlineClients += r.clients.size;
+    return { rooms: this.rooms.size, onlineClients };
+  }
+}

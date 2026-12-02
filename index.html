@@ -9,8 +9,65 @@
   <body>
     <canvas id="game-canvas"></canvas>
 
+    <!-- ================= MULTI-ROOM ONLINE PORTAL ================= -->
+    <div id="portal-screen" class="overlay hidden">
+      <div class="portal-shell">
+        <div class="portal-header">
+          <span class="brand-chip">AI 娘庄园 · 联机大厅</span>
+          <h1>《AI 娘庄园 · 推理对决》</h1>
+          <p class="portal-sub">拉上朋友进同一个房间，各自配置自己的大模型 API，实时观战 + 绝密耳麦指挥 AI 娘推理对决</p>
+        </div>
+
+        <div class="portal-grid">
+          <div class="portal-card">
+            <div class="pane-bar">
+              <span class="pane-title">🏰 创建或加入房间</span>
+              <span class="meta-tag">6 位房间码 · 链接直进</span>
+            </div>
+
+            <div class="portal-section">
+              <label class="switch-row">
+                <input id="portal-public" class="manor-switch" type="checkbox" checked />
+                <span>公开到在线房间列表（关闭则仅凭房间码 / 链接可进）</span>
+              </label>
+              <button type="button" id="btn-create-room" class="btn-play portal-full-btn">✨ 创建新房间并进入</button>
+            </div>
+
+            <div class="portal-divider"><span>或输入房间码加入好友房间</span></div>
+
+            <form id="portal-join-form" class="portal-join-row">
+              <input
+                id="portal-room-code"
+                type="text"
+                maxlength="6"
+                autocomplete="off"
+                placeholder="输入 6 位房间码（如 AB3K9P）"
+              />
+              <button type="submit" class="btn-pill-sm portal-join-btn">加入房间</button>
+            </form>
+
+            <div id="portal-error" class="portal-error hidden"></div>
+          </div>
+
+          <div class="portal-card">
+            <div class="pane-bar">
+              <span class="pane-title">🌐 在线公开房间</span>
+              <button type="button" id="btn-refresh-rooms" class="btn-pill-sm">🔄 刷新</button>
+            </div>
+            <div id="portal-room-list" class="portal-room-list">
+              <div class="portal-empty">正在读取在线房间…</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="portal-privacy">
+          🔑 <strong>API Key 隐私保障</strong>：每位玩家的 API Key 仅保存在各自浏览器本地，对局期间只直连你填写的模型厂商，服务端不落盘、绝不发送给房主或其他玩家。
+        </div>
+      </div>
+    </div>
+
     <!-- ================= CLEAN MOBILE-STYLE HERO LOBBY ================= -->
-    <div id="lobby-screen" class="overlay">
+    <div id="lobby-screen" class="overlay hidden">
       <div class="mobile-lobby">
         <!-- Left Character Pedestal Stage -->
         <div class="hero-stage">
@@ -55,8 +112,12 @@
           <div class="tab-pane active" data-pane="room">
             <div class="pane-card">
               <div class="pane-bar">
-                <span class="pane-title">联机教练席位</span>
-                <button type="button" id="btn-copy-link" class="btn-pill-sm">📋 复制邀请链接</button>
+                <span class="pane-title">教练席位</span>
+                <div class="room-actions-bar">
+                  <span id="lobby-room-code" class="room-code-tag">房间码：------</span>
+                  <button type="button" id="btn-copy-link" class="btn-pill-sm">📋 复制链接</button>
+                  <button type="button" id="btn-leave-room" class="btn-pill-sm">🚪 换房</button>
+                </div>
               </div>
               <div id="humans-online" class="humans-list">正在连接房间…</div>
               <div class="lobby-chat-box">
@@ -98,9 +159,13 @@
                 <input id="toggle-special" class="manor-switch" type="checkbox" checked />
                 <span>开启 9 职业（警长/侦探/加拿大/变形/炸弹/呆呆鸟/鹈鹕）</span>
               </label>
+              <label class="switch-row">
+                <input id="toggle-room-public" class="manor-switch" type="checkbox" checked />
+                <span>🌐 公开到在线房间列表（关闭则仅凭房间码 / 链接可进）</span>
+              </label>
               <label class="switch-row accent">
-                <input id="toggle-share-host-llm" class="manor-switch" type="checkbox" checked />
-                <span>测试模式：用房主 API 驱动全场未配 Key 的 AI（分享时关闭）</span>
+                <input id="toggle-share-host-llm" class="manor-switch" type="checkbox" />
+                <span>请客模式：用房主 API 驱动未配 Key 的 AI（默认关闭，保护房主额度）</span>
               </label>
             </div>
           </div>
@@ -120,6 +185,7 @@
 
             <div class="pane-card">
               <div class="pane-bar"><span class="pane-title">独立大模型 API（仅存本地）</span></div>
+              <div class="api-privacy-note">🔑 Key 仅保存在你自己的浏览器本地，同房玩家各自独立调用自己的模型，互不可见、服务端不落盘。</div>
               <label class="switch-row accent">
                 <input id="my-llm-toggle" class="manor-switch" type="checkbox" />
                 <span>启用我的 OpenAI 兼容 API（预设 DeepSeek）</span>

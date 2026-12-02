@@ -56,7 +56,8 @@ import {
 } from '../server/aiMemory.js';
 import { buildTacticalOptions, interpretWhisperOrder } from '../server/aiTactical.js';
 import { ManorGameEngine } from '../server/gameEngine.js';
-import { detectThinkingSupport, fastSingleCompletion, fetchLlmModels, streamChatCompletion, testLlmLatency } from '../server/fastLlm.js';
+import { RoomManager } from '../server/roomManager.js';
+import { detectThinkingSupport, fastSingleCompletion, fetchLlmModels, streamChatCompletion, testLlmLatency, validateSafeBaseUrl } from '../server/fastLlm.js';
 
 test('Model connection test and streamed gameplay accept a pasted Bearer prefix', async t => {
   const cfg = { baseUrl: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', apiKey: '  Bearer fixture-token  ' };
@@ -3988,8 +3989,7 @@ test('Playtest round-7 bug fixes: self-face Morphling avoid says "假1号", hard
   p1.x = hall.x; p1.y = hall.y;
   morph.x = lib.x; morph.y = lib.y;
   morph.morph = { name: p1.name, color: p1.color, hat: p1.hat, expiresAt: 40000 };
-  p1.ai.lastTacticalAt = 25000;
-  p1.ai.tactical = { action: 'avoid', targetId: morph.id, expiresAt: 35000 };
+  p1.ai.tactical = { action: 'avoid', targetId: morph.id, expiresAt: 35000, lastAskedAt: 25000 };
   stepAIRoam(p1, e, 0.05, 25000);
   assert.ok(
     p1.statusText.includes(`假${p1.name}`) && !p1.statusText.endsWith(` ${p1.name}`),
@@ -4086,4 +4086,75 @@ test('Always-thinking Zhipu glm-5.3-flash: passes reasoning_effort=low, auto-upg
   const streamRes = await streamChatCompletion({ ...cfg, thinkingEffort: 'low' }, [{ role: 'user', content: 'speak' }], { maxTokens: 320 });
   assert.ok(streamRes.content.includes('我走图书馆见3号'), 'Always-thinking empty-content retry recovers cleanly with boosted low');
   assert.ok(bodies.at(-1).max_tokens > bodies.at(-2).max_tokens, 'Retry boosts max_tokens headroom');
+});
+
+test('Multi-room online manager isolates rooms & per-player APIs, enforces default-off host sharing, cleans up empty rooms, and blocks SSRF base URLs', () => {
+  // 1) SSRF guard blocks loopback / private / link-local URLs while allowing public provider HTTPS URLs
+  assert.doesNotThrow(() => validateSafeBaseUrl('https://api.deepseek.com'));
+  assert.doesNotThrow(() => validateSafeBaseUrl('https://open.bigmodel.cn/api/paas/v4'));
+  for (const bad of [
+    'http://127.0.0.1:8080/v1',
+    'http://localhost:11434/v1',
+    'http://169.254.169.254/latest/meta-data',
+    'http://192.168.1.10/v1',
+    'http://10.0.0.5/v1',
+    'http://[::1]:3000/v1',
+    'file:///etc/passwd'
+  ]) {
+    assert.throws(() => validateSafeBaseUrl(bad), /安全限制|仅支持/, `Should block unsafe Base URL: ${bad}`);
+  }
+
+  // 2) Multi-room creation, public vs private listing, and strict isolation
+  const rm = new RoomManager({ defaultShareHostLlm: false, silent: true });
+  const rA = rm.createRoom({ isPublic: true, now: 1000 });
+  const rB = rm.createRoom({ isPublic: false, now: 1000 });
+  assert.equal(rA.ok, true);
+  assert.equal(rB.ok, true);
+  assert.notEqual(rA.code, rB.code);
+  assert.equal(rA.room.engine.shareHostLlmForBots, false, 'Online rooms default shareHostLlmForBots to false');
+
+  const mkSock = () => ({ readyState: 1, sent: [], send(msg) { this.sent.push(JSON.parse(msg)); }, close() { this.readyState = 3; } });
+  const s1 = mkSock();
+  const s2 = mkSock();
+  const s3 = mkSock();
+
+  assert.equal(rm.joinRoom(rA.code, 'c1', s1, { now: 1100 }).ok, true);
+  assert.equal(rm.joinRoom(rA.code, 'c2', s2, { now: 1200 }).ok, true);
+  assert.equal(rm.joinRoom(rB.code, 'c3', s3, { now: 1300 }).ok, true);
+
+  // Public list shows rA (2 connected humans) and hides private rB!
+  const listed = rm.listPublicRooms();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].code, rA.code);
+  assert.equal(listed[0].humansCount, 2);
+
+  // Per-player independent API config inside the same room without leaking keys or sharing host key by default
+  rm.handleMessage('c1', {
+    type: 'update_human',
+    config: { name: '房主甲', llmConfig: { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-host-only' } }
+  });
+  rm.handleMessage('c2', {
+    type: 'update_human',
+    config: { name: '好友乙', llmConfig: { enabled: true, baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flashx', apiKey: 'sk-guest-only' } }
+  });
+  rm.handleMessage('c1', { type: 'start_match' }, 2000);
+  const p1 = rA.room.engine.players.find((p) => p.id === 'c1');
+  const p2 = rA.room.engine.players.find((p) => p.id === 'c2');
+  const bot = rA.room.engine.players.find((p) => p.id !== 'c1' && p.id !== 'c2');
+  assert.equal(rA.room.engine.getPlayerLlmConfig(p1)?.model, 'deepseek-flash');
+  assert.equal(rA.room.engine.getPlayerLlmConfig(p2)?.model, 'glm-5.3-flashx');
+  assert.equal(rA.room.engine.getPlayerLlmConfig(bot), null, 'Unconfigured bot does NOT consume host API when shareHostLlmForBots=false');
+
+  // Snapshot exposes roomCode/isPublic and NEVER leaks any API keys
+  const snap2 = JSON.stringify(rA.room.engine.getSnapshotFor('c2', 2100));
+  assert.ok(snap2.includes(rA.code) && !snap2.includes('sk-host-only') && !snap2.includes('sk-guest-only'));
+
+  // Room B stays unaffected in lobby
+  assert.equal(rB.room.engine.phase, 'lobby');
+
+  // Empty lobby room B is reaped after TTL
+  rm.leaveRoom('c3', s3, 3000);
+  rm.cleanupEmptyRooms(3000 + 4 * 60 * 1000);
+  assert.equal(rm.getRoom(rB.code), null, 'Empty lobby room is cleaned up after TTL');
+  assert.notEqual(rm.getRoom(rA.code), null, 'Active room A remains alive');
 });
