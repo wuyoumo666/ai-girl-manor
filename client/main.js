@@ -347,7 +347,33 @@ function saveMyLlm() {
   }
 }
 
+let syncHumanTimer = null;
+let humanDirty = false;
+
+function scheduleHumanSync(delayMs = 450) {
+  humanDirty = true;
+  saveMyLlm();
+  clearTimeout(syncHumanTimer);
+  syncHumanTimer = setTimeout(() => {
+    syncHumanTimer = null;
+    syncHuman();
+  }, delayMs);
+}
+
+function flushHumanSync(forceSendKey = false) {
+  if (!forceSendKey && !syncHumanTimer && !humanDirty) return;
+  if (syncHumanTimer) {
+    clearTimeout(syncHumanTimer);
+    syncHumanTimer = null;
+  }
+  syncHuman(forceSendKey);
+}
+
 function syncHuman(forceSendKey = false) {
+  if (syncHumanTimer) {
+    clearTimeout(syncHumanTimer);
+    syncHumanTimer = null;
+  }
   saveMyLlm();
   const skinName = getSkinByColor(myColor).name.split('·')[0] || 'AI娘';
   const keySig = `${Boolean(myLlm.enabled)}|${myLlm.baseUrl}|${myLlm.apiKey}`;
@@ -363,6 +389,7 @@ function syncHuman(forceSendKey = false) {
   }
   if (ws && ws.readyState === 1) {
     lastSyncedKeySig = keySig;
+    humanDirty = false;
     send({
       type: 'update_human',
       config: {
@@ -1539,8 +1566,10 @@ renderPersonaPresets();
 els.playerPersona.addEventListener('input', () => {
   myPersona = els.playerPersona.value.trim().slice(0, 64) || PERSONA_PRESETS[0].style;
   renderPersonaPresets();
-  syncHuman();
+  scheduleHumanSync(450);
 });
+els.playerPersona.addEventListener('change', () => flushHumanSync());
+els.playerPersona.addEventListener('blur', () => flushHumanSync());
 els.totalPlayers.addEventListener('change', () => {
   const n = Number(els.totalPlayers.value || 6);
   if (n >= 7) els.duckCount.value = '2';
@@ -1573,15 +1602,19 @@ els.myLlmToggle.addEventListener('change', () => {
 });
 els.myBaseUrl.addEventListener('input', () => {
   myLlm.baseUrl = els.myBaseUrl.value;
-  syncHuman();
+  scheduleHumanSync(500);
 });
+els.myBaseUrl.addEventListener('change', () => flushHumanSync());
+els.myBaseUrl.addEventListener('blur', () => flushHumanSync());
 els.myModel.addEventListener('input', () => {
   myLlm.model = els.myModel.value;
   if (els.myModelSelect && [...els.myModelSelect.options].some((o) => o.value === myLlm.model)) {
     els.myModelSelect.value = myLlm.model;
   }
-  syncHuman();
+  scheduleHumanSync(450);
 });
+els.myModel.addEventListener('change', () => flushHumanSync());
+els.myModel.addEventListener('blur', () => flushHumanSync());
 els.myModelSelect?.addEventListener('change', () => {
   if (!els.myModelSelect.value) return;
   myLlm.model = els.myModelSelect.value;
@@ -1592,10 +1625,15 @@ els.myThinkingEffort?.addEventListener('change', () => {
   myLlm.thinkingEffort = els.myThinkingEffort.value || 'none';
   syncHuman();
 });
+// Security + traffic hygiene: never stream partial API keys over WebSocket on every keystroke;
+// persist in local/session state while typing and sync once on change/blur or before test/ready/start.
 els.myApiKey.addEventListener('input', () => {
   myLlm.apiKey = els.myApiKey.value;
-  syncHuman();
+  humanDirty = true;
+  saveMyLlm();
 });
+els.myApiKey.addEventListener('change', () => flushHumanSync());
+els.myApiKey.addEventListener('blur', () => flushHumanSync());
 els.myRememberKey?.addEventListener('change', () => {
   rememberApiKey = Boolean(els.myRememberKey.checked);
   saveMyLlm();
@@ -1612,6 +1650,7 @@ els.btnClearKey?.addEventListener('click', () => {
 });
 
 els.btnFetchModels?.addEventListener('click', async () => {
+  flushHumanSync();
   els.btnFetchModels.disabled = true;
   els.llmTestStatus.textContent = '⏳ 正在向接口拉取可用模型列表…';
   els.llmTestStatus.style.color = '#fcd34d';
@@ -1650,6 +1689,7 @@ els.btnFetchModels?.addEventListener('click', async () => {
 });
 
 els.btnProbeThinking?.addEventListener('click', async () => {
+  flushHumanSync();
   els.btnProbeThinking.disabled = true;
   els.llmTestStatus.textContent = '⏳ 正在探测当前模型是否支持思考深度…';
   els.llmTestStatus.style.color = '#fcd34d';
@@ -1698,6 +1738,7 @@ for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
 }
 
 els.btnTestLlm.addEventListener('click', async () => {
+  flushHumanSync();
   els.btnTestLlm.disabled = true;
   els.llmTestStatus.textContent = `⏳ 正在等模型回复，最多 ${MODEL_TEST_TIMEOUT_MS / 1000} 秒…`;
   els.llmTestStatus.style.color = '#fcd34d';
@@ -1748,21 +1789,18 @@ els.btnSumCopy?.addEventListener('click', async () => {
 
 if (els.coachNickname) {
   els.coachNickname.value = myNickname;
-  let nickTimer = null;
-  const commitNickname = () => {
+  const syncNick = (immediate = false) => {
     const next = els.coachNickname.value.trim().slice(0, 12);
-    if (next === myNickname) return;
-    myNickname = next;
-    syncHuman();
+    if (next !== myNickname) {
+      myNickname = next;
+      humanDirty = true;
+    }
+    if (immediate) flushHumanSync();
+    else if (humanDirty) scheduleHumanSync(350);
   };
-  els.coachNickname.addEventListener('input', () => {
-    clearTimeout(nickTimer);
-    nickTimer = setTimeout(commitNickname, 260);
-  });
-  els.coachNickname.addEventListener('change', () => {
-    clearTimeout(nickTimer);
-    commitNickname();
-  });
+  els.coachNickname.addEventListener('input', () => syncNick(false));
+  els.coachNickname.addEventListener('change', () => syncNick(true));
+  els.coachNickname.addEventListener('blur', () => syncNick(true));
 }
 
 els.btnLeaveRoom?.addEventListener('click', () => {
@@ -1834,11 +1872,12 @@ els.lobbyChatForm.addEventListener('submit', (e) => {
 
 els.btnReady.addEventListener('click', () => {
   audio.ensure();
+  flushHumanSync();
   send({ type: 'toggle_ready' });
 });
 els.btnStart.addEventListener('click', () => {
   audio.ensure();
-  syncHuman();
+  flushHumanSync();
   syncLobbyRules();
   send({ type: 'start_match' });
 });
