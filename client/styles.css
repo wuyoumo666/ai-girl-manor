@@ -326,12 +326,12 @@ select option {
 
 .avatar-pedestal {
   position: relative;
-  width: 204px;
-  height: 204px;
+  width: 224px;
+  height: 224px;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .pedestal-glow {
@@ -344,8 +344,9 @@ select option {
 
 .avatar-preview {
   position: relative;
-  width: 196px;
-  height: 196px;
+  width: auto;
+  height: 218px;
+  max-width: 218px;
   object-fit: contain;
   filter: drop-shadow(0 14px 20px rgba(0, 0, 0, 0.55));
   animation: gentleFloat 3s ease-in-out infinite;
@@ -1412,7 +1413,8 @@ select option {
   width: 96px;
   height: 96px;
   border-radius: 50%;
-  object-fit: contain;
+  object-fit: cover;
+  object-position: center 8%;
   background: radial-gradient(circle, rgba(255, 255, 255, 0.18), rgba(15, 10, 20, 0.85));
   border: 3px solid var(--gold);
   box-shadow: 0 0 28px rgba(0, 0, 0, 0.6);
@@ -2041,12 +2043,13 @@ select option {
 }
 
 .winner-face img {
-  width: 76px;
-  height: 76px;
-  border-radius: 50%;
+  width: 82px;
+  height: 118px;
+  padding: 4px;
+  border-radius: 16px;
   object-fit: contain;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.16), rgba(15, 10, 20, 0.8));
-  border: 2.5px solid var(--c, var(--gold));
+  background: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.14), rgba(15, 10, 20, 0.88));
+  border: 2px solid var(--c, var(--gold));
 }
 
 .winner-face.fallen img {
@@ -2054,8 +2057,8 @@ select option {
 }
 
 .winner-face.mvp img {
-  width: 96px;
-  height: 96px;
+  width: 102px;
+  height: 146px;
   border-color: var(--gold);
   box-shadow: 0 0 26px rgba(236, 200, 130, 0.5);
 }
@@ -3158,12 +3161,12 @@ select option {
     font-size: 12.5px;
   }
   .winner-face img {
-    width: 58px;
-    height: 58px;
+    width: 64px;
+    height: 92px;
   }
   .winner-face.mvp img {
-    width: 74px;
-    height: 74px;
+    width: 80px;
+    height: 114px;
   }
   .sum-roster {
     grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));

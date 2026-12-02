@@ -51,7 +51,7 @@ export const PLAYER_COLORS = [
   { hex: '#e2e8f0', id: 'gpt', name: 'GPT·白龙娘', tag: '白发龙角双翼 · 初代白龙王' },
   { hex: '#a855f7', id: 'gemini', name: 'Gemini·星空猫娘', tag: '异瞳猫耳猫尾 · 璀璨四角星' },
   { hex: '#c7d2fe', id: 'kimi', name: 'Kimi·月光棱镜娘', tag: '银发乐谱礼裙 · 长笛三棱镜' },
-  { hex: '#64748b', id: 'glm', name: '智谱GLM·小Z娘', tag: '黑发哥特女仆 · 手抱 Z 典籍' },
+  { hex: '#64748b', id: 'glm', name: '智谱GLM·小Z娘', tag: '黑发狐耳哥特女仆 · 手抱 Z 典籍' },
   { hex: '#6366f1', id: 'qwen', name: '千问·青花大小姐', tag: '蓝紫长辫折扇 · 青花瓷提包' },
   { hex: '#facc15', id: 'grok', name: 'Grok·吸血鬼战斧', tag: '金发双马尾 · 巨型 X 战斧' }
 ];

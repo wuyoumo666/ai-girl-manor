@@ -26,6 +26,11 @@ export function getCharacterUrl(hexColor) {
   return `/assets/ai_${skin.id}.png`;
 }
 
+export function getBigPortraitUrl(hexColor) {
+  const skin = getSkinByColor(hexColor);
+  return `/assets/ai_big_${skin.id}.png`;
+}
+
 export class ManorAssets {
   constructor(onLoaded = () => {}) {
     this.images = new Map();

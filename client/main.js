@@ -1,5 +1,5 @@
 import { isDuckRole, KILL_SOUND_RANGE, MODEL_TEST_TIMEOUT_MS, PERSONA_PRESETS, PLAYER_COLORS } from '../shared/protocol.js';
-import { getCharacterUrl, getSkinByColor } from './assets.js';
+import { getBigPortraitUrl, getCharacterUrl, getSkinByColor } from './assets.js';
 import { ManorAudio } from './audio.js';
 import { ManorRenderer2D } from './renderer2d.js';
 
@@ -440,7 +440,7 @@ function esc(s) {
 
 function renderColorPicker() {
   const skin = getSkinByColor(myColor);
-  if (els.avatarPreviewImg) els.avatarPreviewImg.src = getCharacterUrl(myColor);
+  if (els.avatarPreviewImg) els.avatarPreviewImg.src = getBigPortraitUrl(myColor);
   if (els.avatarPreviewName) els.avatarPreviewName.textContent = skin.name;
   if (els.avatarPreviewTag) els.avatarPreviewTag.textContent = skin.tag || '';
 
@@ -856,7 +856,7 @@ function renderAlertReporter(m) {
   const show = Boolean(m?.reporterColor);
   els.alertReporter.classList.toggle('hidden', !show);
   if (show) {
-    els.alertReporter.src = getCharacterUrl(m.reporterColor);
+    els.alertReporter.src = getBigPortraitUrl(m.reporterColor);
     els.alertReporter.style.borderColor = m.reporterColor;
   }
 }
@@ -881,7 +881,7 @@ function renderEject(r) {
   // Re-adding the node restarts the "pushed out the door" CSS animation every ejection
   els.ejectDoor.classList.add('hidden');
   if (showDoor) {
-    els.ejectPortrait.src = getCharacterUrl(r.victimColor);
+    els.ejectPortrait.src = getBigPortraitUrl(r.victimColor);
     void els.ejectDoor.offsetWidth;
     els.ejectDoor.classList.remove('hidden');
   }
@@ -1454,7 +1454,7 @@ function renderWinnersRow(winners, mvp) {
       const isMvp = p === mvp;
       return `<div class="winner-face ${isMvp ? 'mvp' : ''} ${p.alive ? '' : 'fallen'}" style="--c:${p.color}">
         ${isMvp ? `<em class="mvp-tag">🏆 MVP · ${esc(mvpReason(p))}</em>` : ''}
-        <img src="${getCharacterUrl(p.color)}" alt="" />
+        <img src="${getBigPortraitUrl(p.color)}" alt="" />
         <span>${esc(p.name)}</span>
       </div>`;
     })
@@ -1689,6 +1689,10 @@ for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
     myLlm.model = btn.dataset.model;
     els.myBaseUrl.value = myLlm.baseUrl;
     els.myModel.value = myLlm.model;
+    if (btn.dataset.thinking) {
+      myLlm.thinkingEffort = btn.dataset.thinking;
+      if (els.myThinkingEffort) els.myThinkingEffort.value = myLlm.thinkingEffort;
+    }
     syncHuman();
   });
 }
