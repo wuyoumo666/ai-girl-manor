@@ -171,13 +171,37 @@ const server = http.createServer(async (req, res) => {
   }
   const safe = reqPath === '/' ? '/index.html' : reqPath;
   const full = path.resolve(DIST_DIR, '.' + safe);
-  if (!full.startsWith(DIST_DIR) || !fs.existsSync(full)) {
+  const rel = path.relative(DIST_DIR, full);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
     res.writeHead(404);
     res.end('Not found');
     return;
   }
+  let stat;
+  try {
+    stat = fs.statSync(full);
+  } catch {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
+  }
+  if (!stat.isFile()) {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
+  }
+  const stream = fs.createReadStream(full);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('File read error');
+    } else {
+      res.destroy();
+    }
+  });
+  res.on('close', () => stream.destroy());
   res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
-  fs.createReadStream(full).pipe(res);
+  stream.pipe(res);
 });
 
 const wss = new WebSocketServer({ server, path: '/ws' });

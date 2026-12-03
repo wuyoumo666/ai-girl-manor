@@ -6,12 +6,14 @@ import {
   ROAM_CHAT_RANGE,
   ROLES
 } from '../shared/protocol.js';
+import { getPersonaTraits } from './aiMemory.js';
 import { fastSingleCompletion, hasValidLlmConfig } from './fastLlm.js';
 import { canPlayerSeePoint, dist2D } from './physics.js';
 
 export const ROAM_INTERACTION_BADGES = {
   buddy_up: '🤝抱团',
   escort_task: '🛡️放风',
+  wait_at_door: '🚪守门',
   check_alibi: '🔎对账',
   warn_suspect: '⚠️提醒',
   watch_cams: '📺监控',
@@ -338,11 +340,18 @@ export function buildRoamInteractionOptions(player, target, roomName, engine, no
   if (player.doingTaskId || target.doingTaskId) {
     opts.push({
       intent: 'escort_task',
-      label: '互相放风看任务',
+      label: '你做任务，我放风',
       hint: player.doingTaskId ? `请${targetName}在门口替你放风` : `主动替正在做任务的${targetName}看门放风`,
       sample: player.doingTaskId
-        ? `${targetName}帮我看下门口，做完一起走。`
-        : `${targetName}安心做任务，我站门口帮你放风。`
+        ? `${targetName}你帮我放风，我做完这步任务一起走。`
+        : `${targetName}你做任务，我在门口替你放风！`
+    });
+  } else if (sus < 20 && nextTask && nextTask.roomName === roomName) {
+    opts.push({
+      intent: 'wait_at_door',
+      label: '在门口等我',
+      hint: `请${targetName}在${roomName}门口稍等，自己快速清完任务一起走`,
+      sample: `${targetName}你在门口等我一下，我清完这里就出来！`
     });
   }
 
@@ -446,7 +455,7 @@ function pickLocalInitiation(player, target, roomName, engine, now = Date.now())
   return pickOne(pool);
 }
 
-function buildReplyOptions(player, incoming, roomName, engine) {
+export function buildReplyOptions(player, incoming, roomName, engine) {
   const from = incoming.fromName;
   const role = player.role;
   const sus = player.suspectScores.get(from) || 0;
@@ -497,8 +506,23 @@ function buildReplyOptions(player, incoming, roomName, engine) {
       { stance: 'refuse', label: '怀疑有诈拒绝同行', sample: `等等${from}，我先看看情况再去。` }
     );
   } else {
-    // buddy_up / escort_task / watch_cams / split_search / lure_isolate / power_team
-    if (sus >= 25 || (incoming.intent === 'lure_isolate' && Math.random() < 0.65)) {
+    // buddy_up / escort_task / wait_at_door / watch_cams / split_search / lure_isolate / power_team
+    const partnerObj = engine.players?.find((p) => p.name === from) || null;
+    const relScore = player.ai?.relationScores?.get(from) || 0;
+    const partnerCred = partnerObj?.ai?.credibility || 0;
+    const traits = getPersonaTraits(player);
+    const distrustByHistory = relScore <= -15 || partnerCred <= -20;
+
+    if (distrustByHistory) {
+      opts.push({
+        stance: 'refuse',
+        label: '因上轮芥蒂/失信婉拒同行',
+        sample:
+          partnerCred <= -20
+            ? `先不了${from}，你之前说话不太靠谱，我先自己走。`
+            : `先不了${from}，上轮你还怀疑过我，咱先各走各的吧。`
+      });
+    } else if (sus >= 25 || (incoming.intent === 'lure_isolate' && (traits.cautious || Math.random() < 0.65))) {
       opts.push({
         stance: 'refuse',
         label: '保持警惕婉拒',
@@ -507,7 +531,16 @@ function buildReplyOptions(player, incoming, roomName, engine) {
     }
     opts.push({
       stance: 'agree',
-      label: incoming.intent === 'watch_cams' ? '同意一起看监控' : incoming.intent === 'split_search' ? '同意分工查房' : '欣然同意抱团',
+      label:
+        incoming.intent === 'watch_cams'
+          ? '同意一起看监控'
+          : incoming.intent === 'split_search'
+            ? '同意分工查房'
+            : incoming.intent === 'wait_at_door'
+              ? '答应在门口等搭档'
+              : incoming.intent === 'escort_task'
+                ? '答应替搭档放风'
+                : '欣然同意抱团',
       sample:
         incoming.intent === 'power_team' || (incoming.intent === 'power' && engine.lightsOut)
           ? `好，${from}带路，一起去配电室修灯！`
@@ -515,9 +548,11 @@ function buildReplyOptions(player, incoming, roomName, engine) {
             ? `走${from}，去壁炉书房盯监控！`
             : incoming.intent === 'split_search'
               ? `行${from}，分头查，发现异常马上报！`
-              : incoming.intent === 'escort_task'
-                ? `没问题${from}，放心，我帮你放风！`
-                : `好啊${from}，咱俩抱团互证！`
+              : incoming.intent === 'wait_at_door'
+                ? `行${from}，你快进去吧，我在门口等你！`
+                : incoming.intent === 'escort_task'
+                  ? `没问题${from}，你做任务，我在门口放风！`
+                  : `好啊${from}，咱俩抱团互证！`
     });
     if (opts.length < 2) {
       opts.push({ stance: 'refuse', label: '先清手头任务暂不同行', sample: `先不了${from}，我清完这步任务再汇合。` });
@@ -572,13 +607,21 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
   const mentionedRoom = ROOMS.find((r) => text.includes(r.name) || text.includes(r.name.slice(-2)));
   const speakerName = engine.getDisplayedIdentity(player, now).name;
   const partnerName = partner ? engine.getDisplayedIdentity(partner, now).name : '';
-  const wantsBuddy = /一起|顺路|结伴|跟你|搭伙|放风|贴着走|走一段|抱团|互保|互证|照应|护着/.test(text);
+  const wantsBuddy = /一起|顺路|结伴|跟你|搭伙|放风|贴着走|走一段|抱团|互保|互证|照应|护着|门口等/.test(text);
   const agreedToWalk = incoming && partner?.alive && !isRefusal &&
-    (wantsBuddy || ['buddy_up', 'escort_task', 'team', 'vouch', 'lure_isolate'].includes(incoming.intent));
+    (wantsBuddy || ['buddy_up', 'escort_task', 'wait_at_door', 'power_team', 'team', 'vouch', 'lure_isolate'].includes(incoming.intent));
   if (agreedToWalk) {
     const room = getRoomAt(player.x, player.y).name;
-    player.addClue(`在${room}与${partnerName}约定抱团同行`, partnerName, 0, now);
-    partner.addClue(`在${room}与${speakerName}约定抱团同行`, speakerName, 0, now);
+    // Record oral agreement honestly (score 0: oral promise alone does NOT verify staying together!)
+    player.addClue(`在${room}与${partnerName}约定抱团同行（口头约定）`, partnerName, 0, now);
+    partner.addClue(`在${room}与${speakerName}约定抱团同行（口头约定）`, speakerName, 0, now);
+    if (incoming.intent === 'wait_at_door' || /门口等/.test(text)) {
+      engine.createCommitment?.(partner, player, 'wait_at_door', room, now);
+    } else if (incoming.intent === 'escort_task' || /放风/.test(text)) {
+      engine.createCommitment?.(partner, player, 'escort_task', room, now);
+    } else if (incoming.intent === 'power_team' || (engine.lightsOut && /修灯|修电|配电/.test(text))) {
+      engine.createCommitment?.(partner, player, 'fix_power_together', room, now);
+    }
   }
   if (partner?.alive) {
     // Alibi sharing: record what room `player` just claimed coming from into `partner`'s clue log!

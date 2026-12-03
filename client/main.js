@@ -1,9 +1,12 @@
+import { ROOMS, WORLD_H, WORLD_W } from '../shared/manorMap.js';
 import {
   createDefaultEnabledRoles,
   isDuckRole,
   KILL_SOUND_RANGE,
+  LIGHTS_VISION_RADIUS,
   LOBBY_PRESETS,
   MODEL_TEST_TIMEOUT_MS,
+  NORMAL_VISION_RADIUS,
   PERSONA_PRESETS,
   PLAYER_COLORS,
   SPECIAL_ROLE_IDS
@@ -14,6 +17,8 @@ import { ManorRenderer2D } from './renderer2d.js';
 
 const STORAGE_LLM = 'manor_goose_duck_my_llm_v2';
 const STORAGE_SESSION_KEY = 'manor_goose_duck_session_key_v1';
+const STORAGE_SESSION_PROVIDER_KEYS = 'manor_goose_duck_session_provider_keys_v1';
+const STORAGE_SAVED_PROVIDER_KEYS = 'manor_goose_duck_saved_provider_keys_v1';
 const STORAGE_REMEMBER_KEY = 'manor_goose_duck_remember_key_v1';
 const STORAGE_PERSONA = 'manor_goose_duck_persona_v2';
 const STORAGE_NICKNAME = 'manor_goose_duck_nick_v1';
@@ -105,6 +110,32 @@ const els = {
   roamWhisperInput: document.getElementById('roam-whisper-input'),
   roamWhisperBtn: document.getElementById('roam-whisper-btn'),
   godHint: document.getElementById('god-hint'),
+  guessWaitingBanner: document.getElementById('guess-waiting-banner'),
+  btnGuessReveal: document.getElementById('btn-guess-reveal'),
+  elimChoiceModal: document.getElementById('elim-choice-modal'),
+  btnElimGuess: document.getElementById('btn-elim-guess'),
+  btnElimReveal: document.getElementById('btn-elim-reveal'),
+  btnMeetReveal: document.getElementById('btn-meet-reveal'),
+  btnCoachReplay: document.getElementById('btn-coach-replay'),
+  coachReplayDrawer: document.getElementById('coach-replay-drawer'),
+  coachReplayCanvas: document.getElementById('coach-replay-canvas'),
+  replayCaption: document.getElementById('replay-caption'),
+  replayFramesList: document.getElementById('replay-frames-list'),
+  btnReplayClose: document.getElementById('btn-replay-close'),
+  btnReplayPrev: document.getElementById('btn-replay-prev'),
+  btnReplayPlay: document.getElementById('btn-replay-play'),
+  btnReplayNext: document.getElementById('btn-replay-next'),
+  sumSwingsSec: document.getElementById('sum-swings-sec'),
+  sumSwings: document.getElementById('sum-swings'),
+  factCheckPanel: document.getElementById('fact-check-panel'),
+  spectatorBar: document.getElementById('spectator-bar'),
+  specDirectorStatus: document.getElementById('spec-director-status'),
+  specSeatPills: document.getElementById('spec-seat-pills'),
+  specSplitPrompt: document.getElementById('spec-split-prompt'),
+  specSplitText: document.getElementById('spec-split-text'),
+  btnSplitA: document.getElementById('btn-split-a'),
+  btnSplitB: document.getElementById('btn-split-b'),
+  btnSplitBoth: document.getElementById('btn-split-both'),
   btnTts: document.getElementById('btn-tts'),
   btnMute: document.getElementById('btn-mute'),
   btnLobby: document.getElementById('btn-lobby'),
@@ -269,6 +300,50 @@ function loadRememberKeyPref() {
 
 let rememberApiKey = loadRememberKeyPref();
 let lastSyncedKeySig = '';
+let lastProviderKey = '';
+
+function normalizeProviderKey(url) {
+  return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function readProviderKeyMap() {
+  const merged = {};
+  try {
+    if (rememberApiKey) {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_SAVED_PROVIDER_KEYS) || '{}');
+      if (saved && typeof saved === 'object') Object.assign(merged, saved);
+    }
+    const sess = JSON.parse(sessionStorage.getItem(STORAGE_SESSION_PROVIDER_KEYS) || '{}');
+    if (sess && typeof sess === 'object') Object.assign(merged, sess);
+  } catch {
+    // ignore
+  }
+  return merged;
+}
+
+let providerKeyMap = readProviderKeyMap();
+
+function persistProviderKeyMap() {
+  try {
+    const clean = {};
+    for (const [k, v] of Object.entries(providerKeyMap)) {
+      if (k && typeof v === 'string' && v.trim()) clean[k] = v.trim();
+    }
+    providerKeyMap = clean;
+    if (Object.keys(clean).length) {
+      sessionStorage.setItem(STORAGE_SESSION_PROVIDER_KEYS, JSON.stringify(clean));
+    } else {
+      sessionStorage.removeItem(STORAGE_SESSION_PROVIDER_KEYS);
+    }
+    if (rememberApiKey && Object.keys(clean).length) {
+      localStorage.setItem(STORAGE_SAVED_PROVIDER_KEYS, JSON.stringify(clean));
+    } else {
+      localStorage.removeItem(STORAGE_SAVED_PROVIDER_KEYS);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function loadMyLlm() {
   const base = {
@@ -303,8 +378,16 @@ function loadMyLlm() {
         );
       }
     }
+    const pKey = normalizeProviderKey(base.baseUrl);
+    const mappedKey = providerKeyMap[pKey];
     const sessKey = sessionStorage.getItem(STORAGE_SESSION_KEY);
-    if (sessKey) base.apiKey = sessKey;
+    if (mappedKey) base.apiKey = mappedKey;
+    else if (sessKey) base.apiKey = sessKey;
+    if (pKey && base.apiKey) {
+      providerKeyMap[pKey] = base.apiKey;
+      persistProviderKeyMap();
+    }
+    lastProviderKey = pKey;
   } catch {
     // ignore
   }
@@ -349,6 +432,12 @@ function loadMyPersona() {
 
 function saveMyLlm() {
   try {
+    const pKey = normalizeProviderKey(myLlm.baseUrl);
+    if (pKey) {
+      if (String(myLlm.apiKey || '').trim()) providerKeyMap[pKey] = String(myLlm.apiKey).trim();
+      else delete providerKeyMap[pKey];
+    }
+    persistProviderKeyMap();
     const safePrefs = {
       enabled: Boolean(myLlm.enabled),
       baseUrl: myLlm.baseUrl,
@@ -369,6 +458,43 @@ function saveMyLlm() {
   } catch {
     // ignore
   }
+}
+
+function switchProviderBaseUrl(nextBaseUrl, { nextModel, nextThinking, syncNow = false } = {}) {
+  const prevKey = lastProviderKey || normalizeProviderKey(myLlm.baseUrl);
+  if (prevKey && String(myLlm.apiKey || '').trim()) {
+    providerKeyMap[prevKey] = String(myLlm.apiKey).trim();
+  }
+  const nextUrlStr = String(nextBaseUrl || '');
+  const nextKey = normalizeProviderKey(nextUrlStr);
+  const providerChanged = Boolean(prevKey && nextKey !== prevKey);
+  myLlm.baseUrl = nextUrlStr;
+  if (nextModel !== undefined) {
+    myLlm.model = nextModel;
+    if (els.myModel) els.myModel.value = nextModel;
+  }
+  if (nextThinking) {
+    myLlm.thinkingEffort = nextThinking;
+    if (els.myThinkingEffort) els.myThinkingEffort.value = nextThinking;
+  }
+  if (providerChanged) {
+    // Security: NEVER carry an old provider's API Key onto a different Base URL!
+    const restored = (nextKey && providerKeyMap[nextKey]) || '';
+    myLlm.apiKey = restored;
+    if (els.myApiKey) els.myApiKey.value = restored;
+    lastProviderKey = nextKey;
+    if (!restored && els.llmTestStatus) {
+      els.llmTestStatus.textContent = '🔒 已切换模型服务商并清空旧 Key，请填入新服务商的 API Key';
+      els.llmTestStatus.style.color = '#fcd34d';
+    }
+  } else if (nextKey) {
+    lastProviderKey = nextKey;
+  }
+  if (els.myBaseUrl && els.myBaseUrl.value !== nextUrlStr) {
+    els.myBaseUrl.value = nextUrlStr;
+  }
+  if (syncNow) syncHuman(providerChanged);
+  else scheduleHumanSync(500);
 }
 
 let syncHumanTimer = null;
@@ -749,6 +875,9 @@ function handleEvent(ev) {
     lastSuspectGridKey = '';
     lastEjectKey = '';
     spokenIds.clear();
+    whisperOpen = false;
+    els.whisperPopover?.classList.add('hidden');
+    if (els.meetWhisperInput) els.meetWhisperInput.value = '';
     els.transcriptList.innerHTML = '';
     els.liveSpeechBox.classList.add('hidden');
     els.alertIcon.textContent = ev.reason === 'body' ? '⚡' : '🔔';
@@ -819,6 +948,10 @@ function handleEvent(ev) {
     audio.playVoteStamp();
   } else if (ev.type === 'roam_resumed' || ev.type === 'match_ended') {
     audio.stopSpeech();
+    whisperOpen = false;
+    els.whisperPopover?.classList.add('hidden');
+    if (els.roamWhisperInput) els.roamWhisperInput.value = '';
+    if (els.meetWhisperInput) els.meetWhisperInput.value = '';
   }
 }
 
@@ -935,9 +1068,17 @@ function updateUI(state) {
   els.meetingScreen.classList.toggle('hidden', state.phase !== 'discuss' && state.phase !== 'vote');
   els.ejectScreen.classList.toggle('hidden', state.phase !== 'eject');
   els.summaryScreen.classList.toggle('hidden', state.phase !== 'ended');
+  const showElimChoice = Boolean(
+    state.elimChoicePending && state.phase !== 'lobby' && state.phase !== 'ended' && state.phase !== 'alert'
+  );
+  els.elimChoiceModal?.classList.toggle('hidden', !showElimChoice);
 
   if (state.phase === 'lobby') {
     if (suspectNotes.size) suspectNotes.clear();
+    if (els.roamWhisperInput) els.roamWhisperInput.value = '';
+    if (els.meetWhisperInput) els.meetWhisperInput.value = '';
+    whisperOpen = false;
+    els.whisperPopover?.classList.add('hidden');
     updateLobbyUI(state);
     return;
   }
@@ -964,6 +1105,8 @@ function updateUI(state) {
     if (state.summary.endedAt !== lastSummaryAt) {
       lastSummaryAt = state.summary.endedAt;
       suspectNotes.clear();
+      const card = els.summaryScreen?.querySelector('.summary-card');
+      if (card) card.scrollTop = 0;
       renderSummary(state.summary);
     }
   }
@@ -1156,7 +1299,15 @@ function updateRoamHud(state) {
 
   const me = state.me;
   const selfEntity = state.players.find((p) => p.id === state.selfId);
-  els.godHint.classList.toggle('hidden', !state.omniscient);
+  const viewerMode = state.viewerMode || (state.omniscient ? 'spectator' : 'coach');
+  els.godHint.classList.toggle('hidden', viewerMode !== 'spectator' || specMode !== 'free');
+  els.spectatorBar?.classList.toggle('hidden', viewerMode !== 'spectator');
+  if (viewerMode !== 'spectator') {
+    els.specSplitPrompt?.classList.add('hidden');
+  } else {
+    renderSpectatorSeatPills(state);
+  }
+  els.guessWaitingBanner?.classList.toggle('hidden', !(viewerMode === 'guess' && !state.elimChoicePending));
   updateWhisperWidgets(me);
 
   const chats = state.roamChats || [];
@@ -1206,7 +1357,9 @@ function updateRoamHud(state) {
       ? me.swallowedBy
         ? `🦅 困在鹈鹕（${me.swallowedByName || ''}）肚中，等待救援…`
         : me.statusText || '🧭 AI 正在自主探索庄园…'
-      : '👻 你的 AI 已遇害，现在可以自由平移全图吃瓜！';
+      : viewerMode === 'guess'
+        ? '🕵️ 已淘汰 · 悬念观猜中（可随时揭晓身份转观战）'
+        : '👁️ 已揭晓全场身份 · 自由观战中';
     els.hudAiThought.textContent = me.thought ? me.thought : '💭 正在观察周围动静…';
     els.hudAiPlaybook.textContent = me.playbookHint ? `🎭 ${me.playbookHint}` : '';
 
@@ -1234,8 +1387,144 @@ function updateRoamHud(state) {
   }
 }
 
+let coachReplayFrames = [];
+let coachReplayIdx = 0;
+let coachReplayTimer = null;
+let coachReplayOpen = false;
+let lastCoachReplayKey = '';
+
+function stopCoachReplayPlay() {
+  if (coachReplayTimer) {
+    clearInterval(coachReplayTimer);
+    coachReplayTimer = null;
+  }
+  if (els.btnReplayPlay) els.btnReplayPlay.textContent = '▶ 播放';
+}
+
+function renderCoachReplayFrame() {
+  const frame = coachReplayFrames[coachReplayIdx];
+  if (!frame || !els.coachReplayCanvas) return;
+  const ctx = els.coachReplayCanvas.getContext('2d');
+  const cw = els.coachReplayCanvas.width;
+  const ch = els.coachReplayCanvas.height;
+  const sx = cw / WORLD_W;
+  const sy = ch / WORLD_H;
+
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.fillStyle = frame.lightsOut ? '#05040a' : '#110d1b';
+  ctx.fillRect(0, 0, cw, ch);
+
+  // Draw manor rooms
+  for (const r of ROOMS) {
+    ctx.fillStyle = frame.lightsOut ? 'rgba(30,27,46,0.35)' : 'rgba(56,48,84,0.45)';
+    ctx.fillRect(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
+    ctx.fillStyle = 'rgba(203,213,225,0.55)';
+    ctx.font = '8px sans-serif';
+    ctx.fillText(r.name.slice(-3), r.x * sx + 3, r.y * sy + 10);
+  }
+
+  // Draw closed doors
+  for (const d of frame.closedDoors || []) {
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(d.x * sx, d.y * sy, Math.max(3, d.w * sx), Math.max(3, d.h * sy));
+  }
+
+  // Draw coach AI's exact vision radius circle (preserving lights-out shrinkage)
+  const visRad = (frame.lightsOut ? LIGHTS_VISION_RADIUS : NORMAL_VISION_RADIUS) * ((sx + sy) / 2);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(frame.myX * sx, frame.myY * sy, visRad, 0, Math.PI * 2);
+  ctx.fillStyle = frame.lightsOut ? 'rgba(251,191,36,0.12)' : 'rgba(56,189,248,0.14)';
+  ctx.fill();
+  ctx.strokeStyle = frame.lightsOut ? 'rgba(251,191,36,0.55)' : 'rgba(56,189,248,0.55)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.restore();
+
+  // Draw heard proximity sounds
+  for (const s of frame.heardSounds || []) {
+    ctx.beginPath();
+    ctx.arc(s.x * sx, s.y * sy, 14, 0, Math.PI * 2);
+    ctx.strokeStyle = '#fb7185';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#fda4af';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.fillText(`🔊${s.roomName}`, s.x * sx + 6, s.y * sy - 4);
+  }
+
+  // Draw visible corpses
+  for (const b of frame.visibleBodies || []) {
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(b.x * sx, b.y * sy, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fecaca';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.fillText(`⚡${b.victimName}`, b.x * sx + 6, b.y * sy + 3);
+  }
+
+  // Draw ONLY visible characters (using perceived display identity — two "2号" stay two "2号"!)
+  for (const p of frame.visiblePlayers || []) {
+    const px = p.x * sx;
+    const py = p.y * sy;
+    ctx.beginPath();
+    ctx.arc(px, py, p.isSelf ? 6 : 5, 0, Math.PI * 2);
+    ctx.fillStyle = p.color || '#fff';
+    ctx.fill();
+    ctx.strokeStyle = p.isSelf ? '#38bdf8' : '#fff';
+    ctx.lineWidth = p.isSelf ? 2 : 1;
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText(p.name, px + 7, py + 3);
+  }
+
+  if (els.replayCaption) {
+    els.replayCaption.textContent = `[${frame.time}] ${frame.lightsOut ? '⚡停电 · ' : ''}${frame.highlight}`;
+  }
+  if (els.replayFramesList) {
+    els.replayFramesList.querySelectorAll('.replay-frame-btn').forEach((btn, idx) => {
+      btn.classList.toggle('active', idx === coachReplayIdx);
+    });
+  }
+}
+
+function syncCoachReplay(frames) {
+  const hasFrames = Array.isArray(frames) && frames.length > 0;
+  els.btnCoachReplay?.classList.toggle('hidden', !hasFrames);
+  if (!hasFrames) {
+    coachReplayFrames = [];
+    coachReplayOpen = false;
+    stopCoachReplayPlay();
+    els.coachReplayDrawer?.classList.add('hidden');
+    return;
+  }
+  const key = frames.map((f) => `${f.sec}:${f.highlight}`).join('|');
+  if (key !== lastCoachReplayKey) {
+    lastCoachReplayKey = key;
+    coachReplayFrames = frames;
+    coachReplayIdx = Math.min(coachReplayIdx, frames.length - 1);
+    if (els.replayFramesList) {
+      els.replayFramesList.innerHTML = frames
+        .map(
+          (f, idx) =>
+            `<button type="button" class="replay-frame-btn ${idx === coachReplayIdx ? 'active' : ''}" data-ridx="${idx}"><strong>${esc(
+              f.time
+            )}</strong> ${esc(f.highlight)}</button>`
+        )
+        .join('');
+    }
+    if (coachReplayOpen) renderCoachReplayFrame();
+  }
+}
+
 function updateMeetingUI(state) {
   const m = state.meeting;
+  syncCoachReplay(state.coachReplay);
   const isVote = state.phase === 'vote';
   els.meetTitle.textContent = m.reason === 'body' ? '⚡ 断电倒地案 · 圆桌对质' : '🔔 庄园紧急会议';
   els.meetSub.textContent =
@@ -1243,11 +1532,14 @@ function updateMeetingUI(state) {
       ? `报警人：${m.reporterName} · 被害者：${m.victimName} · 地点：${m.location}`
       : `发起人：${m.reporterName}`;
 
+  els.btnMeetReveal?.classList.toggle('hidden', !state.canRevealSpectator);
   els.meetPhasePill.textContent = isVote
     ? m.votingBusy
       ? `⚡ 全员 AI 并行定票中（剩 ${m.timeLeft}s）`
       : `🗳️ AI 陆续落票中（剩 ${m.timeLeft}s）`
-    : '🎙️ AI 轮流辩论中';
+    : m.inFollowUp
+      ? `🔥 自由追问与回应 (${m.followUpCount || 0}/${m.followUpMax || 3})`
+      : '🎙️ AI 轮流陈述中';
 
   const curSpeaker = state.players.find((p) => p.id === m.currentSpeakerId);
   if (isVote) {
@@ -1255,9 +1547,9 @@ function updateMeetingUI(state) {
       ? '⚡ 全部 AI 发言完毕！正在综合全场证据并行定票…'
       : '🗳️ 各位 AI 选手正在陆续落票，全员落票后立即公布放逐结果！';
   } else if (curSpeaker) {
-    els.speakerBanner.textContent = `🎙️ 正在聆听【${curSpeaker.name}】发言${
-      m.liveSpeech ? '（实时流式输出中…）' : '…'
-    }`;
+    els.speakerBanner.textContent = m.inFollowUp
+      ? `🔥 自由追问轮 · 正在聆听【${curSpeaker.name}】回应${m.liveSpeech ? '（实时流式输出中…）' : '…'}`
+      : `🎙️ 正在聆听【${curSpeaker.name}】发言${m.liveSpeech ? '（实时流式输出中…）' : '…'}`;
   }
 
   updateWhisperWidgets(state.me, state.phase);
@@ -1345,12 +1637,15 @@ function updateMeetingUI(state) {
             : t.source === 'local'
               ? '<span class="speed-tag local">⚡ 瞬算</span>'
               : '';
+        const followTag = t.isFollowUp
+          ? `<span class="follow-tag">🔥 追问回应${t.replyToName ? ` · 回应${esc(t.replyToName)}` : ''}</span>`
+          : '';
         return `
-        <div class="speech-bubble" style="border-left-color:${t.color}">
+        <div class="speech-bubble ${t.isFollowUp ? 'is-followup' : ''}" style="border-left-color:${t.color}">
           <div class="speech-row">
             <img class="mini-avatar" src="${getCharacterUrl(t.color)}" alt="" style="border-color:${t.color}" />
             <div>
-              <div><strong style="color:${t.color}">${esc(t.speakerName)}</strong>${speedTag}：${esc(t.text)}</div>
+              <div><strong style="color:${t.color}">${esc(t.speakerName)}</strong>${followTag}${speedTag}：${esc(t.text)}</div>
               ${t.thought ? `<div class="speech-thought">💭 ${esc(t.thought)}</div>` : ''}
             </div>
           </div>
@@ -1465,6 +1760,31 @@ function renderSummary(sum) {
     })
     .join('');
 
+  if (els.sumSwingsSec && els.sumSwings) {
+    const allSwings = [];
+    for (const mr of sum.meetings || []) {
+      for (const sw of mr.voteSwings || []) {
+        allSwings.push({ ...sw, round: mr.round });
+      }
+    }
+    els.sumSwingsSec.classList.toggle('hidden', allSwings.length === 0);
+    els.sumSwings.innerHTML = allSwings
+      .map(
+        (sw) => `
+      <div class="swing-card">
+        <div><strong>第${sw.round}轮</strong> · <strong style="color:${sw.voterColor}">${esc(sw.voterName)}</strong>：讨论前倾向 <b>${esc(
+          sw.fromName
+        )}</b> → 最终改投 <b>${esc(sw.toName)}</b></div>
+        ${
+          sw.catalyst
+            ? `<div class="swing-catalyst">💬 促成发言（${esc(sw.catalyst.speakerName)}）：“${esc(sw.catalyst.text)}”</div>`
+            : ''
+        }
+      </div>`
+      )
+      .join('');
+  }
+
   if (els.sumTimeline) {
     const events = sum.timeline || [];
     els.sumTimeline.innerHTML = events.length
@@ -1482,17 +1802,90 @@ function renderSummary(sum) {
       : '<div style="font-size:12px;color:#a8a29e">本局风平浪静，尚未触发特殊事件便已结束。</div>';
   }
 
-  document.getElementById('sum-quotes').innerHTML = sum.quotes.length
-    ? sum.quotes
+  const allMeetingQuotes = [];
+  for (const mr of sum.meetings || []) {
+    for (const t of mr.transcript || []) {
+      allMeetingQuotes.push({ ...t, round: mr.round });
+    }
+  }
+  const displayQuotes = allMeetingQuotes.length ? allMeetingQuotes : (sum.quotes || []).map((q) => ({ ...q, round: q.round || 1 }));
+  window.__lastSummaryQuotes = displayQuotes;
+  els.factCheckPanel?.classList.add('hidden');
+  document.getElementById('sum-quotes').innerHTML = displayQuotes.length
+    ? displayQuotes
         .map(
-          (q) => `
-        <div class="speech-bubble" style="border-left-color:${q.color}">
-          <div><strong style="color:${q.color}">${esc(q.speakerName)}</strong>（${q.roleName}）：“${esc(q.text)}”</div>
+          (q, idx) => `
+        <div class="speech-bubble quote-checkable" data-qidx="${idx}" style="border-left-color:${q.color}">
+          <div><span class="quote-check-hint">🔍 点此核对</span><strong style="color:${q.color}">${esc(q.speakerName)}</strong>（${esc(
+            q.roleName || ''
+          )} · 第${q.round || 1}轮${q.isFollowUp ? '追问' : ''}）：“${esc(q.text)}”</div>
           <div class="speech-thought">💭 真实内心 OS：${esc(q.thought || '（无）')}</div>
         </div>`
         )
         .join('')
     : '<div style="font-size:12px;color:#a8a29e">本局尚未召开圆桌辩论就已分出胜负！</div>';
+}
+
+function renderFactCheckForQuote(quote, sum) {
+  if (!els.factCheckPanel || !quote || !sum) return;
+  const round = quote.round || 1;
+  const fc = sum.factCheck || {};
+  const trail = fc.roomTrails?.[round]?.[quote.speakerName] || [];
+  const trailHtml = trail.length
+    ? trail.map((seg) => `${esc(seg.startTime)}-${esc(seg.endTime)} <b>${esc(seg.room)}</b>`).join(' → ')
+    : '本轮未采集到移动轨迹';
+
+  // Find every other seat mentioned in this testimony (e.g. "我和6号一直在一起")
+  const mentioned = [...new Set([...String(quote.text || '').matchAll(/([1-8]号)/g)].map((m) => m[1]))].filter(
+    (n) => n !== quote.speakerName
+  );
+  const pairsRound = fc.pairCoTravel?.[round] || {};
+  const pairBlocks = mentioned.map((otherName) => {
+    const keyA = `${quote.speakerName}|${otherName}`;
+    const keyB = `${otherName}|${quote.speakerName}`;
+    const forward = Boolean(pairsRound[keyA]);
+    const rec = pairsRound[keyA] || pairsRound[keyB] || null;
+    if (!rec || !rec.shared?.length) {
+      return `<div class="fact-pair-row">👥 与 <b>${esc(otherName)}</b> 同行记录：第${round}轮两人在记录中<b>未同房近距离同行</b>。</div>`;
+    }
+    const segs = rec.shared
+      .map((s) => `${esc(s.startTime)}-${esc(s.endTime)} 在<b>${esc(s.room)}</b>`)
+      .join('；');
+    let splitTxt = '本轮记录结束前未分开';
+    if (rec.split) {
+      const myRoom = forward ? rec.split.roomA : rec.split.roomB;
+      const otherRoom = forward ? rec.split.roomB : rec.split.roomA;
+      splitTxt = `${esc(rec.split.time)} 分开（${esc(quote.speakerName)}在${esc(myRoom)}，${esc(otherName)}在${esc(otherRoom)}）`;
+    }
+    return `<div class="fact-pair-row">👥 与 <b>${esc(otherName)}</b> 实际同行：${segs}。<br/>⏱️ 分开节点：${splitTxt}</div>`;
+  });
+
+  const morphNotes = (fc.morphLog || [])
+    .filter((m) => m.round === round && (m.realName === quote.speakerName || m.asName === quote.speakerName || mentioned.includes(m.asName)))
+    .map(
+      (m) =>
+        `<div class="fact-pair-row">🎭 伪装记录：${esc(m.startTime)}-${esc(m.endTime)} ${esc(m.realName)} 在${esc(m.room)}曾伪装成 <b>${esc(
+          m.asName
+        )}</b></div>`
+    );
+
+  els.factCheckPanel.innerHTML = `
+    <div>
+      <div class="fact-col-title">🎙️ 圆桌证词（第${round}轮 · ${esc(quote.speakerName)}）</div>
+      <div class="fact-box">
+        <div>“${esc(quote.text)}”</div>
+        <div class="speech-thought" style="margin-top:6px">💭 真实内心：${esc(quote.thought || '（无）')}</div>
+      </div>
+    </div>
+    <div>
+      <div class="fact-col-title">📍 真实行动记录（自行判断记错还是撒谎）</div>
+      <div class="fact-box">
+        <div><b>${esc(quote.speakerName)}</b> 实际路线：${trailHtml}</div>
+        ${pairBlocks.join('')}
+        ${morphNotes.join('')}
+      </div>
+    </div>`;
+  els.factCheckPanel.classList.remove('hidden');
 }
 
 function formatBattleReport(sum) {
@@ -1728,11 +2121,14 @@ els.myLlmToggle.addEventListener('change', () => {
   syncHuman();
 });
 els.myBaseUrl.addEventListener('input', () => {
-  myLlm.baseUrl = els.myBaseUrl.value;
-  scheduleHumanSync(500);
+  switchProviderBaseUrl(els.myBaseUrl.value, { syncNow: false });
 });
-els.myBaseUrl.addEventListener('change', () => flushHumanSync());
-els.myBaseUrl.addEventListener('blur', () => flushHumanSync());
+els.myBaseUrl.addEventListener('change', () => {
+  switchProviderBaseUrl(els.myBaseUrl.value, { syncNow: true });
+});
+els.myBaseUrl.addEventListener('blur', () => {
+  switchProviderBaseUrl(els.myBaseUrl.value, { syncNow: true });
+});
 els.myModel.addEventListener('input', () => {
   myLlm.model = els.myModel.value;
   if (els.myModelSelect && [...els.myModelSelect.options].some((o) => o.value === myLlm.model)) {
@@ -1767,6 +2163,7 @@ els.myRememberKey?.addEventListener('change', () => {
 });
 els.btnClearKey?.addEventListener('click', () => {
   myLlm.apiKey = '';
+  providerKeyMap = {};
   els.myApiKey.value = '';
   rememberApiKey = false;
   if (els.myRememberKey) els.myRememberKey.checked = false;
@@ -1852,15 +2249,11 @@ els.btnProbeThinking?.addEventListener('click', async () => {
 
 for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
   btn.addEventListener('click', () => {
-    myLlm.baseUrl = btn.dataset.url;
-    myLlm.model = btn.dataset.model;
-    els.myBaseUrl.value = myLlm.baseUrl;
-    els.myModel.value = myLlm.model;
-    if (btn.dataset.thinking) {
-      myLlm.thinkingEffort = btn.dataset.thinking;
-      if (els.myThinkingEffort) els.myThinkingEffort.value = myLlm.thinkingEffort;
-    }
-    syncHuman();
+    switchProviderBaseUrl(btn.dataset.url, {
+      nextModel: btn.dataset.model,
+      nextThinking: btn.dataset.thinking || undefined,
+      syncNow: true
+    });
   });
 }
 
@@ -1891,6 +2284,81 @@ els.btnTestLlm.addEventListener('click', async () => {
     els.btnTestLlm.disabled = false;
   }
 });
+
+els.btnCoachReplay?.addEventListener('click', () => {
+  audio.ensure();
+  audio.playUiClick();
+  coachReplayOpen = !coachReplayOpen;
+  els.coachReplayDrawer?.classList.toggle('hidden', !coachReplayOpen);
+  if (coachReplayOpen && coachReplayFrames.length) {
+    renderCoachReplayFrame();
+  } else {
+    stopCoachReplayPlay();
+  }
+});
+els.btnReplayClose?.addEventListener('click', () => {
+  coachReplayOpen = false;
+  stopCoachReplayPlay();
+  els.coachReplayDrawer?.classList.add('hidden');
+});
+els.btnReplayPrev?.addEventListener('click', () => {
+  if (!coachReplayFrames.length) return;
+  stopCoachReplayPlay();
+  coachReplayIdx = (coachReplayIdx - 1 + coachReplayFrames.length) % coachReplayFrames.length;
+  renderCoachReplayFrame();
+});
+els.btnReplayNext?.addEventListener('click', () => {
+  if (!coachReplayFrames.length) return;
+  stopCoachReplayPlay();
+  coachReplayIdx = (coachReplayIdx + 1) % coachReplayFrames.length;
+  renderCoachReplayFrame();
+});
+els.btnReplayPlay?.addEventListener('click', () => {
+  if (!coachReplayFrames.length) return;
+  if (coachReplayTimer) {
+    stopCoachReplayPlay();
+    return;
+  }
+  if (els.btnReplayPlay) els.btnReplayPlay.textContent = '⏸ 暂停';
+  coachReplayTimer = setInterval(() => {
+    if (!coachReplayOpen || !coachReplayFrames.length) {
+      stopCoachReplayPlay();
+      return;
+    }
+    coachReplayIdx = (coachReplayIdx + 1) % coachReplayFrames.length;
+    renderCoachReplayFrame();
+  }, 1100);
+});
+els.replayFramesList?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.replay-frame-btn');
+  if (!btn) return;
+  stopCoachReplayPlay();
+  coachReplayIdx = Number(btn.dataset.ridx) || 0;
+  renderCoachReplayFrame();
+});
+document.getElementById('sum-quotes')?.addEventListener('click', (e) => {
+  const card = e.target.closest('.quote-checkable');
+  if (!card || !lastSummary) return;
+  const idx = Number(card.dataset.qidx);
+  const quote = (window.__lastSummaryQuotes || [])[idx];
+  if (!quote) return;
+  document.querySelectorAll('#sum-quotes .quote-checkable').forEach((el) => el.classList.remove('selected'));
+  card.classList.add('selected');
+  renderFactCheckForQuote(quote, lastSummary);
+});
+
+els.btnElimGuess?.addEventListener('click', () => {
+  audio.ensure();
+  audio.playUiClick();
+  send({ type: 'choose_post_elim', mode: 'guess' });
+});
+for (const btn of [els.btnElimReveal, els.btnGuessReveal, els.btnMeetReveal]) {
+  btn?.addEventListener('click', () => {
+    audio.ensure();
+    audio.playUiClick();
+    send({ type: 'choose_post_elim', mode: 'reveal' });
+  });
+}
 
 els.btnCopyLink.addEventListener('click', async () => {
   const code = activeRoomCode || latestState?.roomCode || '';
@@ -2085,6 +2553,238 @@ function getPinchDistance() {
   return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
 }
 
+let specMode = 'director'; // 'director' | 'free' | 'single' | 'pair'
+let specFollowIds = [];
+let specSplitDismissed = false;
+let lastSpecPillsKey = '';
+let directorArc = { kind: '', ids: [], label: '', lockedUntil: 0 };
+
+function setSpectatorMode(nextMode) {
+  specMode = nextMode;
+  specSplitDismissed = false;
+  els.spectatorBar?.querySelectorAll('.spec-mode-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.specMode === specMode);
+  });
+  els.godHint?.classList.toggle('hidden', latestState?.viewerMode !== 'spectator' || specMode !== 'free');
+  if (specMode !== 'pair') els.specSplitPrompt?.classList.add('hidden');
+  if (latestState) renderSpectatorSeatPills(latestState);
+}
+
+function renderSpectatorSeatPills(state) {
+  if (!els.specSeatPills) return;
+  const players = state.players || [];
+  const key = `${specMode}|${specFollowIds.join(',')}|${players.map((p) => `${p.id}:${p.alive ? 1 : 0}:${p.roleName}`).join(',')}`;
+  if (key === lastSpecPillsKey) return;
+  lastSpecPillsKey = key;
+  els.specSeatPills.innerHTML = players
+    .map((p) => {
+      const sel = specFollowIds.includes(p.id);
+      return `<button type="button" class="spec-seat-pill ${sel ? 'selected' : ''} ${p.alive ? '' : 'dead'}" data-spec-pid="${esc(
+        p.id
+      )}" style="border-left:3px solid ${p.color}">${esc(p.name)}·${esc(p.roleName)}</button>`;
+    })
+    .join('');
+}
+
+function pickDirectorArc(state, now) {
+  const players = (state.players || []).filter((p) => p.alive && p.x > -1000);
+  if (!players.length) return null;
+
+  // Keep current arc while still valid & within sticky lock window so viewers finish watching a story beat!
+  if (directorArc.ids.length && now < directorArc.lockedUntil) {
+    const stillAlive = directorArc.ids.filter((id) => players.some((p) => p.id === id));
+    if (stillAlive.length) {
+      if (directorArc.kind === 'morph') {
+        const m = players.find((p) => p.id === stillAlive[0]);
+        if (m?.morphedAs) return { ...directorArc, ids: stillAlive };
+      } else if (directorArc.kind === 'commitment') {
+        const active = (state.activeCommitments || []).find(
+          (c) => c.requesterId === directorArc.ids[0] && c.keeperId === directorArc.ids[1]
+        );
+        if (active) return { ...directorArc, ids: stillAlive };
+      } else {
+        return { ...directorArc, ids: stillAlive };
+      }
+    }
+  }
+
+  // 1. Morphling currently disguised -> follow its framing arc!
+  const morphed = players.find((p) => p.morphedAs);
+  if (morphed) {
+    return {
+      kind: 'morph',
+      ids: [morphed.id],
+      label: `🎬 跟拍 ${morphed.name}（伪装成 ${morphed.morphedAs}）`,
+      lockedUntil: now + 11000
+    };
+  }
+  // 2. Active verifiable commitment pair -> watch whether keeper stays faithful!
+  const commit = (state.activeCommitments || [])[0];
+  if (commit && players.some((p) => p.id === commit.requesterId) && players.some((p) => p.id === commit.keeperId)) {
+    return {
+      kind: 'commitment',
+      ids: [commit.requesterId, commit.keeperId],
+      label: `🎬 跟拍 ${commit.requesterName}×${commit.keeperName}（${commit.kindLabel}）`,
+      lockedUntil: now + 9000
+    };
+  }
+  // 3. Ticking bomb hot-potato
+  const bomber = players.find((p) => p.bombLeftSec > 0);
+  if (bomber) {
+    return {
+      kind: 'bomb',
+      ids: [bomber.id],
+      label: `🎬 跟拍 ${bomber.name}（定时炸弹 ${bomber.bombLeftSec}s）`,
+      lockedUntil: now + 8000
+    };
+  }
+  // 4. Pelican carrying someone in belly
+  const peli = players.find((p) => p.swallowedCount > 0);
+  if (peli) {
+    return {
+      kind: 'pelican',
+      ids: [peli.id],
+      label: `🎬 跟拍 ${peli.name}（鹈鹕腹中 ${peli.swallowedCount} 人）`,
+      lockedUntil: now + 8500
+    };
+  }
+  // 5. Latest roam chat interaction pair
+  const chat = (state.roamChats || []).at(-1);
+  if (chat) {
+    const a = players.find((p) => p.id === chat.speakerId);
+    const b = players.find((p) => p.id === chat.targetId);
+    if (a && b) {
+      return {
+        kind: 'chat',
+        ids: [a.id, b.id],
+        label: `🎬 跟拍 ${a.name}×${b.name}（${chat.roomName}对话）`,
+        lockedUntil: now + 7000
+      };
+    }
+  }
+  // 6. Duck / Pelican predator stalking nearest prey
+  const predator = players.find((p) => isDuckRole(p.roleId) || p.roleId === 'pelican') || players[0];
+  return {
+    kind: 'stalk',
+    ids: [predator.id],
+    label: `🎬 跟拍 ${predator.name}（${predator.roomName || '庄园巡查'}）`,
+    lockedUntil: now + 7000
+  };
+}
+
+function stepSpectatorCamera(state, now) {
+  if (!state || state.phase !== 'roam' || state.viewerMode !== 'spectator') return;
+  if (specMode === 'free') {
+    if (els.specDirectorStatus) els.specDirectorStatus.textContent = '🖐️ 自由漫游视角';
+    els.specSplitPrompt?.classList.add('hidden');
+    return;
+  }
+
+  let targetIds = specFollowIds;
+  let statusTxt = '';
+  if (specMode === 'director') {
+    const arc = pickDirectorArc(state, now);
+    if (arc) {
+      directorArc = arc;
+      targetIds = arc.ids;
+      statusTxt = arc.label;
+    }
+  } else if (specMode === 'single') {
+    const p = state.players.find((pl) => pl.id === specFollowIds[0] && pl.x > -1000);
+    statusTxt = p ? `🎯 锁定 ${p.name}（${p.roomName || '庄园'}）` : '🎯 点下方座号锁定角色';
+  } else if (specMode === 'pair') {
+    const a = state.players.find((pl) => pl.id === specFollowIds[0] && pl.x > -1000);
+    const b = state.players.find((pl) => pl.id === specFollowIds[1] && pl.x > -1000);
+    statusTxt =
+      a && b ? `👥 双人追戏：${a.name} × ${b.name}` : a ? `👥 已选 ${a.name}，再点 1 人组双人追戏` : '👥 点下方选 2 人追戏';
+  }
+  if (els.specDirectorStatus) els.specDirectorStatus.textContent = statusTxt;
+
+  const tracked = targetIds
+    .map((id) => state.players.find((p) => p.id === id && p.x > -1000))
+    .filter(Boolean);
+  if (!tracked.length) return;
+
+  let tx = tracked[0].x;
+  let ty = tracked[0].y;
+  let targetZoom = 0.82;
+  if (tracked.length >= 2) {
+    const [a, b] = tracked;
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    tx = (a.x + b.x) / 2;
+    ty = (a.y + b.y) / 2;
+    targetZoom = Math.max(0.44, Math.min(0.84, 520 / Math.max(260, d + 180)));
+    if (specMode === 'pair' && d > 680 && !specSplitDismissed) {
+      els.specSplitPrompt?.classList.remove('hidden');
+      if (els.specSplitText) els.specSplitText.textContent = `⚡ ${a.name} 与 ${b.name} 分开了！`;
+      if (els.btnSplitA) {
+        els.btnSplitA.textContent = `跟 ${a.name}`;
+        els.btnSplitA.dataset.pid = a.id;
+      }
+      if (els.btnSplitB) {
+        els.btnSplitB.textContent = `跟 ${b.name}`;
+        els.btnSplitB.dataset.pid = b.id;
+      }
+    } else if (specMode === 'pair' && d <= 580) {
+      specSplitDismissed = false;
+      els.specSplitPrompt?.classList.add('hidden');
+    }
+  } else {
+    els.specSplitPrompt?.classList.add('hidden');
+  }
+
+  renderer.specX += (tx - renderer.specX) * 0.1;
+  renderer.specY += (ty - renderer.specY) * 0.1;
+  renderer.specZoom += (targetZoom - renderer.specZoom) * 0.08;
+  clampSpecCamera();
+}
+
+els.spectatorBar?.addEventListener('click', (e) => {
+  const modeBtn = e.target.closest('.spec-mode-btn');
+  if (modeBtn) {
+    audio.ensure();
+    audio.playUiClick();
+    const m = modeBtn.dataset.specMode || 'director';
+    if (m === 'single' && !specFollowIds.length && latestState?.players?.length) {
+      const firstAlive = latestState.players.find((p) => p.alive) || latestState.players[0];
+      specFollowIds = [firstAlive.id];
+    }
+    setSpectatorMode(m);
+    return;
+  }
+  const seatBtn = e.target.closest('.spec-seat-pill');
+  if (seatBtn) {
+    const pid = seatBtn.dataset.specPid;
+    if (!pid) return;
+    audio.ensure();
+    audio.playUiClick();
+    if (specMode === 'pair') {
+      if (specFollowIds.includes(pid)) {
+        specFollowIds = specFollowIds.filter((id) => id !== pid);
+      } else {
+        specFollowIds = [...specFollowIds.slice(-1), pid];
+      }
+      specSplitDismissed = false;
+      setSpectatorMode('pair');
+    } else {
+      specFollowIds = [pid];
+      setSpectatorMode('single');
+    }
+  }
+});
+for (const btn of [els.btnSplitA, els.btnSplitB]) {
+  btn?.addEventListener('click', () => {
+    const pid = btn.dataset.pid;
+    if (!pid) return;
+    specFollowIds = [pid];
+    setSpectatorMode('single');
+  });
+}
+els.btnSplitBoth?.addEventListener('click', () => {
+  specSplitDismissed = true;
+  els.specSplitPrompt?.classList.add('hidden');
+});
+
 gameCanvas.addEventListener('pointerdown', (e) => {
   if (!latestState?.omniscient || latestState.phase !== 'roam') return;
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2106,9 +2806,14 @@ gameCanvas.addEventListener('pointermove', (e) => {
     lastPinchDist = dist;
     return;
   }
+  const dx = e.clientX - prev.x;
+  const dy = e.clientY - prev.y;
+  if (Math.hypot(dx, dy) > 4 && specMode !== 'free') {
+    setSpectatorMode('free');
+  }
   const scale = Math.max(0.35, renderer.specZoom || 0.5);
-  renderer.specX -= (e.clientX - prev.x) / scale;
-  renderer.specY -= (e.clientY - prev.y) / scale;
+  renderer.specX -= dx / scale;
+  renderer.specY -= dy / scale;
   clampSpecCamera();
 });
 
@@ -2124,6 +2829,9 @@ setInterval(() => {
   if (latestState.phase === 'roam' && latestState.omniscient) {
     const mx = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
     const my = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
+    if ((mx !== 0 || my !== 0) && specMode !== 'free') {
+      setSpectatorMode('free');
+    }
     renderer.specX += mx * 16;
     renderer.specY += my * 16;
     clampSpecCamera();
@@ -2132,6 +2840,7 @@ setInterval(() => {
 
 function loop(now) {
   requestAnimationFrame(loop);
+  stepSpectatorCamera(latestState, now);
   renderer.render(latestState, now);
 }
 

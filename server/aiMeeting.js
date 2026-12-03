@@ -57,9 +57,40 @@ const BLATANT_DODO_BAIT_RE =
   /说漏嘴|千万别投我|忘了按报警|(?:投|归|票|出)我(?:也行|没意见|也认|吧|不反对|无所谓|随便)|要投就投|先清我也行|推我出局不冤|不信就冲我来|怎么(?:路过|突然|莫名其妙)就?自动报警|别因为[^，。！？]{0,8}加拿大就投我|路线我?(?:也|都)?(?:有点|记)?乱|路线(?:记)?不清|洗不白|洗不清|不急着洗自己|票就在我和\d+号之间/;
 const SUBTLE_DODO_BAIT_RE = /那段再说|解释不清|没咋做任务|随便晃|乱晃/;
 
+const SPECIAL_ROLE_LABELS = {
+  sheriff: '警长',
+  detective: '侦探(验血手印)',
+  canadian: '加拿大(死后自动报警)',
+  morphling: '变形鸭(记住多人样貌后变身嫁祸，可能出现两个同编号)',
+  demolitionist: '炸弹王(定时炸弹可传递)',
+  dodo: '呆呆鸟(被投独赢)',
+  pelican: '鹈鹕(整只吞人独赢)'
+};
+
+function isRoleEnabledInRoom(engine, roleId) {
+  if (!engine?.enableSpecialRoles) return false;
+  if (!engine.enabledRoles || typeof engine.enabledRoles !== 'object') return true;
+  return Boolean(engine.enabledRoles[roleId]);
+}
+
+function isDodoEnabledInRoom(engine) {
+  return isRoleEnabledInRoom(engine, 'dodo');
+}
+
+function formatEnabledSpecialRoles(engine) {
+  if (!engine?.enableSpecialRoles) return '';
+  const names = Object.entries(SPECIAL_ROLE_LABELS)
+    .filter(([id]) => isRoleEnabledInRoom(engine, id))
+    .map(([, desc]) => desc);
+  return names.length ? `【本局可能出现的特殊职业】${names.join('、')}` : '';
+}
+
 function detectPublicDodoBaits(engine, aliveOthers) {
   const blatant = new Set();
   const warned = new Set();
+  if (!isDodoEnabledInRoom(engine)) {
+    return { blatant, warned };
+  }
   const scanLine = (speakerName, text) => {
     const s = String(text || '');
     if (speakerName && aliveOthers.includes(speakerName)) {
@@ -107,7 +138,9 @@ function witnessedPelicanKiller(text, aliveOthers) {
   return null;
 }
 
-function buildCompactContext(player, engine, aliveOthers) {
+export const MAX_FOLLOWUP_SPEECHES = 3;
+
+function buildCompactContext(player, engine, aliveOthers, followUp = null) {
   const m = engine.meeting;
   const duckMates =
     isDuckRole(player.role)
@@ -412,7 +445,7 @@ function buildCompactContext(player, engine, aliveOthers) {
     player.role !== 'dodo' && tableDodoSuspects.length
       ? `🤡【高度防呆呆鸟预警！】本局中【${tableDodoSuspects.join('、')}】出现明显呆呆鸟钓鱼言行（主动求投/自称路线乱或洗不白或那段再说/装莫名其妙自动报警/前轮已被标为呆呆鸟）！**记住：投出呆呆鸟后好人、坏鸭和鹈鹕全员立刻一起判负，呆呆鸟单人截胡赢！**在没有亲眼当面刀人/钻密道/吞人/验血铁证前，**绝不要投票给 ${tableDodoSuspects.join('、')}**（宁可改投其他真凶或弃票，留给警长/狼/鹈鹕去漫游阶段直接清理）！`
       : '',
-    engine.enableSpecialRoles &&
+    isDodoEnabledInRoom(engine) &&
     player.role !== 'dodo' &&
     (m.round || 1) === 1 &&
     endgameCount >= 6 &&
@@ -433,9 +466,7 @@ function buildCompactContext(player, engine, aliveOthers) {
     isDuckRole(player.role) && exposedWitnesses.length
       ? `⚠️【暴露风险】${exposedWitnesses.join('、')}看到了我行凶/钻密道，冷静质疑其说法，绝不承认！`
       : '',
-    engine.enableSpecialRoles
-      ? `【本局可能出现的特殊职业】警长、侦探(验血手印)、加拿大(死后自动报警)、变形鸭(记住多人样貌后变身嫁祸，可能出现两个同编号)、炸弹王(定时炸弹可传递)、呆呆鸟(被投独赢)、鹈鹕(整只吞人独赢)`
-      : '',
+    formatEnabledSpecialRoles(engine),
     (() => {
       if (player.ai.spottedFakeOf?.size) {
         const fakedNames = [...player.ai.spottedFakeOf];
@@ -495,7 +526,14 @@ function buildCompactContext(player, engine, aliveOthers) {
     player.ai.roundMemory?.length ? `【我的跨轮账本】${player.ai.roundMemory.slice(-3).join('；')}` : '',
     `【本轮已听发言（直呼号数回应，严禁报秒数、严禁模糊用“你”）】\n${
       m.transcript.slice(-12).map((t) => `${t.speakerName}: ${t.text}`).join('\n') || '（我是首位发言，请简明报出案情/走过的房间和所见）'
-    }`
+    }`,
+    followUp
+      ? `🔥【自由追问/回应轮（第${(m.followUpCount || 0) + 1}/${MAX_FOLLOWUP_SPEECHES}句 · 20~48字直击焦点！）】${
+          followUp.kind === 'add_clue'
+            ? `你掌握针对 ${followUp.fromName} 的新线索（${followUp.clueText || followUp.reason}）。请直接补出这条关键事实，别重复首轮套话！`
+            : `刚才 ${followUp.fromName} 提到：“${String(followUp.triggerText || '').slice(0, 60)}”。请直接正面回应/解释/反驳或反问，别重复首轮整段路线！`
+        }`
+      : ''
   ].filter(Boolean);
   return lines.join('\n');
 }
@@ -567,19 +605,16 @@ export function sanitizeDeadRouteRequests(speech, engine) {
   return s || speech;
 }
 
-/**
- * Prevents accidental Pelican / Duck LLM self-confessions in public Round-Table speech
- * (e.g. Pelican blurting "6号在我肚子里" instead of keeping it in private inner thought).
- */
-export function sanitizeSelfConfession(speech, player, fallbackSpeech) {
-  const s = String(speech || '');
+function isSelfConfessionText(text, player) {
+  const s = String(text || '');
+  if (!s) return false;
   const clauses = assertedClauses(s);
   if (player.role === 'pelican') {
     if (
       /(?:在我肚子里|我(?:亲口|刚)?吞了\d+号|我把\d+号吞|谁落单我盯谁)/.test(s) ||
       clauses.some((c) => /^\s*(?:其实)?我(?:就是|真是|确实是|本来就是|是)鹈鹕(?![吗么？?])/.test(c))
     ) {
-      return fallbackSpeech;
+      return true;
     }
   }
   if (isDuckRole(player.role)) {
@@ -587,10 +622,58 @@ export function sanitizeSelfConfession(speech, player, fallbackSpeech) {
       /(?:我(?:亲自|刚)?刀了\d+号|我给\d+号(?:装|埋)了(?:定时)?炸弹)/.test(s) ||
       clauses.some((c) => /^\s*(?:其实)?我(?:就是|真是|确实是|本来就是|是)(?:坏鸭|变形鸭|炸弹王)(?![吗么？?])/.test(c))
     ) {
-      return fallbackSpeech;
+      return true;
     }
   }
-  return s;
+  return false;
+}
+
+/**
+ * Prevents accidental Pelican / Duck LLM self-confessions in public Round-Table speech
+ * (e.g. Pelican blurting "6号在我肚子里" instead of keeping it in private inner thought).
+ */
+export function sanitizeSelfConfession(speech, player, fallbackSpeech) {
+  const s = String(speech || '');
+  if (!isSelfConfessionText(s, player)) return s;
+  return fallbackSpeech;
+}
+
+function extractSafeLiveSpeechPreview(fullRaw, player, engine) {
+  const rawBody = extractLiveSpeechPreview(fullRaw);
+  if (!rawBody) return '';
+  const sentences = rawBody.match(/[^。！？!?]+[。！？!?]/g);
+  if (!sentences || !sentences.length) return '';
+  const safeParts = [];
+  for (const sent of sentences) {
+    if (isSelfConfessionText(sent, player)) break;
+    const cleaned = sanitizeDeadRouteRequests(sent, engine);
+    if (cleaned !== sent.trim()) break;
+    safeParts.push(sent);
+  }
+  return safeParts.join('').trim().slice(0, 118);
+}
+
+function finalizeLlmSpeech(rawContent, player, engine, fallback, latencyMs) {
+  const parsed = parseTwoLineSpeech(rawContent, '');
+  if (!parsed.speech) {
+    return { speech: fallback.speech, thought: parsed.thought || fallback.thought, latencyMs, source: 'local' };
+  }
+  let speech = sanitizeDeadRouteRequests(parsed.speech, engine);
+  if (isSelfConfessionText(speech, player)) {
+    const sentences = speech.match(/[^。！？!?]+[。！？!?]?/g) || [];
+    const safePrefix = [];
+    for (const sent of sentences) {
+      if (isSelfConfessionText(sent, player)) break;
+      safePrefix.push(sent);
+    }
+    const kept = safePrefix.join('').trim();
+    if (kept.length >= 8) {
+      speech = kept;
+    } else {
+      return { speech: fallback.speech, thought: parsed.thought || fallback.thought, latencyMs, source: 'local' };
+    }
+  }
+  return { speech, thought: parsed.thought, latencyMs, source: 'llm' };
 }
 
 export function extractLiveSpeechPreview(fullRaw) {
@@ -722,6 +805,167 @@ function getAlibiPartners(player, engine, aliveOthers) {
   return [...set];
 }
 
+function extractDirectQuestionTarget(entry, candidateNames) {
+  const text = String(entry?.text || '');
+  if (!text) return null;
+  const hasQuestion = /[？?]|怎么说|在哪|解释|交代|补路线|补一下|是不是|为什么|哪边|从哪|干嘛/.test(text);
+  if (!hasQuestion) return null;
+  for (const name of candidateNames) {
+    if (name !== entry.speakerName && text.includes(name)) return name;
+  }
+  return null;
+}
+
+function extractPointedTargets(entry, candidateNames) {
+  const text = String(entry?.text || '');
+  const hits = new Map(extractAccusedTargets(text, candidateNames));
+  for (const name of candidateNames) {
+    if (name === entry.speakerName || !text.includes(name)) continue;
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (
+      new RegExp(
+        `(?:看见|看到|撞见|目睹)[^，。！？]{0,8}${esc}[^，。！？]{0,14}(?:从尸体|跑开|逃走|逃离|离开|出来|钻|动手|刀|吞|贴近)`
+      ).test(text)
+    ) {
+      hits.set(name, Math.max(hits.get(name) || 0, 42));
+    }
+  }
+  return hits;
+}
+
+/**
+ * Selects the next follow-up speaker after the opening Round-Table statements.
+ * Enforces strict caps: max 3 follow-up speeches total, max 1 per character.
+ * Returns null immediately when no concrete unanswered question, accusation, or new clue warrants a reply.
+ */
+export function selectNextFollowUpSpeaker(meeting, engine) {
+  if (!meeting || !engine) return null;
+  if ((meeting.followUpCount || 0) >= MAX_FOLLOWUP_SPEECHES) return null;
+  const transcript = meeting.transcript || [];
+  if (!transcript.length) return null;
+
+  const spokenFollow = meeting.followUpSpokenIds || new Set();
+  const alive = engine.players.filter((p) => p.alive);
+  const eligible = alive.filter((p) => !spokenFollow.has(p.id));
+  if (!eligible.length) return null;
+
+  const queueOrder = (id) => {
+    const idx = (meeting.speakerQueue || []).indexOf(id);
+    return idx >= 0 ? idx : 99;
+  };
+  const eligibleByEarly = [...eligible].sort((a, b) => queueOrder(a.id) - queueOrder(b.id));
+  const lastEntry = transcript[transcript.length - 1];
+  const lastEligibleNames = eligibleByEarly.filter((p) => p.id !== lastEntry.speakerId).map((p) => p.name);
+
+  // Priority 1a: Last speaker asked an explicit question naming an eligible player -> hand floor directly to them!
+  const askedName = extractDirectQuestionTarget(lastEntry, lastEligibleNames);
+  if (askedName) {
+    const target = eligibleByEarly.find((p) => p.name === askedName);
+    if (target) {
+      return {
+        player: target,
+        kind: 'reply_question',
+        fromName: lastEntry.speakerName,
+        triggerText: lastEntry.text,
+        reason: `${lastEntry.speakerName}直接点名提问，由${target.name}回应`
+      };
+    }
+  }
+
+  // Priority 1b: Last speaker directly accused/implicated an eligible player -> prioritize earliest-speaking target!
+  const lastAccused = extractPointedTargets(lastEntry, lastEligibleNames);
+  if (lastAccused.size > 0) {
+    const target = eligibleByEarly.find((p) => lastAccused.has(p.name));
+    if (target) {
+      return {
+        player: target,
+        kind: 'defend_accusation',
+        fromName: lastEntry.speakerName,
+        triggerText: lastEntry.text,
+        reason: `${lastEntry.speakerName}刚刚指认了${target.name}，由${target.name}解释回应`
+      };
+    }
+  }
+
+  // Priority 2: Earlier opening-round speaker later accused or questioned by a subsequent speaker
+  for (const cand of eligibleByEarly) {
+    let myLastIdx = -1;
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].speakerId === cand.id) {
+        myLastIdx = i;
+        break;
+      }
+    }
+    const later = myLastIdx >= 0 ? transcript.slice(myLastIdx + 1) : transcript;
+    for (let i = later.length - 1; i >= 0; i--) {
+      const entry = later[i];
+      if (entry.speakerId === cand.id) continue;
+      const asked = extractDirectQuestionTarget(entry, [cand.name]);
+      const accused = extractPointedTargets(entry, [cand.name]);
+      if (asked || accused.has(cand.name)) {
+        return {
+          player: cand,
+          kind: asked ? 'reply_question' : 'defend_accusation',
+          fromName: entry.speakerName,
+          triggerText: entry.text,
+          reason: `${cand.name}早轮发言后被${entry.speakerName}点名质疑，补充回应`
+        };
+      }
+    }
+  }
+
+  // Priority 3: A third eligible player holds a genuine unshared contradiction or fake-role clash raised AFTER they spoke
+  for (const cand of eligibleByEarly) {
+    let myLastIdx = -1;
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].speakerId === cand.id) {
+        myLastIdx = i;
+        break;
+      }
+    }
+    const mySpeechText = myLastIdx >= 0 ? String(transcript[myLastIdx].text || '') : '';
+    const later = myLastIdx >= 0 ? transcript.slice(myLastIdx + 1) : [];
+    if (!later.length) continue;
+
+    // 3a. Real Sheriff or Detective counter-claiming a late impostor
+    if (cand.role === 'sheriff' || cand.role === 'detective') {
+      const re = cand.role === 'sheriff' ? SHERIFF_CLAIM_RE : DET_CLAIM_RE;
+      const fake = later.find((e) => e.speakerId !== cand.id && claimsRoleInText(e.text, re));
+      if (fake && !mySpeechText.includes(fake.speakerName)) {
+        return {
+          player: cand,
+          kind: 'add_clue',
+          fromName: fake.speakerName,
+          triggerText: fake.text,
+          clueText: `我是真${ROLES[cand.role].name}，${fake.speakerName}刚才是悍跳假货`,
+          reason: `${cand.name}对跳拆穿${fake.speakerName}假身份`
+        };
+      }
+    }
+
+    // 3b. Direct room-sighting contradiction against a later speaker
+    const contradictions = detectTranscriptContradictions(cand, engine);
+    const freshContra = contradictions.find(
+      (c) =>
+        later.some((e) => e.speakerName === c.targetName) &&
+        !(mySpeechText.includes(c.targetName) && mySpeechText.includes(c.seenRoom))
+    );
+    if (freshContra) {
+      const srcEntry = later.find((e) => e.speakerName === freshContra.targetName);
+      return {
+        player: cand,
+        kind: 'add_clue',
+        fromName: freshContra.targetName,
+        triggerText: srcEntry?.text || '',
+        clueText: freshContra.text,
+        reason: `${cand.name}补充针对${freshContra.targetName}的路线矛盾线索`
+      };
+    }
+  }
+
+  return null;
+}
+
 export class ManorMeetingBrain {
   constructor() {
     this.prefetchCache = new Map();
@@ -758,10 +1002,7 @@ export class ManorMeetingBrain {
           console.warn(`[LLM-PREFETCH-EMPTY] ${player.name} (${totalMs || 0}ms)`);
           return { ...fallback, latencyMs: totalMs || 1, source: 'local' };
         }
-        const parsed = parseTwoLineSpeech(content, fallback.speech);
-        parsed.speech = sanitizeDeadRouteRequests(parsed.speech, engine);
-        parsed.speech = sanitizeSelfConfession(parsed.speech, player, fallback.speech);
-        return { ...parsed, latencyMs: firstTokenMs || totalMs, source: 'llm' };
+        return finalizeLlmSpeech(content, player, engine, fallback, firstTokenMs || totalMs);
       })
       .catch((err) => {
         console.warn(`[LLM-PREFETCH-ERR] ${player.name}: ${String(err?.message || err || 'unknown').slice(0, 120)}`);
@@ -771,22 +1012,27 @@ export class ManorMeetingBrain {
     this.prefetchCache.set(player.id, { promise, transcriptLen: tLen, whisperAt });
   }
 
-  async generateSpeechStream(player, engine, onPartial = () => {}) {
+  async generateSpeechStream(player, engine, onPartial = () => {}, options = {}) {
+    const followUp = options?.followUp || null;
     const aliveOthers = engine.players
       .filter((p) => p.alive && p.id !== player.id)
       .map((p) => p.name);
-    const fallback = this.runLocalDebate(player, engine, aliveOthers);
+    const fallback = followUp
+      ? this.runLocalFollowUp(player, engine, aliveOthers, followUp)
+      : this.runLocalDebate(player, engine, aliveOthers);
 
-    const cached = this.prefetchCache.get(player.id);
-    this.prefetchCache.delete(player.id);
-    if (
-      cached &&
-      cached.transcriptLen === engine.meeting.transcript.length &&
-      cached.whisperAt === (player.coachWhisper?.at || 0)
-    ) {
-      const res = await cached.promise;
-      onPartial(res.speech);
-      return res;
+    if (!followUp) {
+      const cached = this.prefetchCache.get(player.id);
+      this.prefetchCache.delete(player.id);
+      if (
+        cached &&
+        cached.transcriptLen === engine.meeting.transcript.length &&
+        cached.whisperAt === (player.coachWhisper?.at || 0)
+      ) {
+        const res = await cached.promise;
+        onPartial(res.speech);
+        return res;
+      }
     }
 
     const cfg = engine.getPlayerLlmConfig ? engine.getPlayerLlmConfig(player) : null;
@@ -795,7 +1041,8 @@ export class ManorMeetingBrain {
       return { ...fallback, latencyMs: 1, source: 'local' };
     }
 
-    const ctx = buildCompactContext(player, engine, aliveOthers);
+    const ctx = buildCompactContext(player, engine, aliveOthers, followUp);
+    let lastPublishedPreview = '';
     try {
       const { content, firstTokenMs, totalMs } = await streamChatCompletion(
         cfg,
@@ -804,12 +1051,15 @@ export class ManorMeetingBrain {
           { role: 'user', content: ctx }
         ],
         {
-          maxTokens: 320,
+          maxTokens: followUp ? 220 : 320,
           temperature: 0.45,
           timeoutMs: MEETING_SPEECH_TIMEOUT_MS,
           onDelta: (_delta, full) => {
-            const preview = extractLiveSpeechPreview(full);
-            if (preview) onPartial(preview);
+            const preview = extractSafeLiveSpeechPreview(full, player, engine);
+            if (preview && preview !== lastPublishedPreview) {
+              lastPublishedPreview = preview;
+              onPartial(preview);
+            }
           }
         }
       );
@@ -818,10 +1068,11 @@ export class ManorMeetingBrain {
         onPartial(fallback.speech);
         return { ...fallback, latencyMs: totalMs || 1, source: 'local' };
       }
-      const parsed = parseTwoLineSpeech(content, fallback.speech);
-      parsed.speech = sanitizeDeadRouteRequests(parsed.speech, engine);
-      parsed.speech = sanitizeSelfConfession(parsed.speech, player, fallback.speech);
-      return { ...parsed, latencyMs: firstTokenMs || totalMs, source: 'llm' };
+      const finalRes = finalizeLlmSpeech(content, player, engine, fallback, firstTokenMs || totalMs);
+      if (finalRes.speech !== lastPublishedPreview) {
+        onPartial(finalRes.speech);
+      }
+      return finalRes;
     } catch (err) {
       console.warn(`[LLM-SPEECH-ERR] ${player.name}: ${String(err?.message || err || 'unknown').slice(0, 120)}`);
       onPartial(fallback.speech);
@@ -829,7 +1080,11 @@ export class ManorMeetingBrain {
     }
   }
 
-  async decideAllVotesParallel(aliveAIs, engine) {
+  async decideAllVotesParallel(aliveAIs, engine, onDecision = null) {
+    const notify = (dec) => {
+      if (typeof onDecision === 'function') onDecision(dec);
+      return dec;
+    };
     const tasks = aliveAIs.map(async (player) => {
       const aliveOthers = engine.players
         .filter((p) => p.alive && p.id !== player.id)
@@ -839,7 +1094,7 @@ export class ManorMeetingBrain {
       const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
 
       if (!hasValidLlmConfig(cfg) || hint.pushTarget || hint.forceSkip) {
-        return { playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' };
+        return notify({ playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' });
       }
 
       const ctx = buildCompactContext(player, engine, aliveOthers);
@@ -879,10 +1134,10 @@ export class ManorMeetingBrain {
           targetName = fallbackName;
         }
         // Guard against Good/Duck/Pelican throwing the match by voting out a Dodo baiter without hard kill/vent/blood proof!
-        if (player.role !== 'dodo' && targetName !== 'skip') {
+        if (player.role !== 'dodo' && targetName !== 'skip' && isDodoEnabledInRoom(engine)) {
           const { blatant: blatantDodos, warned: warnedDodos } = detectPublicDodoBaits(engine, aliveOthers);
           const isRound1DodoCaution =
-            engine.enableSpecialRoles && (engine.meeting?.round || 1) === 1 && aliveOthers.length >= 5;
+            isDodoEnabledInRoom(engine) && (engine.meeting?.round || 1) === 1 && aliveOthers.length >= 5;
           const hasHardProofOnTarget = (player.hardClues || []).some(
             (c) => c.target === targetName && c.score >= 95
           );
@@ -893,9 +1148,9 @@ export class ManorMeetingBrain {
             targetName = fallbackName;
           }
         }
-        return { playerId: player.id, targetName, latencyMs, source: 'llm' };
+        return notify({ playerId: player.id, targetName, latencyMs, source: 'llm' });
       } catch {
-        return { playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' };
+        return notify({ playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' });
       }
     });
 
@@ -917,14 +1172,15 @@ export class ManorMeetingBrain {
         : [];
 
     const crowdHeat = new Map();
+    const dodoEnabled = isDodoEnabledInRoom(engine);
     const { blatant: publicDodos, warned: warnedDodos } = detectPublicDodoBaits(engine, aliveOthers);
     const isRound1DodoCaution =
-      engine.enableSpecialRoles && (meeting.round || 1) === 1 && aliveOthers.length >= 5;
-    const dodoNames = new Set(isRound1DodoCaution ? warnedDodos : publicDodos);
+      dodoEnabled && (meeting.round || 1) === 1 && aliveOthers.length >= 5;
+    const dodoNames = new Set(dodoEnabled ? (isRound1DodoCaution ? warnedDodos : publicDodos) : []);
     if (hint.avoidTarget) dodoNames.add(hint.avoidTarget);
 
     for (const entry of meeting.transcript) {
-      if (BLATANT_DODO_BAIT_RE.test(entry.text) || /投我/.test(entry.text)) {
+      if (dodoEnabled && (BLATANT_DODO_BAIT_RE.test(entry.text) || /投我/.test(entry.text))) {
         dodoNames.add(entry.speakerName);
       }
       const targets = aliveOthers.filter((c) => c !== entry.speakerName);
@@ -957,6 +1213,10 @@ export class ManorMeetingBrain {
       );
       return !hardPool.some((c) => /当面变身|现出真身/.test(c.text));
     };
+
+    // Eyewitness hard proof (kill / vent / swallow / morph / blood >= 95) is NEVER overridden by bait talk (Dodo cannot kill/vent/swallow!).
+    const hardWitness = player.getTopHardSuspect(aliveOthers, 95);
+    if (hardWitness && hardWitness !== hint.avoidTarget && !isFramedByTwin(hardWitness)) return hardWitness;
 
     const hard = player.getTopHardSuspect(aliveOthers);
     if (hard && !dodoNames.has(hard) && !isFramedByTwin(hard)) return hard;
@@ -1400,6 +1660,59 @@ export class ManorMeetingBrain {
             : `${topSuspect}动线最可疑，这轮我投${topSuspect}。`
           : `信息不多，先听${remaining[0]}报路线。`
       }`
+    };
+  }
+
+  runLocalFollowUp(player, engine, aliveOthers, followUp) {
+    const role = player.role;
+    const fromName = followUp?.fromName || '前面的人';
+    const myRoute = (player.ai?.roomHistory || ['红毯宴会厅']).slice(-3).join('→');
+    const partner = getAlibiPartners(player, engine, aliveOthers).find((n) => n !== fromName);
+
+    if (followUp?.kind === 'add_clue' && followUp.clueText) {
+      return {
+        thought: `补充关键线索回应${fromName}`,
+        speech: `补一句：${followUp.clueText.slice(0, 44)}，大家投票前核实清楚！`
+      };
+    }
+
+    if (role === 'dodo') {
+      return {
+        thought: '装紧张回避问题吸引怀疑',
+        speech: `${fromName}别盯我，我刚才就是顺路经过，具体几步确实记混了。`
+      };
+    }
+
+    if (isDuckRole(role) || role === 'pelican') {
+      const fakeRoute = (player.ai?.playbook?.fakeRoute || ['红毯宴会厅', '庄园厨房']).slice(-2).join('→');
+      const scapegoat =
+        fromName && aliveOthers.includes(fromName)
+          ? fromName
+          : aliveOthers.find((n) => !isDuckRole(engine.players.find((p) => p.name === n)?.role)) || fromName;
+      return {
+        thought: `反驳${fromName}的质疑，保住假路线`,
+        speech: `回应${fromName}：我走的是${fakeRoute}根本没靠近尸体，${scapegoat}急着咬我才更可疑！`
+      };
+    }
+
+    const hard = player.getTopHardSuspect?.(aliveOthers, 95);
+    if (hard) {
+      return {
+        thought: `坚持亲眼铁证并回应${fromName}`,
+        speech: `回应${fromName}：我走${myRoute}${partner ? `有${partner}作证` : ''}，我手里有${hard}的铁证，这轮坚持投${hard}！`
+      };
+    }
+
+    if (partner) {
+      return {
+        thought: `用同行证人${partner}反驳${fromName}`,
+        speech: `回应${fromName}：我走${myRoute}一直和${partner}碰过面，${partner}能作证，别被${fromName}带偏！`
+      };
+    }
+
+    return {
+      thought: `正面解释路线回应${fromName}`,
+      speech: `回应${fromName}：我到现场前走的是${myRoute}，进门时就已经出事了，我没动过手，建议再核实${fromName}路线。`
     };
   }
 }

@@ -183,7 +183,7 @@ export class RoomManager {
     room.clients.set(clientId, ws);
     room.emptySince = 0;
     this.clientRoom.set(clientId, room.code);
-    const autoSpectator = !isReturning && e.phase === 'lobby' && seatedCount >= MAX_HUMANS_PER_ROOM;
+    const autoSpectator = !isReturning && (e.phase !== 'lobby' || seatedCount >= MAX_HUMANS_PER_ROOM);
     const human = e.registerHuman(clientId, autoSpectator ? { spectator: true } : {});
     return { ok: true, room, human, authToken: issuedToken };
   }

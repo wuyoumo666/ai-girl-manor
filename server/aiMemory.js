@@ -44,6 +44,19 @@ export const ROOM_NEIGHBORS = {
  * - Sheriff: stays stealthy early until holding hard proof or endgame.
  * - Dodo: chooses a subtle bait room to claim/linger around (no cheesy giveaways!).
  */
+/**
+ * Maps free-text personality description into concrete behavioral modifiers used during roam,
+ * partnering, promise keeping, and tactical risk decisions.
+ */
+export function getPersonaTraits(player) {
+  const txt = String(player?.persona || '');
+  return {
+    cautious: /冷静|谨慎|稳健|沉稳|保守|逻辑|耐心|小心|理性/.test(txt),
+    loyal: /温和|可靠|抱团|守约|仗义|善良|老实|信任|守护|重诺/.test(txt),
+    bluffer: /戏精|诈|带节奏|犀利|张扬|挑拨|激进|大胆|直爽/.test(txt)
+  };
+}
+
 export function initRoundPlaybook(player, engine) {
   const ai = player.ai;
   if (!ai.roundMemory) ai.roundMemory = [];
@@ -66,7 +79,8 @@ export function initRoundPlaybook(player, engine) {
     );
     const roll = Math.random();
     let deceptionStyle = 'steady_alibi';
-    if (engine.enableSpecialRoles && !mateAlreadyBluffing && roll < 0.45) {
+    const detectiveEnabled = engine.enableSpecialRoles && (!engine.enabledRoles || engine.enabledRoles.detective);
+    if (detectiveEnabled && !mateAlreadyBluffing && roll < 0.45) {
       deceptionStyle = 'fake_detective';
     } else if (roll < 0.8) {
       deceptionStyle = 'frame_sighting';
@@ -333,6 +347,39 @@ export function recordRoundMemory(engine, ejectResult) {
           p.ai.roundMemory.push(`第${round}轮 ${backers.join('、')} 曾替被放逐的 ${victimName} 说话`);
         }
       }
+    }
+  }
+
+  // Cross-round personal relationship & credibility updates from this meeting's votes, vouches, accusations, and caught lies!
+  const voteBreakdown = ejectResult?.voteBreakdown || [];
+  for (const p of engine.players) {
+    if (!p.alive) continue;
+    if (!p.ai.relationScores) p.ai.relationScores = new Map();
+    if (typeof p.ai.credibility !== 'number') p.ai.credibility = 0;
+
+    // 1. Anyone who voted for me loses my trust next round
+    for (const vb of voteBreakdown) {
+      if (vb.voterName && vb.voterName !== p.name && vb.targetName === p.name) {
+        p.ai.relationScores.set(vb.voterName, (p.ai.relationScores.get(vb.voterName) || 0) - 24);
+      }
+    }
+    // 2. Transcript vouches (+) vs direct accusations (-) against me
+    for (const t of transcript) {
+      if (t.speakerName === p.name || !t.text.includes(p.name)) continue;
+      if (/好人|偏保|作证|互证|互保|清白|可信|别投/.test(t.text)) {
+        p.ai.relationScores.set(t.speakerName, (p.ai.relationScores.get(t.speakerName) || 0) + 16);
+      } else if (/坏鸭|凶手|投|出|踩|假做任务|密道|撒谎/.test(t.text)) {
+        p.ai.relationScores.set(t.speakerName, (p.ai.relationScores.get(t.speakerName) || 0) - 16);
+      }
+    }
+    // 3. Anyone caught contradicting this player's sightings loses public credibility next round!
+    const caught = detectTranscriptContradictions(p, engine);
+    for (const c of caught) {
+      const liar = engine.players.find((pl) => pl.name === c.targetName);
+      if (liar) {
+        liar.ai.credibility = (liar.ai.credibility || 0) - 20;
+      }
+      p.ai.relationScores.set(c.targetName, (p.ai.relationScores.get(c.targetName) || 0) - 20);
     }
   }
 

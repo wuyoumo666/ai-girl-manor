@@ -49,7 +49,12 @@ import {
   VENT_RANGE,
   VOTE_DURATION_SEC
 } from '../shared/protocol.js';
-import { ManorMeetingBrain } from './aiMeeting.js';
+import {
+  extractAccusedTargets,
+  ManorMeetingBrain,
+  MAX_FOLLOWUP_SPEECHES,
+  selectNextFollowUpSpeaker
+} from './aiMeeting.js';
 import { initRoundPlaybook, recordRoundMemory } from './aiMemory.js';
 import { stepAIRoam } from './aiMotion.js';
 import {
@@ -59,6 +64,15 @@ import {
   resolveBodyCollisions,
   resolveWallCollision
 } from './physics.js';
+
+function shuffleArray(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
 
 export class ManorGameEngine {
   constructor(onEvent = () => {}, options = {}) {
@@ -77,6 +91,7 @@ export class ManorGameEngine {
     this.enabledRoles = createDefaultEnabledRoles(true);
     this.shareHostLlmForBots =
       options.shareHostLlmForBots !== undefined ? Boolean(options.shareHostLlmForBots) : true; // Public online rooms pass false by default; local unit tests keep true!
+    this.shareHostLlmOwnerId = null;
 
     this.globalLlmConfig = {
       enabled: false,
@@ -107,6 +122,415 @@ export class ManorGameEngine {
     this.allQuotes = [];
     this.matchStartedAt = 0;
     this.matchTimeline = [];
+    this.actionFrames = [];
+    this.lastActionSampleAt = 0;
+    this.fullMeetingRecords = [];
+    this.commitments = [];
+  }
+
+  formatElapsedSec(sec) {
+    const s = Math.max(0, Math.round(sec || 0));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  recordActionFrame(now = Date.now(), tag = '', sounds = []) {
+    if (!this.players.length) return;
+    const sec = Math.max(0, Math.round((now - (this.matchStartedAt || now)) / 1000));
+    const round = (this.roundNumber || 0) + 1;
+    const closedDoors = this.getClosedDoors(now).map((d) => ({ id: d.id, x: d.x, y: d.y, w: d.w, h: d.h }));
+    const frame = {
+      t: now,
+      sec,
+      time: this.formatElapsedSec(sec),
+      round,
+      tag: tag || '',
+      lightsOut: Boolean(this.lightsOut),
+      closedDoors,
+      players: this.players.map((p) => {
+        const disp = this.getDisplayedIdentity(p, now);
+        return {
+          id: p.id,
+          name: p.name,
+          color: p.color,
+          role: p.role,
+          alive: p.alive,
+          swallowedBy: p.swallowedBy || '',
+          x: Math.round(p.x),
+          y: Math.round(p.y),
+          roomName: getRoomAt(p.x, p.y).name,
+          morphed: Boolean(disp.morphed),
+          dispName: disp.name,
+          dispColor: disp.color,
+          doingTask: Boolean(p.doingTaskId)
+        };
+      }),
+      bodies: this.bodies.map((b) => ({
+        id: b.id,
+        victimName: b.victimName,
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        roomName: b.roomName || getRoomAt(b.x, b.y).name
+      })),
+      sounds: Array.isArray(sounds) ? sounds : []
+    };
+    this.actionFrames.push(frame);
+    if (this.actionFrames.length > 260) {
+      this.actionFrames.shift();
+    }
+    this.lastActionSampleAt = now;
+  }
+
+  /**
+   * Builds a strictly first-person POV key-moment replay for a living coach during Round Table.
+   * Preserves exact fog-of-war, lights-out, walls/doors, proximity sounds, and Morphling disguises
+   * (seeing two "2号" live replays as two "2号" without ever leaking the real Morphling!).
+   */
+  getCoachReplayFor(clientId) {
+    if (this.getViewerMode(clientId) !== 'coach') return null;
+    if (this.phase !== 'discuss' && this.phase !== 'vote') return null;
+    const curRound = this.roundNumber || 1;
+    const roundFrames = this.actionFrames.filter((f) => f.round === curRound);
+    if (!roundFrames.length) return [];
+
+    const povFrames = [];
+    let prevRoom = '';
+    let prevLights = false;
+    for (const f of roundFrames) {
+      const meAt = f.players.find((p) => p.id === clientId);
+      if (!meAt || !meAt.alive || meAt.swallowedBy) continue;
+      const observer = {
+        x: meAt.x,
+        y: meAt.y,
+        role: meAt.role,
+        alive: true
+      };
+      const visibleOthers = f.players.filter(
+        (o) =>
+          o.id !== clientId &&
+          o.alive &&
+          !o.swallowedBy &&
+          canPlayerSeePoint(observer, o.x, o.y, f.lightsOut, f.closedDoors)
+      );
+      const visList = [
+        {
+          name: meAt.name,
+          color: meAt.color,
+          x: meAt.x,
+          y: meAt.y,
+          roomName: meAt.roomName,
+          isSelf: true
+        },
+        ...visibleOthers.map((o) => ({
+          name: o.dispName,
+          color: o.dispColor,
+          x: o.x,
+          y: o.y,
+          roomName: o.roomName,
+          isSelf: false
+        }))
+      ];
+      // Detect twin sightings in POV (two distinct visible characters displaying the same seat name, e.g. two "2号")
+      const nameCounts = new Map();
+      for (const vp of visList) {
+        nameCounts.set(vp.name, (nameCounts.get(vp.name) || 0) + 1);
+      }
+      const twinNames = [...nameCounts.entries()].filter(([, cnt]) => cnt >= 2).map(([n]) => n);
+      const visBodies = f.bodies.filter((b) => canPlayerSeePoint(observer, b.x, b.y, f.lightsOut, f.closedDoors));
+      const heardSounds = (f.sounds || []).filter((s) => dist2D(meAt.x, meAt.y, s.x, s.y) <= KILL_SOUND_RANGE);
+
+      const tags = [];
+      if (twinNames.length) tags.push(`🎭 同屏两个${twinNames.join('、')}`);
+      if (visBodies.length) tags.push(`⚡ 发现${visBodies[0].victimName}倒地`);
+      if (heardSounds.length) tags.push(`🔊 听到${heardSounds[0].roomName}方向响动`);
+      if (f.lightsOut && !prevLights) tags.push('⚡ 全场停电');
+      if (meAt.roomName !== prevRoom) tags.push(`📍 进入${meAt.roomName}`);
+      const priority =
+        (twinNames.length ? 10 : 0) +
+        (visBodies.length ? 9 : 0) +
+        (heardSounds.length ? 8 : 0) +
+        (f.lightsOut !== prevLights ? 6 : 0) +
+        (visibleOthers.length >= 2 ? 4 : visibleOthers.length ? 2 : 0) +
+        (meAt.roomName !== prevRoom ? 1 : 0);
+
+      povFrames.push({
+        sec: f.sec,
+        time: f.time,
+        lightsOut: f.lightsOut,
+        myRoom: meAt.roomName,
+        myX: meAt.x,
+        myY: meAt.y,
+        closedDoors: f.closedDoors,
+        visiblePlayers: visList,
+        visibleBodies: visBodies.map((b) => ({ victimName: b.victimName, x: b.x, y: b.y, roomName: b.roomName })),
+        heardSounds: heardSounds.map((s) => ({ roomName: s.roomName, x: s.x, y: s.y, label: s.label || '打斗惨叫声' })),
+        highlight: tags.join(' · ') || `${meAt.roomName}（见${visibleOthers.map((o) => o.dispName).join('、') || '无人'}）`,
+        priority
+      });
+      prevRoom = meAt.roomName;
+      prevLights = f.lightsOut;
+    }
+
+    if (povFrames.length <= 12) {
+      return povFrames.map(({ priority, ...rest }) => rest);
+    }
+    // Keep highest-signal moments + chronological anchors (max 12 frames)
+    const pickedIdx = new Set([0, povFrames.length - 1]);
+    const byPriority = povFrames
+      .map((fr, idx) => ({ idx, priority: fr.priority }))
+      .sort((a, b) => b.priority - a.priority);
+    for (const item of byPriority) {
+      if (pickedIdx.size >= 12) break;
+      pickedIdx.add(item.idx);
+    }
+    return [...pickedIdx]
+      .sort((a, b) => a - b)
+      .map((idx) => {
+        const { priority, ...rest } = povFrames[idx];
+        return rest;
+      });
+  }
+
+  buildFactCheckData() {
+    const roomTrails = {};
+    const pairCoTravel = {};
+    const morphLog = [];
+    const byRound = new Map();
+    for (const f of this.actionFrames) {
+      if (!byRound.has(f.round)) byRound.set(f.round, []);
+      byRound.get(f.round).push(f);
+    }
+
+    for (const [round, frames] of byRound.entries()) {
+      const trails = {};
+      const pairs = {};
+      const activeMorphs = new Map();
+      const seatNames = this.players.map((p) => p.name);
+
+      for (const f of frames) {
+        const livingByName = new Map();
+        for (const p of f.players) {
+          if (!p.alive || p.swallowedBy) continue;
+          livingByName.set(p.name, p);
+          if (!trails[p.name]) trails[p.name] = [];
+          const list = trails[p.name];
+          const prev = list.at(-1);
+          if (prev && prev.room === p.roomName) {
+            prev.endSec = f.sec;
+            prev.endTime = f.time;
+          } else {
+            list.push({ room: p.roomName, startSec: f.sec, endSec: f.sec, startTime: f.time, endTime: f.time });
+          }
+          if (p.morphed && p.dispName !== p.name) {
+            const cur = activeMorphs.get(p.name);
+            if (cur && cur.asName === p.dispName && cur.room === p.roomName) {
+              cur.endSec = f.sec;
+              cur.endTime = f.time;
+            } else {
+              const rec = {
+                round,
+                realName: p.name,
+                asName: p.dispName,
+                room: p.roomName,
+                startSec: f.sec,
+                endSec: f.sec,
+                startTime: f.time,
+                endTime: f.time
+              };
+              morphLog.push(rec);
+              activeMorphs.set(p.name, rec);
+            }
+          } else {
+            activeMorphs.delete(p.name);
+          }
+        }
+
+        // Compute pairwise co-travel segments & exact separation point
+        for (let i = 0; i < seatNames.length; i++) {
+          for (let j = i + 1; j < seatNames.length; j++) {
+            const aName = seatNames[i];
+            const bName = seatNames[j];
+            const a = livingByName.get(aName);
+            const b = livingByName.get(bName);
+            if (!a || !b) continue;
+            const key = `${aName}|${bName}`;
+            const together = a.roomName === b.roomName && dist2D(a.x, a.y, b.x, b.y) <= 320;
+            if (!pairs[key]) pairs[key] = { shared: [], split: null, _wasTogether: false };
+            const rec = pairs[key];
+            if (together) {
+              const last = rec.shared.at(-1);
+              if (last && last.room === a.roomName && f.sec - last.endSec <= 4) {
+                last.endSec = f.sec;
+                last.endTime = f.time;
+              } else {
+                rec.shared.push({
+                  room: a.roomName,
+                  startSec: f.sec,
+                  endSec: f.sec,
+                  startTime: f.time,
+                  endTime: f.time
+                });
+              }
+              rec._wasTogether = true;
+            } else if (rec._wasTogether) {
+              rec.split = {
+                sec: f.sec,
+                time: f.time,
+                roomA: a.roomName,
+                roomB: b.roomName
+              };
+              rec._wasTogether = false;
+            }
+          }
+        }
+      }
+
+      const cleanPairs = {};
+      for (const [k, v] of Object.entries(pairs)) {
+        if (v.shared.length) cleanPairs[k] = { shared: v.shared, split: v.split };
+      }
+      roomTrails[round] = trails;
+      pairCoTravel[round] = cleanPairs;
+    }
+
+    return { roomTrails, pairCoTravel, morphLog };
+  }
+
+  buildTurningPoints() {
+    const highKinds = new Set(['kill', 'eject', 'rescue', 'commitment', 'swallow', 'swing']);
+    const items = [];
+    for (const ev of this.matchTimeline) {
+      if (highKinds.has(ev.kind) || /救出|独赢|放逐|违约|守约|反转/.test(ev.text)) {
+        items.push({ ...ev });
+      }
+    }
+    for (const mr of this.fullMeetingRecords) {
+      for (const sw of mr.voteSwings || []) {
+        items.push({
+          sec: sw.sec || 0,
+          time: sw.time || `R${mr.round}`,
+          round: mr.round,
+          icon: '🔄',
+          kind: 'swing',
+          room: '红毯圆桌',
+          text: sw.catalyst
+            ? `${sw.voterName} 改票（${sw.fromName} → ${sw.toName}），受 ${sw.catalyst.speakerName} 发言影响`
+            : `${sw.voterName} 改票（${sw.fromName} → ${sw.toName}）`
+        });
+      }
+    }
+    return items.slice(0, 14);
+  }
+
+  createCommitment(requester, keeper, kind, roomName, now = Date.now()) {
+    if (!requester?.alive || !keeper?.alive || requester.id === keeper.id) return null;
+    const labels = {
+      wait_at_door: '在门口等我',
+      fix_power_together: '一起去修电',
+      escort_task: '你做任务，我放风'
+    };
+    const kindLabel = labels[kind] || '结伴同行';
+    // Deduplicate active commitment between same pair
+    const existing = this.commitments.find(
+      (c) => c.status === 'active' && c.requesterId === requester.id && c.keeperId === keeper.id && c.kind === kind
+    );
+    if (existing) return existing;
+
+    const sec = Math.max(0, Math.round((now - (this.matchStartedAt || now)) / 1000));
+    const rec = {
+      id: `cm_${now}_${Math.random().toString(36).slice(2, 5)}`,
+      round: (this.roundNumber || 0) + 1,
+      kind,
+      kindLabel,
+      requesterId: requester.id,
+      requesterName: requester.name,
+      keeperId: keeper.id,
+      keeperName: keeper.name,
+      roomName,
+      promisedSec: sec,
+      promisedTime: this.formatElapsedSec(sec),
+      promisedAt: now,
+      expiresAt: now + (kind === 'fix_power_together' ? 14000 : 8000),
+      status: 'active',
+      outcomeText: '',
+      resolvedAt: 0
+    };
+    this.commitments.push(rec);
+    if (this.commitments.length > 40) this.commitments.shift();
+    // Separate promise from actual execution: oral agreement alone does NOT prove staying together!
+    requester.addClue(
+      `在${roomName}，${keeper.name}口头答应「${kindLabel}」（仅代表说过约定，是否守约看后续行动）`,
+      null,
+      0,
+      now
+    );
+    return rec;
+  }
+
+  hasActiveKeeperCommitment(playerId) {
+    return this.commitments.some(
+      (c) => c.status === 'active' && c.keeperId === playerId && (c.kind === 'wait_at_door' || c.kind === 'escort_task')
+    );
+  }
+
+  stepCommitments(now = Date.now()) {
+    for (const c of this.commitments) {
+      if (c.status !== 'active') continue;
+      const req = this.players.find((p) => p.id === c.requesterId);
+      const keep = this.players.find((p) => p.id === c.keeperId);
+      if (!req?.alive || !keep?.alive || req.swallowedBy || keep.swallowedBy) {
+        c.status = 'cancelled';
+        c.resolvedAt = now;
+        continue;
+      }
+      const keepRoom = getRoomAt(keep.x, keep.y).name;
+      const d = dist2D(req.x, req.y, keep.x, keep.y);
+
+      if (c.kind === 'fix_power_together') {
+        if (!this.lightsOut) {
+          c.status = 'kept';
+          c.resolvedAt = now;
+          c.outcomeText = '两人兑现约定，供电已恢复';
+          req.ai.relationScores ||= new Map();
+          req.ai.relationScores.set(keep.name, (req.ai.relationScores.get(keep.name) || 0) + 20);
+          req.addClue(`${keep.name}守约一起修好了电闸（实际行动验证）`, keep.name, -14, now);
+          this.recordTimeline('🤝', 'commitment', `${keep.name} 守约与 ${req.name} 一起完成了「${c.kindLabel}」`, '配电室', now);
+        } else if (now - c.promisedAt > 3000 && d > 440 && keepRoom !== '配电室' && dist2D(keep.x, keep.y, POWER_BOX.x, POWER_BOX.y) > 460) {
+          c.status = 'broken';
+          c.resolvedAt = now;
+          c.outcomeText = `答应一起修电却中途改去了${keepRoom}`;
+          req.ai.relationScores ||= new Map();
+          req.ai.relationScores.set(keep.name, (req.ai.relationScores.get(keep.name) || 0) - 26);
+          keep.ai.credibility = (keep.ai.credibility || 0) - 22;
+          req.addClue(`${keep.name}答应「一起去修电」，但中途脱队去了${keepRoom}（违约）`, keep.name, 22, now);
+          this.recordTimeline('💔', 'commitment', `${keep.name} 违背与 ${req.name} 的「${c.kindLabel}」约定，中途离开去了${keepRoom}`, keepRoom, now);
+        } else if (now >= c.expiresAt) {
+          c.status = 'kept';
+          c.resolvedAt = now;
+          c.outcomeText = '一路结伴前往配电室';
+        }
+        continue;
+      }
+
+      // wait_at_door / escort_task
+      if (keepRoom !== c.roomName && d > 360) {
+        c.status = 'broken';
+        c.resolvedAt = now;
+        c.outcomeText = `承诺「${c.kindLabel}」却中途离开去了${keepRoom}`;
+        req.ai.relationScores ||= new Map();
+        req.ai.relationScores.set(keep.name, (req.ai.relationScores.get(keep.name) || 0) - 30);
+        keep.ai.credibility = (keep.ai.credibility || 0) - 25;
+        req.addClue(`${keep.name}在${c.roomName}答应「${c.kindLabel}」，但中途离开去了${keepRoom}（违约）`, keep.name, 24, now);
+        this.recordTimeline('💔', 'commitment', `${keep.name} 违背对 ${req.name} 的「${c.kindLabel}」承诺，中途离开去了${keepRoom}`, c.roomName, now);
+      } else if (now >= c.expiresAt || (!req.doingTaskId && now - c.promisedAt >= 4500 && d <= 320)) {
+        c.status = 'kept';
+        c.resolvedAt = now;
+        c.outcomeText = `全程在${c.roomName}守约完成`;
+        req.ai.relationScores ||= new Map();
+        req.ai.relationScores.set(keep.name, (req.ai.relationScores.get(keep.name) || 0) + 22);
+        req.addClue(`${keep.name}在${c.roomName}全程守约完成了「${c.kindLabel}」（实际行动验证）`, keep.name, -16, now);
+        this.recordTimeline('🤝', 'commitment', `${keep.name} 在${c.roomName}守约完成了对 ${req.name} 的「${c.kindLabel}」承诺`, c.roomName, now);
+      }
+    }
   }
 
   recordTimeline(icon, kind, text, room = '', now = Date.now()) {
@@ -130,7 +554,7 @@ export class ManorGameEngine {
     if (player?.llmConfig?.enabled && player.llmConfig.apiKey && player.llmConfig.baseUrl && player.llmConfig.model) {
       return player.llmConfig.model;
     }
-    if (this.shareHostLlmForBots && this.hostId) {
+    if (this.shareHostLlmForBots && this.hostId && (!this.shareHostLlmOwnerId || this.shareHostLlmOwnerId === this.hostId)) {
       const host = this.humans.get(this.hostId);
       if (host?.llmConfig?.enabled && host.llmConfig.apiKey && host.llmConfig.baseUrl && host.llmConfig.model) {
         return `${host.llmConfig.model}（请客）`;
@@ -157,12 +581,30 @@ export class ManorGameEngine {
   }
 
   ensureHost() {
-    if (this.hostId) {
-      const current = this.humans.get(this.hostId);
-      if (current && current.connected) return;
+    const prevHostId = this.hostId;
+    if (prevHostId) {
+      const current = this.humans.get(prevHostId);
+      if (current && current.connected) {
+        if (this.shareHostLlmForBots && !this.shareHostLlmOwnerId) {
+          this.shareHostLlmOwnerId = prevHostId;
+        }
+        return;
+      }
     }
     const next = [...this.humans.values()].find((h) => h.connected);
-    this.hostId = next ? next.id : null;
+    const nextHostId = next ? next.id : null;
+    this.hostId = nextHostId;
+    if (!prevHostId && nextHostId) {
+      if (this.shareHostLlmForBots && !this.shareHostLlmOwnerId) {
+        this.shareHostLlmOwnerId = nextHostId;
+      }
+      return;
+    }
+    // Security & billing: NEVER transfer paid host-sharing responsibility to a new host automatically!
+    if (prevHostId && nextHostId !== prevHostId) {
+      this.shareHostLlmForBots = false;
+      this.shareHostLlmOwnerId = null;
+    }
   }
 
   registerHuman(clientId, cfg = {}) {
@@ -221,6 +663,8 @@ export class ManorGameEngine {
       spectator,
       llmConfig: nextLlm,
       ready: existing ? existing.ready : false,
+      revealedSpectator: existing ? Boolean(existing.revealedSpectator) : false,
+      eliminatedChoiceAck: existing ? Boolean(existing.eliminatedChoiceAck) : false,
       connected: true,
       disconnectedAt: 0,
       voiceEnabled: existing ? existing.voiceEnabled : false,
@@ -246,8 +690,8 @@ export class ManorGameEngine {
     if (player?.llmConfig?.enabled && player.llmConfig.apiKey && player.llmConfig.baseUrl && player.llmConfig.model) {
       return player.llmConfig;
     }
-    // Testing convenience toggle: when enabled by host, seats without their own API share the host's API in server RAM (never broadcast!)
-    if (this.shareHostLlmForBots && this.hostId) {
+    // Testing convenience toggle: ONLY share when enabled explicitly by the CURRENT host (never auto-billed after host transfer!)
+    if (this.shareHostLlmForBots && this.hostId && (!this.shareHostLlmOwnerId || this.shareHostLlmOwnerId === this.hostId)) {
       const host = this.humans.get(this.hostId);
       if (host?.llmConfig?.enabled && host.llmConfig.apiKey && host.llmConfig.baseUrl && host.llmConfig.model) {
         return host.llmConfig;
@@ -291,6 +735,33 @@ export class ManorGameEngine {
     return { ok: true };
   }
 
+  getViewerMode(clientId) {
+    if (this.phase === 'ended') return 'spectator';
+    const me = this.players.find((p) => p.id === clientId) || null;
+    if (!me) return 'spectator';
+    if (me.alive) return 'coach';
+    const h = this.humans.get(clientId);
+    return h?.revealedSpectator ? 'spectator' : 'guess';
+  }
+
+  choosePostElimMode(clientId, mode = 'guess') {
+    if (this.phase === 'lobby' || this.phase === 'ended') return { ok: false, error: '当前不在对局中' };
+    const h = this.humans.get(clientId);
+    const me = this.players.find((p) => p.id === clientId);
+    if (!h || !me) return { ok: false, error: '未找到你的参赛记录' };
+    if (me.alive) return { ok: false, error: '你的 AI 尚未正式淘汰，仍在对局中' };
+    if (mode === 'reveal') {
+      h.revealedSpectator = true;
+      h.eliminatedChoiceAck = true;
+      return { ok: true, viewerMode: 'spectator' };
+    }
+    if (h.revealedSpectator) {
+      return { ok: false, error: '本局已揭晓身份转为观战，无法退回教练或竞猜视角' };
+    }
+    h.eliminatedChoiceAck = true;
+    return { ok: true, viewerMode: 'guess' };
+  }
+
   /**
    * Whitelist of socket messages the official coach client sends. Coaches never steer their fighter
    * directly (move/kill/vote/speak/tasks), so any other type is dropped and returns false.
@@ -311,6 +782,9 @@ export class ManorGameEngine {
         return true;
       case 'coach_whisper':
         this.sendCoachWhisper(clientId, msg.text, now);
+        return true;
+      case 'choose_post_elim':
+        this.choosePostElimMode(clientId, msg.mode === 'reveal' ? 'reveal' : 'guess');
         return true;
       case 'update_lobby':
         this.updateLobbySettings(msg.settings || {}, clientId);
@@ -374,8 +848,7 @@ export class ManorGameEngine {
 
   addGhostChat(clientId, text, now = Date.now()) {
     const h = this.humans.get(clientId);
-    const p = this.players.find((pl) => pl.id === clientId);
-    if (!h || (p && p.alive)) return false;
+    if (!h || this.getViewerMode(clientId) !== 'spectator') return false;
     const clean = String(text || '').trim().slice(0, 80);
     if (!clean) return false;
     this.ghostChat.push({
@@ -406,7 +879,10 @@ export class ManorGameEngine {
       this.enableSpecialRoles = cfg.enableSpecialRoles;
       this.enabledRoles = createDefaultEnabledRoles(this.enableSpecialRoles);
     }
-    if (typeof cfg.shareHostLlmForBots === 'boolean') this.shareHostLlmForBots = cfg.shareHostLlmForBots;
+    if (typeof cfg.shareHostLlmForBots === 'boolean') {
+      this.shareHostLlmForBots = cfg.shareHostLlmForBots;
+      this.shareHostLlmOwnerId = cfg.shareHostLlmForBots ? (clientId || this.hostId || null) : null;
+    }
     if (typeof cfg.isPublic === 'boolean') this.isPublic = cfg.isPublic;
     if (cfg.globalLlmConfig) {
       const g = cfg.globalLlmConfig;
@@ -433,7 +909,12 @@ export class ManorGameEngine {
       now = nowOrClientId;
     }
 
+    this.clearVoteRevealTimers();
     this.meetingBrain.clearPrefetch();
+    for (const h of this.humans.values()) {
+      h.revealedSpectator = false;
+      h.eliminatedChoiceAck = false;
+    }
     this.players = [];
     this.bodies = [];
     this.roamChatLog = [];
@@ -454,6 +935,10 @@ export class ManorGameEngine {
     this.allQuotes = [];
     this.matchStartedAt = now;
     this.matchTimeline = [];
+    this.actionFrames = [];
+    this.lastActionSampleAt = 0;
+    this.fullMeetingRecords = [];
+    this.commitments = [];
 
     const activeHumans = [...this.humans.values()].filter((h) => !h.spectator && h.connected);
     const targetTotal = Math.max(activeHumans.length, Math.min(8, Math.max(5, this.totalPlayers)));
@@ -504,7 +989,7 @@ export class ManorGameEngine {
     }
 
     // Assign iconic Goose Goose Duck roles cleanly (5-6 players max 1 Duck; 7-8 players allow up to 2 Ducks)
-    const shuffled = [...this.players].sort(() => Math.random() - 0.5);
+    const shuffled = shuffleArray(this.players);
     const maxDucks = this.players.length >= 7 ? 2 : 1;
     const actualDucks = Math.min(this.duckCount, maxDucks);
     let cursor = 0;
@@ -519,7 +1004,7 @@ export class ManorGameEngine {
       // Host explicitly chose a single special duck -> guarantee it appears in the match!
       duckPool = [enabledDuckSpecials[0], 'duck'];
     } else {
-      duckPool = [...enabledDuckSpecials, 'duck'].sort(() => Math.random() - 0.5);
+      duckPool = shuffleArray([...enabledDuckSpecials, 'duck']);
     }
     for (let i = 0; i < actualDucks; i++) {
       shuffled[cursor++].role = duckPool[i % duckPool.length];
@@ -527,7 +1012,7 @@ export class ManorGameEngine {
     if (roleOn('sheriff') && cursor < shuffled.length) shuffled[cursor++].role = 'sheriff';
     if (roleOn('detective') && cursor < shuffled.length) shuffled[cursor++].role = 'detective';
     if (roleOn('canadian') && cursor < shuffled.length) shuffled[cursor++].role = 'canadian';
-    const enabledNeutrals = ['pelican', 'dodo'].filter((id) => roleOn(id)).sort(() => Math.random() - 0.5);
+    const enabledNeutrals = shuffleArray(['pelican', 'dodo'].filter((id) => roleOn(id)));
     if (enabledNeutrals.length && cursor < shuffled.length && this.players.length >= 5) {
       shuffled[cursor++].role = enabledNeutrals[0];
       if (this.players.length >= 7 && enabledNeutrals.length >= 2 && cursor < shuffled.length) {
@@ -545,6 +1030,8 @@ export class ManorGameEngine {
       p.ai.nextTaskAt = now + 7000 + i * 2500 + Math.random() * 4000;
       initRoundPlaybook(p, this);
     });
+    // Record initial frame right as the round begins!
+    this.recordActionFrame(now, 'round_start');
     this.phase = 'roam';
     this.roamStartedAt = now;
     this.onEvent({ type: 'match_started' });
@@ -554,7 +1041,7 @@ export class ManorGameEngine {
   createPlayer(id, name, isAI, color, hat, persona, seed, coachId = null, llmConfig = null, coachName = '') {
     // Pick 6 distinct tasks spread across different rooms so players naturally disperse across the 12-room manor!
     const byRoom = new Map();
-    for (const t of [...TASKS].sort(() => Math.random() - 0.5)) {
+    for (const t of shuffleArray(TASKS)) {
       if (!byRoom.has(t.roomId)) byRoom.set(t.roomId, t.id);
     }
     const pickedTasks = [...byRoom.values()].slice(0, 6);
@@ -707,8 +1194,17 @@ export class ManorGameEngine {
     });
   }
 
+  clearVoteRevealTimers() {
+    if (!this.meeting?.voteRevealTimers?.length) return;
+    for (const timer of this.meeting.voteRevealTimers) {
+      clearTimeout(timer);
+    }
+    this.meeting.voteRevealTimers = [];
+  }
+
   returnToLobby(clientId = null) {
     if (clientId && this.hostId && clientId !== this.hostId) return false;
+    this.clearVoteRevealTimers();
     this.meetingBrain.clearPrefetch();
     this.phase = 'lobby';
     this.players = [];
@@ -721,9 +1217,17 @@ export class ManorGameEngine {
     this.ghostChat = [];
     this.matchStartedAt = 0;
     this.matchTimeline = [];
+    this.actionFrames = [];
+    this.lastActionSampleAt = 0;
+    this.fullMeetingRecords = [];
+    this.commitments = [];
     for (const [id, h] of this.humans.entries()) {
       if (!h.connected) this.humans.delete(id);
-      else h.ready = false;
+      else {
+        h.ready = false;
+        h.revealedSpectator = false;
+        h.eliminatedChoiceAck = false;
+      }
     }
     this.ensureHost();
     return true;
@@ -924,6 +1428,7 @@ export class ManorGameEngine {
     for (const pl of this.players) pl.watchingCamIndex = -1;
     this.onEvent({ type: 'lights_out', by: player.name });
     this.recordTimeline('⚡', 'sabotage', `${player.name}（${ROLES[player.role].name}）拉闸切断了庄园供电`, '', now);
+    this.recordActionFrame(now, 'lights_out');
     return true;
   }
 
@@ -1153,6 +1658,7 @@ export class ManorGameEngine {
       y: morphling.y
     });
     this.recordTimeline('🎭', 'morph', `${morphling.name}（变形鸭）变身伪装成了 ${picked.name}`, rm, now);
+    this.recordActionFrame(now, 'morph');
     return true;
   }
 
@@ -2040,6 +2546,7 @@ export class ManorGameEngine {
       { pelicanFreedIds: pelicanRelease.freedIds, pelicanFreedNames: pelicanRelease.freedNames }
     );
     this.notifyKillSoundListeners(killer, target, target.x, target.y, rm, now);
+    this.recordActionFrame(now, 'kill', [{ x: Math.round(target.x), y: Math.round(target.y), roomName: rm, label: '打斗惨叫声' }]);
     this.onEvent({
       type: 'kill',
       killerId: killer.id,
@@ -2240,6 +2747,7 @@ export class ManorGameEngine {
         ? [...alive.slice(repIdx), ...alive.slice(0, repIdx)].map((p) => p.id)
         : alive.map((p) => p.id);
 
+    this.recordActionFrame(now, 'meeting_start');
     this.meetingBrain.clearPrefetch();
     this.roundNumber = (this.roundNumber || 0) + 1;
     this.meeting = {
@@ -2260,9 +2768,25 @@ export class ManorGameEngine {
       liveSpeech: null,
       votingBusy: false,
       transcript: [],
-      votes: new Map(), // voterId -> targetId | 'skip'
+      followUpCount: 0,
+      followUpSpokenIds: new Set(),
+      inFollowUp: false,
+      activeFollowUp: null,
+      preDiscussionVotes: new Map(), // Private pre-discussion leaning (never sent live; revealed at settlement!)
+      votes: new Map(), // voterId -> targetId | 'skip' (revealed votes)
+      pendingVotes: new Map(), // voterId -> targetId | 'skip' (authoritative ledger recorded on LLM return)
+      aiVotesScheduled: false,
+      voteRevealTimers: [],
       humanDoneIds: new Set()
     };
+
+    // Snapshot each living AI's private initial leaning BEFORE anyone speaks (for settlement vote-swing analysis)
+    for (const p of alive) {
+      if (!p.isAI) continue;
+      const aliveOthers = alive.filter((o) => o.id !== p.id).map((o) => o.name);
+      const initialTarget = this.meetingBrain.decideLocalVote(p, this, aliveOthers);
+      this.meeting.preDiscussionVotes.set(p.id, initialTarget || 'skip');
+    }
 
     // Speculative alert-phase prefetch: AI #1 starts generating while the 2.6s alarm plays!
     const firstSpeaker = this.players.find((p) => p.id === speakerQueue[0] && p.alive);
@@ -2317,6 +2841,26 @@ export class ManorGameEngine {
   }
 
   tallyVotesAndEject(now) {
+    this.clearVoteRevealTimers();
+    if (this.meeting?.pendingVotes?.size) {
+      for (const [voterId, targetId] of this.meeting.pendingVotes.entries()) {
+        if (this.meeting.votes.has(voterId)) continue;
+        const voter = this.players.find((p) => p.id === voterId && p.alive);
+        if (!voter) continue;
+        const valid = targetId === 'skip' || this.players.some((p) => p.id === targetId && p.alive);
+        this.meeting.votes.set(voterId, valid ? targetId : 'skip');
+      }
+    }
+    // Deadline fallback: when AI voting was scheduled, any living AI whose model never returned still casts its deterministic local vote.
+    if (this.meeting?.aiVotesScheduled) {
+      for (const voter of this.players) {
+        if (!voter.alive || !voter.isAI || this.meeting.votes.has(voter.id)) continue;
+        const aliveOthers = this.players.filter((p) => p.alive && p.id !== voter.id).map((p) => p.name);
+        const fallbackName = this.meetingBrain.decideLocalVote(voter, this, aliveOthers);
+        const target = this.players.find((p) => p.alive && p.name === fallbackName);
+        this.meeting.votes.set(voter.id, target ? target.id : 'skip');
+      }
+    }
     const counts = new Map();
     for (const target of this.meeting.votes.values()) {
       counts.set(target, (counts.get(target) || 0) + 1);
@@ -2352,12 +2896,95 @@ export class ManorGameEngine {
       const v = this.players.find((p) => p.id === voterId);
       const t = this.players.find((p) => p.id === targetId);
       return {
+        voterId,
         voterName: v?.name || '',
         voterColor: v?.color || '#fff',
         targetId,
         targetName: targetId === 'skip' ? '弃票' : t?.name || ''
       };
     });
+
+    // Compare private pre-discussion leaning vs final vote -> highlight ONLY genuine vote swings!
+    const voteSwings = [];
+    const secNow = Math.max(0, Math.round((now - (this.matchStartedAt || now)) / 1000));
+    const timeNow = this.formatElapsedSec(secNow);
+    const transcriptList = this.meeting.transcript || [];
+    for (const vb of voteBreakdown) {
+      const preRaw = this.meeting.preDiscussionVotes?.get(vb.voterId);
+      if (!preRaw) continue;
+      const fromName = preRaw === 'skip' ? '弃票' : preRaw;
+      const toName = vb.targetName || '弃票';
+      if (fromName === toName) continue;
+
+      const voter = this.players.find((p) => p.id === vb.voterId);
+      let catalyst = null;
+      if (
+        voter?.coachWhisper?.scope === 'meeting' &&
+        ((toName === '弃票' && /弃票|跳过/.test(voter.coachWhisper.text)) ||
+          (toName !== '弃票' && voter.coachWhisper.text.includes(toName)))
+      ) {
+        catalyst = { speakerName: '教练耳麦密令', text: voter.coachWhisper.text };
+      } else if (toName !== '弃票') {
+        // Attach a transcript quote ONLY if that speaker actually accused/pointed at `toName`!
+        let bestEntry = null;
+        let bestWeight = 0;
+        for (const entry of transcriptList) {
+          if (entry.speakerId === vb.voterId) continue;
+          const weight = extractAccusedTargets(entry.text, [toName]).get(toName) || 0;
+          if (weight > bestWeight) {
+            bestWeight = weight;
+            bestEntry = entry;
+          }
+        }
+        if (bestEntry && bestWeight >= 20) {
+          catalyst = { speakerName: bestEntry.speakerName, text: bestEntry.text };
+        }
+      } else {
+        // Switched to skip: attach catalyst ONLY if someone explicitly warned about Dodo / twin / urged skip
+        const skipEntry = [...transcriptList]
+          .reverse()
+          .find((e) => e.speakerId !== vb.voterId && /呆呆鸟|变形鸭顶包|先弃票|先skip|证据不足/.test(e.text));
+        if (skipEntry) {
+          catalyst = { speakerName: skipEntry.speakerName, text: skipEntry.text };
+        }
+      }
+
+      voteSwings.push({
+        voterName: vb.voterName,
+        voterColor: vb.voterColor,
+        fromName,
+        toName,
+        catalyst,
+        sec: secNow,
+        time: timeNow
+      });
+    }
+
+    const meetingRecord = {
+      round: this.meeting.round || this.roundNumber || 1,
+      reason: this.meeting.reason,
+      reporterName: this.meeting.reporterName,
+      victimName: this.meeting.victimName,
+      location: this.meeting.location,
+      transcript: transcriptList.map((t) => ({
+        id: t.id,
+        round: this.meeting.round || this.roundNumber || 1,
+        speakerId: t.speakerId,
+        speakerName: t.speakerName,
+        color: t.color,
+        roleName: t.roleName || '',
+        text: t.text,
+        thought: t.thought || '',
+        isFollowUp: Boolean(t.isFollowUp),
+        replyToName: t.replyToName || '',
+        source: t.source || 'local'
+      })),
+      voteTotals,
+      voteBreakdown,
+      voteSwings,
+      ejectTitle: ''
+    };
+    this.fullMeetingRecords.push(meetingRecord);
 
     if (tied || topTarget === 'skip' || topVotes === 0) {
       this.ejectResult = {
@@ -2367,6 +2994,7 @@ export class ManorGameEngine {
         voteTotals,
         voteBreakdown
       };
+      meetingRecord.ejectTitle = this.ejectResult.title;
       this.phase = 'eject';
       this.phaseEndsAt = now + EJECT_DURATION_MS;
       this.recordTimeline('⚖️', 'vote', `圆桌投票：${tied ? '平票' : '多数弃票'}，无人被放逐`, '红毯圆桌', now);
@@ -2399,6 +3027,7 @@ export class ManorGameEngine {
         voteTotals,
         voteBreakdown
       };
+      meetingRecord.ejectTitle = this.ejectResult.title;
       this.phase = 'eject';
       this.phaseEndsAt = now + (willSettleNow && !isDodoWin ? 2200 : EJECT_DURATION_MS);
       this.recordTimeline(
@@ -2623,6 +3252,10 @@ export class ManorGameEngine {
 
     const freePlayers = this.players.filter((p) => p.alive && !p.swallowedBy);
     resolveBodyCollisions(freePlayers, PLAYER_RADIUS, this.getClosedDoors(now));
+    this.stepCommitments(now);
+    if (!this.lastActionSampleAt || now - this.lastActionSampleAt >= 1500) {
+      this.recordActionFrame(now);
+    }
     this.checkWinConditions(now);
   }
 
@@ -2688,11 +3321,83 @@ export class ManorGameEngine {
     if (m.aiSpeakingBusy || now < m.nextSpeakAt) return;
 
     if (m.speakerIndex >= m.speakerQueue.length) {
-      // All speakers finished -> enter voting phase!
-      this.phase = 'vote';
-      this.phaseEndsAt = now + VOTE_DURATION_SEC * 1000;
-      this.onEvent({ type: 'vote_started' });
-      this.scheduleAIVotes(now);
+      // Opening statements complete -> bounded free debate (max 3 follow-ups total, max 1 per player)
+      const nextFollowUp = selectNextFollowUpSpeaker(m, this);
+      if (!nextFollowUp) {
+        m.inFollowUp = false;
+        m.activeFollowUp = null;
+        this.phase = 'vote';
+        this.phaseEndsAt = now + VOTE_DURATION_SEC * 1000;
+        this.onEvent({ type: 'vote_started' });
+        this.scheduleAIVotes(now);
+        return;
+      }
+
+      const speaker = nextFollowUp.player;
+      m.inFollowUp = true;
+      m.activeFollowUp = nextFollowUp;
+      m.followUpSpokenIds.add(speaker.id);
+      m.followUpCount = (m.followUpCount || 0) + 1;
+      m.aiSpeakingBusy = true;
+      m.liveSpeech = {
+        speakerId: speaker.id,
+        speakerName: speaker.name,
+        color: speaker.color,
+        text: '',
+        isFollowUp: true,
+        replyToName: nextFollowUp.fromName || ''
+      };
+      this.meetingBrain
+        .generateSpeechStream(
+          speaker,
+          this,
+          (partial) => {
+            if (this.phase === 'discuss' && this.meeting?.liveSpeech?.speakerId === speaker.id) {
+              this.meeting.liveSpeech.text = partial;
+            }
+          },
+          { followUp: nextFollowUp }
+        )
+        .then((res) => {
+          m.aiSpeakingBusy = false;
+          m.liveSpeech = null;
+          m.activeFollowUp = null;
+          if (this.phase !== 'discuss' || !this.meeting) return;
+          speaker.lastThought = res.thought;
+          const entry = {
+            id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            speakerId: speaker.id,
+            speakerName: speaker.name,
+            color: speaker.color,
+            hat: speaker.hat,
+            text: res.speech,
+            thought: res.thought,
+            roleName: ROLES[speaker.role].name,
+            latencyMs: res.latencyMs || 0,
+            source: res.source || 'local',
+            isFollowUp: true,
+            replyToName: nextFollowUp.fromName || '',
+            followUpReason: nextFollowUp.reason || '',
+            time: Date.now()
+          };
+          m.transcript.push(entry);
+          this.allQuotes.push(entry);
+          this.onEvent({
+            type: 'meeting_speech',
+            speakerName: speaker.name,
+            source: entry.source,
+            text: entry.text,
+            isFollowUp: true
+          });
+          const readMs = Math.max(2800, Math.min(4800, entry.text.length * 90));
+          m.nextSpeakAt = Date.now() + readMs;
+        })
+        .catch(() => {
+          m.aiSpeakingBusy = false;
+          m.liveSpeech = null;
+          m.activeFollowUp = null;
+          m.nextSpeakAt = Date.now() + 900;
+        });
       return;
     }
 
@@ -2771,27 +3476,48 @@ export class ManorGameEngine {
 
   scheduleAIVotes(now) {
     const aliveAI = this.players.filter((p) => p.alive && p.isAI);
-    if (!aliveAI.length || !this.meeting) return;
-    this.meeting.votingBusy = true;
+    const meeting = this.meeting;
+    if (!aliveAI.length || !meeting) return;
+    meeting.votingBusy = true;
+    meeting.aiVotesScheduled = true;
     void now;
 
+    let revealIndex = 0;
+    const registered = new Set();
+    const recordDecision = (dec) => {
+      if (!dec?.playerId || registered.has(dec.playerId)) return;
+      if (this.phase !== 'vote' || this.meeting !== meeting) return;
+      registered.add(dec.playerId);
+      const target = this.players.find((p) => p.alive && p.name === dec.targetName);
+      const targetId = target ? target.id : 'skip';
+      // Authoritative ledger: recorded immediately when LLM returns so slow seats NEVER drop at deadline!
+      meeting.pendingVotes.set(dec.playerId, targetId);
+
+      const idx = revealIndex++;
+      const totalExpected = Math.max(1, aliveAI.length);
+      const timeLeft = Math.max(0, this.phaseEndsAt - Date.now() - 450);
+      const desiredDelay = 1200 + idx * 800;
+      const maxSlot = Math.floor((timeLeft / totalExpected) * (idx + 1));
+      const delay = timeLeft <= 250 ? 0 : Math.min(desiredDelay, Math.max(120, maxSlot));
+      const timer = setTimeout(() => {
+        if (this.phase === 'vote' && this.meeting === meeting) {
+          this.castVote(dec.playerId, targetId, Date.now());
+        }
+      }, delay);
+      meeting.voteRevealTimers.push(timer);
+    };
+
     this.meetingBrain
-      .decideAllVotesParallel(aliveAI, this)
+      .decideAllVotesParallel(aliveAI, this, recordDecision)
       .then((decisions) => {
-        if (this.phase !== 'vote' || !this.meeting) return;
-        this.meeting.votingBusy = false;
-        decisions.forEach((dec, i) => {
-          const target = this.players.find((p) => p.alive && p.name === dec.targetName);
-          const targetId = target ? target.id : 'skip';
-          setTimeout(() => {
-            if (this.phase === 'vote') {
-              this.castVote(dec.playerId, targetId, Date.now());
-            }
-          }, 3000 + i * 1100);
-        });
+        if (this.phase !== 'vote' || this.meeting !== meeting) return;
+        meeting.votingBusy = false;
+        if (Array.isArray(decisions)) {
+          for (const dec of decisions) recordDecision(dec);
+        }
       })
       .catch(() => {
-        if (this.meeting) this.meeting.votingBusy = false;
+        if (this.meeting === meeting) meeting.votingBusy = false;
       });
   }
 
@@ -2932,7 +3658,11 @@ export class ManorGameEngine {
         tasksDone: ROLES[p.role].faction === 'goose' ? p.completedTasks.size : 0
       })),
       timeline: this.matchTimeline.slice(),
-      quotes: this.allQuotes.slice(-6),
+      turningPoints: this.buildTurningPoints(),
+      meetings: this.fullMeetingRecords.slice(),
+      factCheck: this.buildFactCheckData(),
+      commitments: this.commitments.slice(-24),
+      quotes: this.allQuotes.slice(-12),
       endedAt: now
     };
     this.onEvent({ type: 'match_ended', summary: this.summary });
@@ -2952,8 +3682,26 @@ export class ManorGameEngine {
    * a reduced copy or null for living players so F12 never reveals killers, bombers or task-doers.
    */
   filterEventFor(event, clientId, now = Date.now()) {
+    const viewerMode = this.getViewerMode(clientId);
+    if (viewerMode === 'spectator') return event;
+    if (viewerMode === 'guess') {
+      // Eliminated coach who chose "keep guessing": ONLY public meeting/vote/lights/end events (zero hidden roam coords or roles!)
+      switch (event.type) {
+        case 'meeting_alert':
+        case 'meeting_speech':
+        case 'vote_started':
+        case 'vote_cast':
+        case 'eject_result':
+        case 'match_ended':
+        case 'lights_out':
+        case 'power_restored':
+          return event;
+        default:
+          return null;
+      }
+    }
     const me = this.players.find((p) => p.id === clientId) || null;
-    if (this.phase === 'ended' || !me || !me.alive) return event;
+    if (!me) return event;
     const isMine = (...ids) => ids.includes(clientId);
     switch (event.type) {
       case 'kill':
@@ -2998,7 +3746,10 @@ export class ManorGameEngine {
 
   getSnapshotFor(clientId, now = Date.now()) {
     const me = this.players.find((p) => p.id === clientId) || null;
-    const omniscient = this.phase === 'ended' || !me || !me.alive;
+    const viewerMode = this.getViewerMode(clientId);
+    const omniscient = viewerMode === 'spectator';
+    const isGuessMode = viewerMode === 'guess';
+    const humanRec = this.humans.get(clientId);
 
     const finalDuel = this.isFinalDuel();
     const combatLockSec = finalDuel ? 3 : OPENING_KILL_LOCK_SEC;
@@ -3062,21 +3813,22 @@ export class ManorGameEngine {
 
     const visiblePlayers = this.players.flatMap((p) => {
       const hiddenInBelly = Boolean(p.swallowedBy) && this.phase === 'roam';
-      const inVision =
-        !hiddenInBelly &&
-        (omniscient ||
-          p.id === clientId ||
-          this.phase !== 'roam' ||
-          (p.alive &&
-            (canPlayerSeePoint(me, p.x, p.y, this.lightsOut, closedDoors) || canSeeViaCam(p.x, p.y))));
+      const inVision = isGuessMode
+        ? this.phase !== 'roam'
+        : !hiddenInBelly &&
+          (omniscient ||
+            p.id === clientId ||
+            this.phase !== 'roam' ||
+            (p.alive &&
+              (canPlayerSeePoint(me, p.x, p.y, this.lightsOut, closedDoors) || canSeeViaCam(p.x, p.y))));
       const revealRole =
         omniscient || p.id === clientId || (me && isDuckRole(me.role) && isDuckRole(p.role));
       const disp = this.phase === 'roam' ? this.getDisplayedIdentity(p, now) : { name: p.name, color: p.color, hat: p.hat, morphed: false };
       // Official hidden bomb rule: ONLY the carrier (once armed), Duck faction, or omniscient spectators see the bomb!
       const canSeeBombOnP =
         omniscient ||
-        (p.id === clientId && p.bomb && now >= p.bomb.armedAt) ||
-        Boolean(me && isDuckRole(me.role));
+        (!isGuessMode && p.id === clientId && p.bomb && now >= p.bomb.armedAt) ||
+        Boolean(!isGuessMode && me && isDuckRole(me.role));
       const bombLeftSec =
         p.alive && p.bomb && canSeeBombOnP && (omniscient || now >= p.bomb.armedAt || (me && isDuckRole(me.role)))
           ? Math.max(1, Math.ceil((p.bomb.explodesAt - now) / 1000))
@@ -3086,28 +3838,28 @@ export class ManorGameEngine {
         id: p.id,
         name: revealRole ? p.name : disp.name,
         isAI: p.isAI,
-        color: disp.color,
-        hat: disp.hat,
-        morphedAs: revealRole && disp.morphed ? disp.name : '',
-        morphedLeftSec: revealRole && disp.morphed ? Math.max(1, Math.ceil((p.morph.expiresAt - now) / 1000)) : 0,
+        color: isGuessMode && this.phase === 'roam' ? p.color : disp.color,
+        hat: isGuessMode && this.phase === 'roam' ? p.hat : disp.hat,
+        morphedAs: !isGuessMode && revealRole && disp.morphed ? disp.name : '',
+        morphedLeftSec: !isGuessMode && revealRole && disp.morphed ? Math.max(1, Math.ceil((p.morph.expiresAt - now) / 1000)) : 0,
         bombLeftSec: inVision ? bombLeftSec : 0,
-        swallowedCount: revealRole && p.role === 'pelican' ? p.swallowedIds.length : 0,
-        swallowedBy: omniscient || p.id === clientId ? p.swallowedBy || '' : '',
+        swallowedCount: !isGuessMode && revealRole && p.role === 'pelican' ? p.swallowedIds.length : 0,
+        swallowedBy: omniscient || (!isGuessMode && p.id === clientId) ? p.swallowedBy || '' : '',
         alive: p.alive,
         visible: inVision,
         talking: Boolean(h?.talking),
         roleId: revealRole ? p.role : 'unknown',
         roleName: revealRole ? ROLES[p.role].name : '未知',
-        x: inVision || p.id === clientId ? Math.round(p.x) : -9999,
-        y: inVision || p.id === clientId ? Math.round(p.y) : -9999,
-        speed: inVision ? Math.round(Math.hypot(p.vx, p.vy)) : 0,
+        x: !isGuessMode && (inVision || p.id === clientId) ? Math.round(p.x) : -9999,
+        y: !isGuessMode && (inVision || p.id === clientId) ? Math.round(p.y) : -9999,
+        speed: inVision && !isGuessMode ? Math.round(Math.hypot(p.vx, p.vy)) : 0,
         facing: p.facing,
-        doingTask: Boolean(p.doingTaskId),
-        roomName: inVision || p.id === clientId ? getRoomAt(p.x, p.y).name : '',
-        bubbleText: inVision && p.bubbleUntil > now ? p.bubbleText : '',
+        doingTask: inVision && !isGuessMode ? Boolean(p.doingTaskId) : false,
+        roomName: !isGuessMode && (inVision || p.id === clientId) ? getRoomAt(p.x, p.y).name : '',
+        bubbleText: !isGuessMode && inVision && p.bubbleUntil > now ? p.bubbleText : '',
         thought: omniscient ? p.lastThought : ''
       };
-      if (omniscient || p.id === clientId || !this.isDisguised(p, now)) return [entry];
+      if (omniscient || isGuessMode || p.id === clientId || !this.isDisguised(p, now)) return [entry];
       // The disguised body moves under the alias; the real seat stays listed but unseen so roster membership never changes.
       return [
         { ...entry, id: p.aliasId },
@@ -3130,12 +3882,14 @@ export class ManorGameEngine {
       ];
     });
 
-    const visibleBodies = this.bodies.filter(
-      (b) =>
-        omniscient ||
-        canPlayerSeePoint(me, b.x, b.y, this.lightsOut, closedDoors) ||
-        canSeeViaCam(b.x, b.y)
-    );
+    const visibleBodies = isGuessMode
+      ? []
+      : this.bodies.filter(
+          (b) =>
+            omniscient ||
+            canPlayerSeePoint(me, b.x, b.y, this.lightsOut, closedDoors) ||
+            canSeeViaCam(b.x, b.y)
+        );
 
     const meetingSnap = this.meeting
       ? {
@@ -3145,7 +3899,13 @@ export class ManorGameEngine {
           reporterColor: this.meeting.reporterColor,
           victimName: this.meeting.victimName,
           location: this.meeting.location,
-          currentSpeakerId: this.meeting.speakerQueue[this.meeting.speakerIndex] || null,
+          currentSpeakerId:
+            this.meeting.inFollowUp && this.meeting.activeFollowUp
+              ? this.meeting.activeFollowUp.player.id
+              : this.meeting.speakerQueue[this.meeting.speakerIndex] || null,
+          inFollowUp: Boolean(this.meeting.inFollowUp),
+          followUpCount: this.meeting.followUpCount || 0,
+          followUpMax: MAX_FOLLOWUP_SPEECHES,
           liveSpeech: this.meeting.liveSpeech,
           votingBusy: Boolean(this.meeting.votingBusy),
           humanTurnLeft:
@@ -3163,19 +3923,24 @@ export class ManorGameEngine {
         }
       : null;
 
-    // Bottom-left roam chat feed: ONLY show conversations involving this coach's own AI (clean, zero clutter!)
-    const visibleRoamChats = this.roamChatLog
-      .filter((c) => now - c.time <= 18000 && (c.speakerId === clientId || c.targetId === clientId))
-      .slice(-3)
-      .map(({ publicSpeakerId, publicTargetId, ...c }) =>
-        omniscient
-          ? c
-          : {
-              ...c,
-              speakerId: c.speakerId === clientId ? c.speakerId : publicSpeakerId || c.speakerId,
-              targetId: c.targetId === clientId ? c.targetId : publicTargetId || c.targetId
-            }
-      );
+    // Bottom-left roam chat feed:
+    // - Omniscient spectators see recent manor-wide chats (with room tags) so they never miss alliances or lies.
+    // - Eliminated "guess" coaches receive [] during roam (zero hidden info leak).
+    // - Living coaches only see conversations involving their own AI (clean first-person fog of war).
+    const visibleRoamChats = isGuessMode
+      ? []
+      : this.roamChatLog
+          .filter((c) => now - c.time <= 18000 && (omniscient || c.speakerId === clientId || c.targetId === clientId))
+          .slice(omniscient ? -5 : -3)
+          .map(({ publicSpeakerId, publicTargetId, ...c }) =>
+            omniscient
+              ? c
+              : {
+                  ...c,
+                  speakerId: c.speakerId === clientId ? c.speakerId : publicSpeakerId || c.speakerId,
+                  targetId: c.targetId === clientId ? c.targetId : publicTargetId || c.targetId
+                }
+          );
 
     const activeHostLlm = this.getPlayerLlmConfig(me || {});
     return {
@@ -3185,7 +3950,14 @@ export class ManorGameEngine {
       selfId: clientId,
       hostId: this.hostId,
       isHost: clientId === this.hostId,
+      viewerMode,
       omniscient,
+      elimChoicePending: Boolean(isGuessMode && !humanRec?.eliminatedChoiceAck),
+      canRevealSpectator: Boolean(isGuessMode),
+      coachReplay:
+        viewerMode === 'coach' && (this.phase === 'discuss' || this.phase === 'vote')
+          ? this.getCoachReplayFor(clientId)
+          : null,
       lightsOut: this.lightsOut,
       finalDuel,
       closedDoors,
@@ -3201,6 +3973,20 @@ export class ManorGameEngine {
       globalLlmModel: activeHostLlm?.model || '',
       lobbyChat: this.lobbyChat,
       roamChats: visibleRoamChats,
+      activeCommitments: omniscient
+        ? this.commitments
+            .filter((c) => c.status === 'active')
+            .map((c) => ({
+              id: c.id,
+              kind: c.kind,
+              kindLabel: c.kindLabel,
+              requesterId: c.requesterId,
+              requesterName: c.requesterName,
+              keeperId: c.keeperId,
+              keeperName: c.keeperName,
+              roomName: c.roomName
+            }))
+        : [],
       ghostChat: omniscient ? this.ghostChat : [],
       humans: [...this.humans.values()].map((h) => ({
         id: h.id,

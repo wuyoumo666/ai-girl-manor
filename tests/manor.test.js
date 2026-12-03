@@ -34,11 +34,14 @@ import {
   extractAccusedTargets,
   extractDeclaredVote,
   extractLiveSpeechPreview,
+  MAX_FOLLOWUP_SPEECHES,
   sanitizeDeadRouteRequests,
-  sanitizeSelfConfession
+  sanitizeSelfConfession,
+  selectNextFollowUpSpeaker
 } from '../server/aiMeeting.js';
-import { initRoundPlaybook } from '../server/aiMemory.js';
+import { getPersonaTraits, initRoundPlaybook } from '../server/aiMemory.js';
 import {
+  buildReplyOptions,
   buildRoamInteractionOptions,
   canChatMutually,
   cleanCompleteRoamLine,
@@ -54,10 +57,19 @@ import {
   isSafeDuckVent,
   recordRoundMemory
 } from '../server/aiMemory.js';
-import { buildTacticalOptions, interpretWhisperOrder } from '../server/aiTactical.js';
+import { buildTacticalOptions, interpretWhisperOrder, triggerFastTacticalDecision } from '../server/aiTactical.js';
 import { ManorGameEngine } from '../server/gameEngine.js';
 import { RoomManager } from '../server/roomManager.js';
-import { detectThinkingSupport, fastSingleCompletion, fetchLlmModels, streamChatCompletion, testLlmLatency, validateSafeBaseUrl } from '../server/fastLlm.js';
+import {
+  detectThinkingSupport,
+  fastSingleCompletion,
+  fetchLlmModels,
+  resolveSafeHost,
+  setDnsLookupForTest,
+  streamChatCompletion,
+  testLlmLatency,
+  validateSafeBaseUrl
+} from '../server/fastLlm.js';
 
 test('Model connection test and streamed gameplay accept a pasted Bearer prefix', async t => {
   const cfg = { baseUrl: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', apiKey: '  Bearer fixture-token  ' };
@@ -1786,10 +1798,16 @@ test('Per-viewer event filtering & Dodo eject strip secrets for living players w
   assert.ok(seenMorph);
   assert.equal(seenMorph.playerId, undefined, 'Witnessed morph_fx must strip real seat playerId');
 
-  // Dead / omniscient viewer receives full event
+  // Eliminated coach defaults to suspense "guess" mode (zero secret leaks!) until explicitly choosing reveal -> spectator
   goose.alive = false;
-  assert.equal(e.filterEventFor(killEv, goose.id, 20000).killerId, bomber.id);
+  assert.equal(e.getViewerMode(goose.id), 'guess');
+  assert.equal(e.filterEventFor(killEv, goose.id, 20000), null, 'Eliminated guess viewer must NOT receive hidden kill coords');
+  e.choosePostElimMode(goose.id, 'reveal');
+  assert.equal(e.getViewerMode(goose.id), 'spectator');
+  assert.equal(e.filterEventFor(killEv, goose.id, 20000).killerId, bomber.id, 'Revealed spectator receives full event');
   goose.alive = true;
+  e.humans.get(goose.id).revealedSpectator = false;
+  e.humans.get(goose.id).eliminatedChoiceAck = false;
 
   // Dodo voted out: snapshot must NEVER contain coach apiKey, and returnToLobby clears ejectResult
   e.startMeeting(goose, 'bell', '', '红毯宴会厅', 25000);
@@ -4374,6 +4392,594 @@ test('Custom per-role toggles and lobby presets control exact dealt roles', () =
   assert.ok(roles2.every((r) => r === 'duck' || r === 'goose'), `Expected pure duck/goose, got: ${roles2.join(',')}`);
   assert.equal(roles2.filter((r) => r === 'duck').length, 1);
 });
+
+test('Audit P1: host disconnect/transfer immediately disables shareHostLlmForBots so new host is never auto-billed', () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  const keyA = { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-host-a' };
+  const keyB = { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-guest-b' };
+  g.registerHuman('hostA', { name: '原房主', llmConfig: keyA });
+  g.registerHuman('guestB', { name: '新房主', llmConfig: keyB });
+  assert.equal(g.hostId, 'hostA');
+
+  // Original host explicitly enables sharing
+  g.updateLobbySettings({ shareHostLlmForBots: true }, 'hostA');
+  assert.equal(g.shareHostLlmForBots, true);
+  g.startMatch('hostA', 1000);
+  const bot = g.players.find((p) => !p.coachId);
+  assert.equal(g.getPlayerLlmConfig(bot)?.apiKey, 'sk-host-a', 'Bot uses original host key while original host owns sharing');
+
+  // Original host disconnects -> host transfers to guestB, sharing MUST turn OFF automatically!
+  g.markHumanDisconnected('hostA', 2000);
+  assert.equal(g.hostId, 'guestB');
+  assert.equal(g.shareHostLlmForBots, false, 'Host transfer must disable shareHostLlmForBots');
+  assert.equal(g.getPlayerLlmConfig(bot), null, 'Bot must NEVER automatically charge new host B');
+  assert.equal(g.getPlayerLlmDisplayLabel(bot), '内置瞬算');
+
+  // Returning to lobby and having new host B explicitly opt in works again
+  g.returnToLobby('guestB');
+  g.updateLobbySettings({ shareHostLlmForBots: true }, 'guestB');
+  g.startMatch('guestB', 5000);
+  const bot2 = g.players.find((p) => !p.coachId);
+  assert.equal(g.getPlayerLlmConfig(bot2)?.apiKey, 'sk-guest-b', 'Only after explicit opt-in by new host may bots use B');
+});
+
+test('Audit P1: 8-seat slow votes never drop the 8th vote at deadline and hung LLMs fall back cleanly', async () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.updateLobbySettings({ totalPlayers: 8, duckCount: 2 }, 'h1');
+  g.startMatch('h1', 1000);
+  assert.equal(g.players.length, 8);
+
+  const voteStart = 50000;
+  g.startMeeting(g.players[0], 'bell', '', '红毯宴会厅', voteStart - 5000);
+  g.phase = 'vote';
+  g.phaseEndsAt = voteStart + 45000;
+
+  // Simulate all 8 LLM votes arriving late (at t=34.9s, only 10.1s left before deadline; old stagger would drop 8th vote!)
+  const fakeDecisions = g.players.map((p, idx) => ({
+    playerId: p.id,
+    targetName: idx < 5 ? g.players[1].name : 'skip',
+    latencyMs: 34900,
+    source: 'llm'
+  }));
+  g.meetingBrain.decideAllVotesParallel = async (_alive, _eng, onDecision) => {
+    for (const d of fakeDecisions) onDecision?.(d);
+    return fakeDecisions;
+  };
+  g.scheduleAIVotes(voteStart);
+  await Promise.resolve();
+  assert.equal(g.meeting.pendingVotes.size, 8, 'All 8 decided votes must enter authoritative pendingVotes immediately');
+
+  // Jump straight to deadline (before staggered visual reveal timers finish)
+  g.step(0.05, voteStart + 45000);
+  assert.equal(g.phase, 'eject');
+  assert.equal(g.ejectResult.voteBreakdown.length, 8, 'All 8 votes must be counted at settlement (zero dropped seats)');
+  const seat2Total = g.ejectResult.voteTotals.find((v) => v.targetName === g.players[1].name);
+  assert.equal(seat2Total?.count, 5, '5 votes for 2号 must all be tallied');
+
+  // Second check: if LLM completely hangs and never resolves before deadline, deadline fallback fills all living AIs
+  g.startMatch('h1', 100000);
+  const voteStart2 = 150000;
+  g.startMeeting(g.players[0], 'bell', '', '红毯宴会厅', voteStart2 - 5000);
+  g.phase = 'vote';
+  g.phaseEndsAt = voteStart2 + 45000;
+  g.meetingBrain.decideAllVotesParallel = () => new Promise(() => {});
+  g.scheduleAIVotes(voteStart2);
+  g.step(0.05, voteStart2 + 45000);
+  assert.equal(g.phase, 'eject');
+  assert.equal(g.ejectResult.voteBreakdown.length, 8, 'Hung LLM deadline fallback must still tally all 8 living AIs');
+});
+
+test('Audit P1: Morphling disguise never leaks real seat ID to Good tactical prompt or options', async (t) => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '测试员' });
+  g.startMatch('h1', 1000);
+  const [good, morph, p3, p4, p5, p6] = g.players;
+  good.role = 'sheriff';
+  morph.role = 'morphling';
+  p3.role = 'goose';
+  p4.role = 'goose';
+  p5.role = 'goose';
+  p6.role = 'goose';
+
+  const hall = ROOM_ANCHORS['红毯宴会厅'];
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  good.x = hall.x; good.y = hall.y;
+  morph.x = hall.x + 80; morph.y = hall.y;
+  for (const other of [p3, p4, p5, p6]) { other.x = lib.x; other.y = lib.y; }
+
+  // 2号 (morph) disguises as 3号 in front of 1号 (sheriff); 1号 suspects 3号 heavily (+70) and knows nothing about 2号!
+  morph.morph = { targetId: p3.id, name: p3.name, color: p3.color, hat: p3.hat, expiresAt: 60000 };
+  good.suspectScores.set(p3.name, 70);
+  good.suspectScores.set(morph.name, -20);
+
+  const now = 30000;
+  const radar = buildSpatialRadar(good, g, now);
+  const opts = buildTacticalOptions(good, g, radar, now);
+  const joinedOptText = opts.map((o) => `${o.label} ${o.desc}`).join('\n');
+  assert.ok(joinedOptText.includes(p3.name), `Options should refer to perceived identity ${p3.name}`);
+  assert.equal(joinedOptText.includes(morph.name), false, `Options must NEVER leak Morphling real seat ${morph.name}`);
+  const avoidOpt = opts.find((o) => o.action === 'avoid');
+  assert.ok(avoidOpt, 'Sheriff should see avoid option using perceived suspect 3号');
+  assert.equal(avoidOpt.targetId, morph.id, 'Physical action targetId still points to the entity standing in front');
+  assert.equal(avoidOpt.targetName, p3.name);
+
+  let capturedPrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    capturedPrompt = body.messages.map((m) => m.content).join('\n');
+    return Response.json({ choices: [{ message: { content: '1|观察眼前的3号动向' } }] });
+  });
+  good.llmConfig = { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-test' };
+  triggerFastTacticalDecision(good, g, { kind: 'room_encounter', radar }, now);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(capturedPrompt.includes(`${p3.name}(`), `Tactical LLM prompt must show perceived ${p3.name}, got: ${capturedPrompt}`);
+  assert.equal(capturedPrompt.includes(morph.name), false, `Tactical LLM prompt must NEVER leak real seat ${morph.name}`);
+});
+
+test('Audit P1: disabled Dodo bait never overrides eyewitness, and hard kill proof beats bait even when Dodo is enabled', () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.updateLobbySettings({ enableSpecialRoles: false }, 'h1');
+  g.startMatch('h1', 1000);
+  const [good, killer, victim, p4, p5, p6] = g.players;
+  good.role = 'goose';
+  killer.role = 'duck';
+  victim.role = 'goose';
+  p4.role = 'goose';
+  p5.role = 'goose';
+  p6.role = 'goose';
+
+  victim.alive = false;
+  good.addClue(`我亲眼看见 ${killer.name} 在厨房一刀杀了 ${victim.name}！`, killer.name, 100, 15000, true);
+  g.startMeeting(good, 'body', victim.name, '庄园厨房', 20000);
+  g.meeting.transcript.push({
+    speakerId: killer.id,
+    speakerName: killer.name,
+    text: '千万别投我，我路线记不清了，要投就投我吧！',
+    time: 21000
+  });
+  const aliveOthers = g.players.filter((p) => p.alive && p.id !== good.id).map((p) => p.name);
+  assert.equal(
+    g.meetingBrain.decideLocalVote(good, g, aliveOthers),
+    killer.name,
+    'With Dodo disabled, bait phrase must NEVER override eyewitness vote'
+  );
+
+  // Even when Dodo IS enabled, 100-score eyewitness kill proof still beats bait talk (Dodo cannot kill!)
+  g.enableSpecialRoles = true;
+  g.enabledRoles.dodo = true;
+  assert.equal(
+    g.meetingBrain.decideLocalVote(good, g, aliveOthers),
+    killer.name,
+    'Even with Dodo enabled, eyewitness kill proof (>=95) must NOT be overridden by "千万别投我"'
+  );
+});
+
+test('Audit P1: SSRF guard blocks DNS resolution to private/metadata IPs, 302 redirects to private hosts, and non-whitelisted hosts', async (t) => {
+  // 1) DNS resolution to loopback / metadata / RFC1918 / IPv4-mapped IPv6 MUST be blocked
+  for (const badIp of ['127.0.0.1', '169.254.169.254', '10.0.0.8', '192.168.1.1', '::1', '::ffff:127.0.0.1']) {
+    await assert.rejects(
+      () => resolveSafeHost('https://evil-rebind.example.com/v1', async () => [{ address: badIp, family: badIp.includes(':') ? 6 : 4 }]),
+      /安全限制/,
+      `DNS resolving to ${badIp} must be blocked`
+    );
+  }
+  const safeRes = await resolveSafeHost('https://api.deepseek.com/v1', async () => [{ address: '104.18.2.3', family: 4 }]);
+  assert.equal(safeRes.address, '104.18.2.3');
+
+  // 2) HTTP 302 redirect to metadata IP must be blocked before following
+  let callCount = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    callCount++;
+    assert.equal(String(url), 'https://api.deepseek.com/chat/completions');
+    return new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } });
+  });
+  await assert.rejects(
+    () =>
+      fastSingleCompletion(
+        { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-test' },
+        [{ role: 'user', content: 'hi' }],
+        { timeoutMs: 2000 }
+      ),
+    /安全限制/
+  );
+  assert.equal(callCount, 1, 'Must never follow redirect to private/metadata host');
+
+  // 3) Optional ALLOWED_LLM_HOSTS allowlist
+  const prevAllow = process.env.ALLOWED_LLM_HOSTS;
+  try {
+    process.env.ALLOWED_LLM_HOSTS = 'api.deepseek.com,open.bigmodel.cn';
+    assert.doesNotThrow(() => validateSafeBaseUrl('https://api.deepseek.com/v1'));
+    assert.throws(() => validateSafeBaseUrl('https://evil.example.com/v1'), /白名单/);
+  } finally {
+    if (prevAllow === undefined) delete process.env.ALLOWED_LLM_HOSTS;
+    else process.env.ALLOWED_LLM_HOSTS = prevAllow;
+    setDnsLookupForTest(null);
+  }
+});
+
+test('Audit UX: streaming speech never flashes self-confession, Fisher-Yates deals fairly, pure spectators see roam chats, and mid-match joiners stay spectators', async (t) => {
+  // 1) Streaming speech consistency & honest local source when confession is replaced
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.startMatch('h1', 1000);
+  const morph = g.players[1];
+  morph.role = 'morphling';
+  morph.llmConfig = { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-test' };
+  g.startMeeting(g.players[0], 'bell', '', '红毯宴会厅', 10000);
+
+  t.mock.method(globalThis, 'fetch', async () => {
+    const enc = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"心声：藏好身份\\n发言：我是"}}]}\n\n'));
+        controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"变形鸭。"}}]}\n\n'));
+        controller.enqueue(enc.encode('data: [DONE]\n\n'));
+        controller.close();
+      }
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  });
+  const partials = [];
+  const res = await g.meetingBrain.generateSpeechStream(morph, g, (txt) => partials.push(txt));
+  assert.equal(partials.some((p) => p.includes('我是变形鸭')), false, 'Live subtitle must NEVER flash raw self-confession');
+  assert.equal(res.source, 'local', 'Fallback-replaced speech must honestly report source="local"');
+  assert.equal(partials[partials.length - 1], res.speech, 'Final live subtitle must match stored transcript verbatim');
+
+  // 2) Fisher-Yates unbiased Duck seat distribution across 3,000 deals (expected 500 per seat = 16.7%)
+  const seatDuckHits = [0, 0, 0, 0, 0, 0];
+  const dealEngine = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  dealEngine.registerHuman('h_deal', { name: '发牌机' });
+  for (let i = 0; i < 3000; i++) {
+    dealEngine.startMatch('h_deal', 1000 + i);
+    const duckIdx = dealEngine.players.findIndex((p) => isDuckRole(p.role));
+    seatDuckHits[duckIdx]++;
+  }
+  for (let s = 0; s < 6; s++) {
+    assert.ok(
+      seatDuckHits[s] >= 380 && seatDuckHits[s] <= 620,
+      `Seat ${s + 1} duck frequency ${seatDuckHits[s]}/3000 should be near uniform 500 (got ${seatDuckHits.join(',')})`
+    );
+  }
+
+  // 3) Pure spectators receive recent manor-wide roam chats while uninvolved living coaches still see 0
+  const rm = new RoomManager({ defaultShareHostLlm: false });
+  const { code } = rm.createRoom({ isPublic: true });
+  rm.joinRoom(code, 'coach1', { readyState: 1, send() {}, close() {} });
+  rm.joinRoom(code, 'spec1', { readyState: 1, send() {}, close() {} });
+  const eng = rm.getRoom(code).engine;
+  eng.registerHuman('spec1', { spectator: true });
+  eng.startMatch('coach1', 20000);
+  eng.roamChatLog.push({
+    id: 'rc_1',
+    speakerId: eng.players[2].id,
+    speakerName: eng.players[2].name,
+    targetId: eng.players[3].id,
+    targetName: eng.players[3].name,
+    roomName: '庄园厨房',
+    color: eng.players[2].color,
+    intent: 'buddy_up',
+    text: '一起去花房做任务吧',
+    time: 21000
+  });
+  const specSnap = eng.getSnapshotFor('spec1', 22000);
+  const coachSnap = eng.getSnapshotFor('coach1', 22000);
+  assert.equal(specSnap.roamChats.length, 1, 'Pure spectator must see manor-wide roam chats');
+  assert.equal(specSnap.roamChats[0].roomName, '庄园厨房');
+  assert.equal(coachSnap.roamChats.length, 0, 'Uninvolved living coach retains fog-of-war roam chat filter');
+
+  // 4) Brand-new mid-match joiner is registered as spectator and does NOT auto-take a seat on next match
+  const midJoin = rm.joinRoom(code, 'late1', { readyState: 1, send() {}, close() {} });
+  assert.equal(midJoin.ok, true);
+  assert.equal(midJoin.human.spectator, true, 'Brand-new mid-match joiner must be registered with spectator=true');
+  eng.returnToLobby('coach1');
+  eng.startMatch('coach1', 30000);
+  assert.equal(eng.players.some((p) => p.coachId === 'late1'), false, 'Mid-match joiner must stay spectator on next match until opting in');
+});
+
+test('Acceptance 1: coach and pure spectator watch the exact same Morphling disguise simultaneously + Round-Table POV replay keeps two "2号"', () => {
+  const rm = new RoomManager({ defaultShareHostLlm: false });
+  const { code } = rm.createRoom({ isPublic: true });
+  rm.joinRoom(code, 'coach1', { readyState: 1, send() {}, close() {} });
+  rm.joinRoom(code, 'spec1', { readyState: 1, send() {}, close() {} });
+  const g = rm.getRoom(code).engine;
+  g.registerHuman('spec1', { spectator: true });
+  g.startMatch('coach1', 1000);
+
+  const [p1, p2, p3, morph, p5, p6] = g.players;
+  p1.role = 'goose';
+  p2.role = 'goose';
+  p3.role = 'goose';
+  morph.role = 'morphling';
+  p5.role = 'goose';
+  p6.role = 'goose';
+
+  const hall = ROOM_ANCHORS['红毯宴会厅'];
+  p1.x = hall.x; p1.y = hall.y;
+  p2.x = hall.x + 90; p2.y = hall.y;
+  morph.x = hall.x - 90; morph.y = hall.y;
+  morph.morph = { targetId: p2.id, name: p2.name, color: p2.color, hat: p2.hat, expiresAt: 60000 };
+  g.recordActionFrame(20000, 'twin_moment');
+
+  const coachSnap = g.getSnapshotFor('coach1', 20000);
+  const specSnap = g.getSnapshotFor('spec1', 20000);
+  assert.equal(coachSnap.viewerMode, 'coach');
+  assert.equal(specSnap.viewerMode, 'spectator');
+
+  // Coach sees TWO visible "2号" with zero leak of who the real Morphling is
+  const coachVisibleTwins = coachSnap.players.filter((p) => p.visible && p.name === p2.name);
+  assert.equal(coachVisibleTwins.length, 2, 'Coach must see two visible "2号" simultaneously');
+  assert.equal(coachSnap.players.some((p) => p.id === morph.id && p.visible), false, 'Coach must NOT see real morphling id while disguised');
+  assert.equal(coachVisibleTwins.every((p) => p.roleId === 'unknown'), true);
+
+  // Pure spectator simultaneously sees real morphling role + morphedAs="2号"
+  const specMorph = specSnap.players.find((p) => p.id === morph.id);
+  assert.equal(specMorph.roleId, 'morphling');
+  assert.equal(specMorph.morphedAs, p2.name);
+
+  // Entering Round Table: coach POV replay still shows TWO "2号" without revealing real Morphling!
+  g.startMeeting(p1, 'bell', '', '红毯宴会厅', 25000);
+  g.phase = 'discuss';
+  const meetCoachSnap = g.getSnapshotFor('coach1', 26000);
+  const meetSpecSnap = g.getSnapshotFor('spec1', 26000);
+  assert.ok(Array.isArray(meetCoachSnap.coachReplay) && meetCoachSnap.coachReplay.length >= 1);
+  const twinFrame = meetCoachSnap.coachReplay.find(
+    (fr) => fr.visiblePlayers.filter((vp) => vp.name === p2.name).length === 2
+  );
+  assert.ok(twinFrame, 'Coach POV replay must preserve seeing two "2号"');
+  assert.equal(JSON.stringify(twinFrame).includes(morph.name), false, 'Coach POV replay must NEVER leak real Morphling seat');
+  assert.equal(meetSpecSnap.coachReplay, null, 'Coach POV replay is strictly scoped to living coach');
+});
+
+test('Acceptance 2: swallowed coach stays in coach mode with NO elimination choice, and resumes normally after rescue', () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('coach1', { name: '小鹅教练' });
+  g.startMatch('coach1', 1000);
+  const [victim, peli, sheriff, p4, p5, p6] = g.players;
+  victim.role = 'goose';
+  peli.role = 'pelican';
+  sheriff.role = 'sheriff';
+  p4.role = 'duck';
+  p5.role = 'goose';
+  p6.role = 'goose';
+
+  const hall = ROOM_ANCHORS['红毯宴会厅'];
+  victim.x = hall.x; victim.y = hall.y;
+  peli.x = hall.x + 25; peli.y = hall.y;
+  sheriff.x = hall.x + 60; sheriff.y = hall.y;
+
+  assert.equal(g.pelicanSwallow(peli, victim, 20000), true);
+  assert.equal(victim.alive, true);
+  assert.equal(victim.swallowedBy, peli.id);
+
+  // While swallowed (still savable!), viewer stays 'coach' and elimChoicePending MUST be false!
+  const bellySnap = g.getSnapshotFor('coach1', 20500);
+  assert.equal(bellySnap.viewerMode, 'coach');
+  assert.equal(bellySnap.elimChoicePending, false, 'Swallowed player must NOT trigger elimination choice');
+  assert.equal(bellySnap.omniscient, false);
+
+  // Sheriff kills Pelican -> victim pops out alive and continues normal coach experience!
+  assert.equal(g.tryKill(sheriff, peli, 22000), true);
+  assert.equal(victim.alive, true);
+  assert.equal(victim.swallowedBy, null);
+  const rescuedSnap = g.getSnapshotFor('coach1', 22500);
+  assert.equal(rescuedSnap.viewerMode, 'coach');
+  assert.equal(rescuedSnap.me.alive, true);
+  assert.equal(g.sendCoachWhisper('coach1', '去拍铃开会', 22600).ok, true, 'Rescued coach keeps full whisper ability');
+});
+
+test('Acceptance 3: formal elimination defaults to "guess" mode, persists across disconnect/reconnect, and reveal is irreversible', () => {
+  const rm = new RoomManager({ defaultShareHostLlm: false });
+  const { code } = rm.createRoom({ isPublic: true });
+  const j1 = rm.joinRoom(code, 'coach1', { readyState: 1, send() {}, close() {} });
+  const tok = j1.authToken;
+  const g = rm.getRoom(code).engine;
+  g.startMatch('coach1', 1000);
+  const [p1, killer] = g.players;
+  p1.role = 'goose';
+  killer.role = 'duck';
+
+  const hall = ROOM_ANCHORS['红毯宴会厅'];
+  p1.x = hall.x; p1.y = hall.y;
+  killer.x = hall.x + 20; killer.y = hall.y;
+  assert.equal(g.tryKill(killer, p1, 20000), true);
+  assert.equal(p1.alive, false);
+
+  // Immediately after elimination: whispers closed, viewerMode='guess', elimChoicePending=true, zero roam coords/roles leaked!
+  assert.equal(g.sendCoachWhisper('coach1', '远离2号', 20100).ok, false);
+  const elimSnap = g.getSnapshotFor('coach1', 20200);
+  assert.equal(elimSnap.viewerMode, 'guess');
+  assert.equal(elimSnap.omniscient, false);
+  assert.equal(elimSnap.elimChoicePending, true);
+  assert.equal(elimSnap.players.every((p) => p.x === -9999 && !p.visible), true, 'Guess mode hides live roam coordinates');
+  assert.equal(elimSnap.players.find((p) => p.id === killer.id).roleId, 'unknown', 'Guess mode hides killer role');
+  assert.equal(g.filterEventFor({ type: 'kill', killerId: killer.id, x: 500, y: 500 }, 'coach1', 20200), null);
+
+  // Coach chooses "继续猜" -> disconnects -> reconnects with authToken -> MUST still be 'guess' with ack persisted!
+  assert.equal(g.choosePostElimMode('coach1', 'guess').ok, true);
+  rm.leaveRoom('coach1', null, 21000);
+  const rejoin = rm.joinRoom(code, 'coach1', { readyState: 1, send() {}, close() {} }, { now: 22000, authToken: tok });
+  assert.equal(rejoin.ok, true);
+  const afterReconnSnap = g.getSnapshotFor('coach1', 22100);
+  assert.equal(afterReconnSnap.viewerMode, 'guess', 'Guess mode must survive disconnect & reconnect');
+  assert.equal(afterReconnSnap.elimChoicePending, false, 'Already-chosen guess dismissal must survive reconnect');
+  assert.equal(afterReconnSnap.omniscient, false);
+
+  // Can still hear public meeting transcript without role/thought spoilers
+  g.startMeeting(killer, 'bell', '', '红毯宴会厅', 24000);
+  g.meeting.transcript.push({ id: 't1', speakerId: killer.id, speakerName: killer.name, text: '我在画廊', thought: '装好人', roleName: '坏鸭' });
+  const meetGuessSnap = g.getSnapshotFor('coach1', 24500);
+  assert.equal(meetGuessSnap.meeting.transcript[0].text, '我在画廊');
+  assert.equal(meetGuessSnap.meeting.transcript[0].thought, '', 'Guess mode hides private AI thoughts');
+  assert.equal(meetGuessSnap.meeting.transcript[0].roleName, '', 'Guess mode hides speaker roles');
+
+  // Anytime later, player clicks "揭晓身份，转为观战" -> unlocks full omniscient view and CANNOT revert!
+  assert.equal(g.choosePostElimMode('coach1', 'reveal').ok, true);
+  assert.equal(g.getViewerMode('coach1'), 'spectator');
+  assert.equal(g.choosePostElimMode('coach1', 'guess').ok, false, 'Cannot revert to guess/coach after revealing');
+  const revSnap = g.getSnapshotFor('coach1', 25000);
+  assert.equal(revSnap.omniscient, true);
+  assert.equal(revSnap.meeting.transcript[0].roleName, '坏鸭');
+});
+
+test('Acceptance 4: bounded Round-Table free debate handles zero-conflict straight-to-vote, early-speaker defense, 3-speech cap, and LLM timeout', async () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.startMatch('h1', 1000);
+  const [p1, p2, p3, p4, p5, p6] = g.players;
+
+  // Case A: Quiet opening statements with NO accusation/question/contradiction -> straight to vote (0 follow-ups)
+  g.startMeeting(p1, 'bell', '', '红毯宴会厅', 10000);
+  g.phase = 'discuss';
+  g.meeting.speakerIndex = g.meeting.speakerQueue.length;
+  g.meeting.transcript = [
+    { id: 's1', speakerId: p1.id, speakerName: p1.name, text: '我在宴会厅做任务，没异常。' },
+    { id: 's2', speakerId: p2.id, speakerName: p2.name, text: '我在图书馆做任务，没异常。' }
+  ];
+  assert.equal(selectNextFollowUpSpeaker(g.meeting, g), null, 'No conflict/question -> zero follow-up');
+  g.stepDiscussion(15000);
+  assert.equal(g.phase, 'vote', 'Immediately enters vote when nobody follows up');
+  g.clearVoteRevealTimers();
+
+  // Case B: Early speaker 2号 gets accused by last speaker 5号 -> 2号 immediately gets follow-up #1; cap strictly stops at 3 & 1 per player!
+  g.startMeeting(p2, 'body', p6.name, '古典图书馆', 20000);
+  p6.alive = false;
+  g.phase = 'discuss';
+  g.meeting.speakerQueue = [p2.id, p1.id, p3.id, p4.id, p5.id];
+  g.meeting.speakerIndex = g.meeting.speakerQueue.length;
+  g.meeting.transcript = [
+    { id: 'o1', speakerId: p2.id, speakerName: p2.name, text: '我到图书馆时人已经倒了。' },
+    { id: 'o2', speakerId: p1.id, speakerName: p1.name, text: '我在厨房做任务。' },
+    { id: 'o3', speakerId: p3.id, speakerName: p3.name, text: '我在画廊巡查。' },
+    { id: 'o4', speakerId: p4.id, speakerName: p4.name, text: '我在后花园。' },
+    { id: 'o5', speakerId: p5.id, speakerName: p5.name, text: '我看见2号从尸体边跑开，2号你刚去哪了？' }
+  ];
+
+  const pick1 = selectNextFollowUpSpeaker(g.meeting, g);
+  assert.equal(pick1?.player.id, p2.id, 'Early speaker 2号 named by last speaker 5号 gets immediate reply floor');
+
+  // Run 3 follow-ups (each pointing at another eligible seat) -> 4th MUST return null (hard cap = 3)!
+  g.meeting.followUpSpokenIds.add(p2.id);
+  g.meeting.followUpCount = 1;
+  g.meeting.transcript.push({ id: 'f1', speakerId: p2.id, speakerName: p2.name, text: '5号你在撒谎，你刚才在哪？', isFollowUp: true });
+  const pick2 = selectNextFollowUpSpeaker(g.meeting, g);
+  assert.equal(pick2?.player.id, p5.id);
+  g.meeting.followUpSpokenIds.add(p5.id);
+  g.meeting.followUpCount = 2;
+  g.meeting.transcript.push({ id: 'f2', speakerId: p5.id, speakerName: p5.name, text: '3号你刚在画廊能作证吗？', isFollowUp: true });
+  const pick3 = selectNextFollowUpSpeaker(g.meeting, g);
+  assert.equal(pick3?.player.id, p3.id);
+  g.meeting.followUpSpokenIds.add(p3.id);
+  g.meeting.followUpCount = MAX_FOLLOWUP_SPEECHES;
+  g.meeting.transcript.push({ id: 'f3', speakerId: p3.id, speakerName: p3.name, text: '4号你怎么看？', isFollowUp: true });
+  assert.equal(selectNextFollowUpSpeaker(g.meeting, g), null, 'Follow-up floor MUST stop strictly at 3 speeches');
+
+  // Case C: LLM rejection/timeout on follow-up still cleanly transitions to vote!
+  g.meeting.followUpCount = 2;
+  g.meeting.followUpSpokenIds = new Set([p2.id, p5.id, p3.id]);
+  g.meetingBrain.generateSpeechStream = async () => { throw new Error('timeout'); };
+  g.stepDiscussion(30000);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(g.meeting.aiSpeakingBusy, false);
+  assert.equal(g.meeting.followUpCount, 3);
+  g.meeting.nextSpeakAt = 0;
+  g.stepDiscussion(32000);
+  assert.equal(g.phase, 'vote', 'After follow-up timeout & cap, meeting smoothly enters vote');
+  g.clearVoteRevealTimers();
+});
+
+test('Acceptance 5: settlement fact-check verifies half-true co-travel testimony & vote-swing recap highlights only genuine swings', () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.startMatch('h1', 1000);
+  const [p1, p2, p3, p4, p5, p6] = g.players;
+  p1.role = 'goose'; p2.role = 'duck'; p3.role = 'goose'; p4.role = 'goose'; p5.role = 'goose'; p6.role = 'goose';
+
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  // 2号 & 6号 truly walked together in Library at 10s–16s...
+  p2.x = lib.x; p2.y = lib.y;
+  p6.x = lib.x + 60; p6.y = lib.y;
+  g.recordActionFrame(11000);
+  g.recordActionFrame(17000);
+  // ...then separated at 22s: 2号 moved to Kitchen while 6号 stayed in Library!
+  p2.x = kitchen.x; p2.y = kitchen.y;
+  g.recordActionFrame(23000);
+
+  g.startMeeting(p1, 'bell', '', '红毯宴会厅', 25000);
+  // Pre-discussion leaning for p3 was 'skip' (no clues yet)
+  assert.equal(g.meeting.preDiscussionVotes.get(p3.id), 'skip');
+  g.meeting.transcript.push(
+    { id: 'q1', speakerId: p2.id, speakerName: p2.name, color: p2.color, roleName: '坏鸭', text: '我和6号一直在一起，都在图书馆。', thought: '隐瞒去厨房那段' },
+    { id: 'q2', speakerId: p1.id, speakerName: p1.name, color: p1.color, roleName: '平民', text: '我亲眼看见2号在厨房钻密道，全票投2号！', thought: '实锤' }
+  );
+  g.phase = 'vote';
+  // p3 swings from pre-discussion 'skip' -> final '2号', while p4 stays 'skip' (NOT a swing!)
+  g.castVote(p1.id, p2.id, 26000);
+  g.castVote(p3.id, p2.id, 26100);
+  g.castVote(p4.id, 'skip', 26200);
+  g.tallyVotesAndEject(27000);
+  g.finishMatch('goose', '测试结算', 28000);
+
+  const sum = g.summary;
+  // 1) Fact-check exposes exact shared Library interval AND Kitchen/Library separation!
+  const pairRec = sum.factCheck.pairCoTravel[1][`${p2.name}|${p6.name}`];
+  assert.ok(pairRec, 'Co-travel record for 2号|6号 must exist');
+  assert.equal(pairRec.shared[0].room, '古典图书馆');
+  assert.equal(pairRec.split.roomA, '庄园厨房');
+  assert.equal(pairRec.split.roomB, '古典图书馆');
+
+  // 2) Vote-swing recap highlights ONLY voters whose vote genuinely changed, with supporting catalyst!
+  const swings = sum.meetings[0].voteSwings;
+  const p3Swing = swings.find((s) => s.voterName === p3.name);
+  assert.ok(p3Swing, '3号 genuinely swung from skip -> 2号');
+  assert.equal(p3Swing.fromName, '弃票');
+  assert.equal(p3Swing.toName, p2.name);
+  assert.equal(p3Swing.catalyst?.speakerName, p1.name, 'Catalyst quote cites 1号 who exposed 2号');
+  assert.equal(swings.some((s) => s.voterName === p4.name), false, '4号 did not change vote -> must NOT appear in swings');
+});
+
+test('Acceptance 6: verifiable commitments separate promise from outcome, loyal persona keeps door promise despite scream, and past distrust causes refusal', () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.startMatch('h1', 1000);
+  const [req, loyalKeeper, flaker] = g.players;
+  req.role = 'goose';
+  loyalKeeper.role = 'goose';
+  loyalKeeper.persona = '温和可靠，守约抱团护队友';
+  flaker.role = 'goose';
+  flaker.persona = '犀利带节奏，爱四处查案';
+
+  assert.equal(getPersonaTraits(loyalKeeper).loyal, true);
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  req.x = lib.x; req.y = lib.y;
+  loyalKeeper.x = lib.x + 40; loyalKeeper.y = lib.y;
+  flaker.x = lib.x + 50; flaker.y = lib.y;
+
+  // 1) Loyal keeper promises "在门口等我" -> hears distant scream -> STILL stays faithful and keeps promise!
+  const cmKept = g.createCommitment(req, loyalKeeper, 'wait_at_door', '古典图书馆', 10000);
+  assert.equal(cmKept.status, 'active');
+  loyalKeeper.ai.heardSound = { x: kitchen.x, y: kitchen.y, roomName: '庄园厨房', at: 11000, expiresAt: 19000 };
+  stepAIRoam(loyalKeeper, g, 0.05, 11500);
+  assert.ok(loyalKeeper.statusText.includes('留下守约'), `Loyal keeper should hold promise despite scream, got: ${loyalKeeper.statusText}`);
+  g.stepCommitments(18500);
+  assert.equal(cmKept.status, 'kept', 'Staying in room fulfills commitment as kept');
+
+  // 2) Flaker promises "你做任务，我放风" -> leaves to Kitchen -> marked BROKEN & loses credibility -> next round partner refuses!
+  const cmBroken = g.createCommitment(req, flaker, 'escort_task', '古典图书馆', 20000);
+  flaker.x = kitchen.x; flaker.y = kitchen.y;
+  g.stepCommitments(22000);
+  assert.equal(cmBroken.status, 'broken', 'Leaving partner room marks commitment as broken');
+  assert.ok((flaker.ai.credibility || 0) <= -20, 'Breaking promise reduces credibility');
+  assert.ok((req.ai.relationScores?.get(flaker.name) || 0) <= -20, 'Requester records distrust toward promise-breaker');
+
+  const replyOpts = buildReplyOptions(req, { fromName: flaker.name, intent: 'buddy_up', text: '一起走吧' }, '古典图书馆', g);
+  assert.equal(replyOpts[0].stance, 'refuse', 'Distrusted / low-credibility partner is politely refused first');
+});
+
+
 
 
 

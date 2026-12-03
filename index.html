@@ -375,8 +375,45 @@
         <button type="button" id="coach-hint-close" class="btn-play btn-sm">知道了</button>
       </div>
 
+      <div id="guess-waiting-banner" class="guess-waiting-banner hidden">
+        <div class="guess-waiting-title">🕵️ 悬念观猜中 · 保留隐藏身份</div>
+        <div class="guess-waiting-sub">你的 AI 已淘汰，自由漫游期间画面保持悬念；下一次圆桌讨论和公开票型会自动为你播报。</div>
+        <button type="button" id="btn-guess-reveal" class="btn-play btn-sm">👁️ 揭晓身份，转为观战</button>
+      </div>
+
+      <div id="spec-split-prompt" class="spec-split-prompt hidden">
+        <span id="spec-split-text"></span>
+        <button type="button" id="btn-split-a" class="btn-pill-sm"></button>
+        <button type="button" id="btn-split-b" class="btn-pill-sm"></button>
+        <button type="button" id="btn-split-both" class="btn-pill-sm">拉远同看</button>
+      </div>
+
+      <div id="spectator-bar" class="spectator-bar hidden">
+        <div class="spec-mode-row">
+          <button type="button" class="spec-mode-btn active" data-spec-mode="director">🎬 自动导播</button>
+          <button type="button" class="spec-mode-btn" data-spec-mode="free">🖐️ 自由镜头</button>
+          <button type="button" class="spec-mode-btn" data-spec-mode="single">🎯 锁定单人</button>
+          <button type="button" class="spec-mode-btn" data-spec-mode="pair">👥 双人追戏</button>
+          <span id="spec-director-status" class="spec-director-status"></span>
+        </div>
+        <div id="spec-seat-pills" class="spec-seat-pills"></div>
+      </div>
+
       <div id="god-hint" class="god-hint hidden">
-        👁️ 幽灵观战视角 · WASD 平移 · 滚轮缩放
+        👁️ 观战模式 · WASD 平移 · 滚轮缩放
+      </div>
+    </div>
+
+    <!-- ================= POST-ELIMINATION CHOICE OVERLAY ================= -->
+    <div id="elim-choice-modal" class="elim-choice-modal hidden" role="dialog" aria-label="淘汰后视角选择">
+      <div class="elim-choice-card">
+        <div class="elim-choice-eyebrow">ELIMINATED · 你的 AI 已正式淘汰</div>
+        <h3 class="elim-choice-title">密令已关闭，接下来想怎么看这局？</h3>
+        <p class="elim-choice-desc">选「继续猜」将保留身份悬念，只看后续公开讨论与票型（随时可揭晓）；选「揭晓身份，转为观战」会立即开放全图、身份与自由镜头，本局不可再切回教练视角。</p>
+        <div class="elim-choice-actions">
+          <button type="button" id="btn-elim-guess" class="btn-pill-sm elim-btn-guess">🕵️ 继续猜（保留悬念）</button>
+          <button type="button" id="btn-elim-reveal" class="btn-play btn-sm elim-btn-reveal">👁️ 揭晓身份，转为观战</button>
+        </div>
       </div>
     </div>
 
@@ -401,8 +438,31 @@
             <strong id="meet-title" class="meet-title">🔔 庄园圆桌会议</strong>
             <span id="meet-sub" class="meet-sub"></span>
           </div>
-          <div id="meet-phase-pill" class="phase-pill">🎙️ 轮流发言中</div>
+          <div class="meet-head-right">
+            <button type="button" id="btn-coach-replay" class="btn-pill-sm hidden" title="回看你的 AI 本轮亲历的关键片段（保留当时视野、停电与伪装）">📼 回看本轮亲历</button>
+            <button type="button" id="btn-meet-reveal" class="btn-pill-sm hidden" title="揭晓全场身份并转为纯观战（本局不可撤销）">👁️ 揭晓身份转观战</button>
+            <div id="meet-phase-pill" class="phase-pill">🎙️ 轮流发言中</div>
+          </div>
         </header>
+
+        <div id="coach-replay-drawer" class="coach-replay-drawer hidden">
+          <div class="replay-head">
+            <strong class="replay-title">📼 本轮第一人称亲历回看</strong>
+            <span id="replay-caption" class="replay-caption"></span>
+            <button type="button" id="btn-replay-close" class="btn-pill-sm">收起</button>
+          </div>
+          <div class="replay-body">
+            <canvas id="coach-replay-canvas" width="360" height="230"></canvas>
+            <div class="replay-controls">
+              <div class="replay-btn-row">
+                <button type="button" id="btn-replay-prev" class="btn-pill-sm">◀ 上一帧</button>
+                <button type="button" id="btn-replay-play" class="btn-pill-sm">▶ 播放</button>
+                <button type="button" id="btn-replay-next" class="btn-pill-sm">下一帧 ▶</button>
+              </div>
+              <div id="replay-frames-list" class="replay-frames-list"></div>
+            </div>
+          </div>
+        </div>
 
         <div class="meeting-body">
           <aside class="meeting-left">
@@ -481,13 +541,19 @@
 
         <div id="sum-roster" class="sum-roster"></div>
 
+        <section id="sum-swings-sec" class="summary-swings-sec hidden">
+          <div class="pane-title" style="margin-bottom: 8px">🔄 改票复盘（讨论前倾向 → 最终选票）</div>
+          <div id="sum-swings" class="sum-swings"></div>
+        </section>
+
         <section class="summary-timeline-sec">
-          <div class="pane-title" style="margin-bottom: 8px">📜 本局凶案时间线</div>
+          <div class="pane-title" style="margin-bottom: 8px">📜 关键转折与本局时间线</div>
           <div id="sum-timeline" class="sum-timeline"></div>
         </section>
 
         <section class="summary-quotes-sec">
-          <div class="pane-title" style="margin-bottom: 8px">名场面发言 · 嘴上 vs 内心</div>
+          <div class="pane-title" style="margin-bottom: 8px">🔍 圆桌证词核对（点任意一句并排查证真实路线）</div>
+          <div id="fact-check-panel" class="fact-check-panel hidden"></div>
           <div id="sum-quotes" class="sum-quotes"></div>
         </section>
 

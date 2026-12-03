@@ -87,6 +87,7 @@ select {
 
 .hidden {
   display: none !important;
+  pointer-events: none !important;
 }
 
 /* ====== SHARED CONTROLS (CLEAN MOBILE PILL STYLE) ====== */
@@ -2008,6 +2009,14 @@ select option {
   backdrop-filter: blur(8px);
 }
 
+#eject-screen {
+  z-index: 50;
+}
+
+#summary-screen {
+  z-index: 60;
+}
+
 .eject-card {
   width: min(500px, 92vw);
   text-align: center;
@@ -2045,6 +2054,7 @@ select option {
   border: 2px solid var(--line-gold);
   box-shadow: inset 0 0 30px rgba(0, 0, 0, 0.8), 0 10px 30px rgba(0, 0, 0, 0.5);
   overflow: hidden;
+  pointer-events: none;
 }
 
 .eject-portrait {
@@ -2055,6 +2065,7 @@ select option {
   height: 170px;
   object-fit: contain;
   animation: ejectPush 4.2s ease-in-out forwards;
+  pointer-events: none;
 }
 
 .voter-faces {
@@ -2333,7 +2344,8 @@ select option {
 .summary-actions {
   position: sticky;
   bottom: 0;
-  z-index: 2;
+  z-index: 20;
+  pointer-events: auto;
   margin-top: auto;
   display: flex;
   gap: 10px;
@@ -3533,4 +3545,331 @@ select option {
   select {
     font-size: 16px;
   }
+}
+
+/* ====== POST-ELIMINATION CHOICE & GUESS MODE ====== */
+.elim-choice-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(8, 6, 15, 0.72);
+  backdrop-filter: blur(6px);
+}
+.elim-choice-card {
+  width: min(460px, 94vw);
+  background: linear-gradient(160deg, rgba(24, 18, 36, 0.96), rgba(14, 10, 22, 0.98));
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  border-radius: 18px;
+  padding: 20px 22px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.7);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.elim-choice-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #fb7185;
+  font-weight: 700;
+}
+.elim-choice-title {
+  margin: 0;
+  font-size: 19px;
+  color: #fef3c7;
+}
+.elim-choice-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #d6d3d1;
+}
+.elim-choice-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.elim-choice-actions button {
+  flex: 1;
+  min-width: 150px;
+}
+.guess-waiting-banner {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 35;
+  width: min(420px, 90vw);
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: rgba(15, 11, 24, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+  text-align: center;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.guess-waiting-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #fde68a;
+}
+.guess-waiting-sub {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+.meet-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.follow-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+}
+.speech-bubble.is-followup {
+  background: rgba(245, 158, 11, 0.08);
+}
+
+/* ====== COACH POV REPLAY DRAWER (ROUND TABLE) ====== */
+.coach-replay-drawer {
+  margin: 0 18px 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(12, 9, 20, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.replay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.replay-title {
+  font-size: 13px;
+  color: #7dd3fc;
+}
+.replay-caption {
+  font-size: 12px;
+  color: #fde68a;
+  flex: 1;
+}
+.replay-body {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+#coach-replay-canvas {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0d0a14;
+  max-width: 100%;
+}
+.replay-controls {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.replay-btn-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.replay-frames-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 185px;
+  overflow-y: auto;
+}
+.replay-frame-btn {
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+}
+.replay-frame-btn.active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #fff;
+}
+
+/* ====== SETTLEMENT VOTE SWINGS & SIDE-BY-SIDE FACT CHECK ====== */
+.summary-swings-sec {
+  margin-bottom: 14px;
+}
+.sum-swings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.swing-card {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid rgba(251, 191, 36, 0.26);
+  font-size: 12.5px;
+  color: #fef3c7;
+}
+.swing-catalyst {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.quote-checkable {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease;
+}
+.quote-checkable:hover,
+.quote-checkable.selected {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+}
+.quote-check-hint {
+  float: right;
+  font-size: 11px;
+  color: #7dd3fc;
+}
+.fact-check-panel {
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+.fact-col-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-bottom: 6px;
+}
+.fact-box {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #e2e8f0;
+}
+.fact-pair-row {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 12px;
+}
+
+/* ====== SPECTATOR CHASE & AUTO-DIRECTOR BAR ====== */
+.spectator-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: min(680px, 95vw);
+  padding: 8px 12px;
+  border-radius: 16px;
+  background: rgba(12, 9, 20, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.spec-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.spec-mode-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+}
+.spec-mode-btn.active {
+  color: #0f172a;
+  background: linear-gradient(135deg, #fcd34d, #f59e0b);
+  border-color: #fde68a;
+}
+.spec-director-status {
+  font-size: 11.5px;
+  color: #fde68a;
+  margin-left: auto;
+}
+.spec-seat-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.spec-seat-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+}
+.spec-seat-pill.selected {
+  background: rgba(56, 189, 248, 0.25);
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.4);
+}
+.spec-seat-pill.dead {
+  opacity: 0.45;
+}
+.spec-split-prompt {
+  position: fixed;
+  left: 50%;
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 42;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(24, 15, 36, 0.95);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+  font-size: 12px;
+  color: #fde68a;
 }

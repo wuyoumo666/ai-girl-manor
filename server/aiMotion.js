@@ -20,7 +20,7 @@ import {
   TASK_RANGE,
   VENT_RANGE
 } from '../shared/protocol.js';
-import { getKillWitnesses, isMorphSpotSafe, isSafeDuckKill, isSafeDuckVent } from './aiMemory.js';
+import { getKillWitnesses, getPersonaTraits, isMorphSpotSafe, isSafeDuckKill, isSafeDuckVent } from './aiMemory.js';
 import { stepAIRoamChat } from './aiRoamChat.js';
 import {
   detectTacticalTrigger,
@@ -457,6 +457,11 @@ function shouldBreakFollowCycle(player, engine, now) {
   return false;
 }
 
+function setWhisperFeedback(player, message) {
+  if (!player?.coachWhisper || player.coachWhisper.scope !== 'roam') return;
+  player.coachWhisper.ack = `🎧 ${message}`;
+}
+
 function executeTacticalOrder(player, engine, dt, now) {
   const tac = player.ai.tactical;
   if (!tac?.action || tac.action === 'continue' || now >= tac.expiresAt) return false;
@@ -464,7 +469,13 @@ function executeTacticalOrder(player, engine, dt, now) {
   if (tac.action === 'investigate_sound' && player.ai.heardSound) {
     const hs = player.ai.heardSound;
     player.statusText = `🔊 循声前往${hs.roomName}排查`;
+    if (player.coachWhisper?.scope === 'roam') {
+      setWhisperFeedback(player, `听到${hs.roomName}方向惨叫，先去查看`);
+    }
     if (dist2D(player.x, player.y, hs.x, hs.y) < 95 || now >= hs.expiresAt) {
+      if (player.coachWhisper?.scope === 'roam') {
+        setWhisperFeedback(player, `已排查${hs.roomName}惨叫方向`);
+      }
       player.ai.heardSound = null;
       tac.action = null;
       return false;
@@ -482,6 +493,7 @@ function executeTacticalOrder(player, engine, dt, now) {
     const anchor = getRoomAnchor(rm.name);
     player.statusText = `🧭 前往${rm.name}`;
     if (dist2D(player.x, player.y, anchor.x, anchor.y) < 62) {
+      if (tac.fromWhisper) setWhisperFeedback(player, `已抵达${rm.name}并完成查看`);
       tac.action = null;
       player.ai.pauseUntil = now + 1800 + Math.random() * 1200;
       player.statusText = `👀 在${rm.name}环顾四周`;
@@ -612,6 +624,9 @@ function executeTacticalOrder(player, engine, dt, now) {
     player.statusText = '⚡ 赶往配电室抢修电闸';
     if (dist2D(player.x, player.y, POWER_BOX.x, POWER_BOX.y) <= POWER_BOX.radius) {
       engine.progressPowerFix(player, dt, now);
+      if (!engine.lightsOut && tac.fromWhisper) {
+        setWhisperFeedback(player, '已赶到配电室并修好电闸');
+      }
       return true;
     }
     moveAlongPath(player, POWER_BOX.x, POWER_BOX.y, engine, dt, now, 1.03);
@@ -706,8 +721,16 @@ function executeTacticalOrder(player, engine, dt, now) {
     }
     const rawDispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
     const dispTarget = target.id !== player.id && rawDispTarget === player.name ? `假${player.name}` : rawDispTarget;
+    const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(now) : [];
+    const curRoom = getRoomAt(player.x, player.y).name;
+    const dToTarget = dist2D(player.x, player.y, target.x, target.y);
+    if (tac.fromWhisper && dToTarget > 480 && !canPlayerSeePoint(player, target.x, target.y, engine.lightsOut, closedDoors)) {
+      setWhisperFeedback(player, `在${curRoom}跟丢了 ${dispTarget}，先在附近搜寻`);
+    } else if (tac.fromWhisper && dToTarget <= 150) {
+      setWhisperFeedback(player, `已在${curRoom}跟紧 ${dispTarget}`);
+    }
     player.statusText = tac.statusText || `🤝 与 ${dispTarget} 结伴同行`;
-    if (dist2D(player.x, player.y, target.x, target.y) > (tac.minDist || 78)) {
+    if (dToTarget > (tac.minDist || 78)) {
       moveAlongPath(player, target.x, target.y, engine, dt, now, 0.98);
     }
     return true;
@@ -718,6 +741,9 @@ function executeTacticalOrder(player, engine, dt, now) {
     const dispTarget = target.id !== player.id && rawDispTarget === player.name ? `假${player.name}` : rawDispTarget;
     player.statusText = tac.statusText || `🏃 主动远离 ${dispTarget}`;
     const curRoom = getRoomAt(player.x, player.y).name;
+    if (tac.fromWhisper && dist2D(player.x, player.y, target.x, target.y) > 340) {
+      setWhisperFeedback(player, `已在${curRoom}与 ${dispTarget} 拉开安全距离`);
+    }
     const candidates = ROOMS.filter((r) => r.name !== curRoom);
     const farRoom = candidates.reduce((best, r) => {
       const a = getRoomAnchor(r.name);
@@ -1136,10 +1162,14 @@ export function stepAIRoam(player, engine, dt, now) {
     }
   }
 
-  // 3.5 Heard nearby kill sound? Good Geese rush toward the sound to locate & report the body!
+  // 3.5 Heard nearby kill sound? Loyal promise-keepers hold their post for active door/escort promises; others rush to investigate!
   if (ai.heardSound && ROLES[player.role].faction === 'goose') {
     if (now >= ai.heardSound.expiresAt || dist2D(player.x, player.y, ai.heardSound.x, ai.heardSound.y) < 95) {
       ai.heardSound = null;
+    } else if (getPersonaTraits(player).loyal && engine.hasActiveKeeperCommitment?.(player.id)) {
+      player.statusText = '🤝 听到动静但选择留下守约等搭档';
+      player.lastThought = `刚才听到${ai.heardSound.roomName}有动静，但我答应了留守等搭档，不能半路违约！`;
+      return;
     } else {
       player.statusText = `🔊 听见惨叫，赶往${ai.heardSound.roomName}查看`;
       moveAlongPath(player, ai.heardSound.x, ai.heardSound.y, engine, dt, now, 1.02);

@@ -1,4 +1,18 @@
+import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import { Readable } from 'node:stream';
 import { MODEL_TEST_TIMEOUT_MS } from '../shared/protocol.js';
+
+const NATIVE_FETCH = globalThis.fetch;
+let customDnsLookup = null;
+const MAX_SAFE_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+export function setDnsLookupForTest(fn) {
+  customDnsLookup = typeof fn === 'function' ? fn : null;
+}
 
 const VALID_THINKING_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'max', 'auto']);
 const THINKING_TOKEN_HEADROOM = { low: 2200, medium: 3400, high: 4500, max: 6500 };
@@ -32,25 +46,65 @@ function resolveEffectiveEffort(cfg, url, model) {
   return 'auto';
 }
 
+function isPrivateIpv4(ip) {
+  const parts = String(ip || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && parts[2] === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function extractMappedIpv4(ipv6) {
+  const dotted = ipv6.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
+  if (dotted) return dotted[1];
+  const hex = ipv6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  return '';
+}
+
+export function isPrivateOrLoopbackIp(ip) {
+  const clean = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  const ver = net.isIP(clean);
+  if (ver === 4) return isPrivateIpv4(clean);
+  if (ver === 6) {
+    if (clean === '::' || clean === '::1' || clean === '0:0:0:0:0:0:0:0' || clean === '0:0:0:0:0:0:0:1') return true;
+    const mapped = extractMappedIpv4(clean);
+    if (mapped) return isPrivateIpv4(mapped);
+    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('ff')) return true;
+    if (/^fe[89ab][0-9a-f]:/.test(clean)) return true;
+    return false;
+  }
+  return false;
+}
+
 function isPrivateOrLoopbackHost(hostname) {
   const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return true;
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === 'metadata.google.internal') {
     return true;
   }
-  if (h === '::1' || h === '0:0:0:0:0:0:0:1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) {
-    return true;
-  }
-  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-  }
+  if (net.isIP(h)) return isPrivateOrLoopbackIp(h);
   return false;
+}
+
+function matchesAllowedHosts(hostname) {
+  const raw = String(process.env.ALLOWED_LLM_HOSTS || '').trim();
+  if (!raw) return true;
+  const host = String(hostname || '').trim().toLowerCase();
+  const entries = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!entries.length) return true;
+  return entries.some((entry) => (entry.startsWith('.') ? host.endsWith(entry) : host === entry || host.endsWith(`.${entry}`)));
 }
 
 export function validateSafeBaseUrl(baseUrl) {
@@ -66,7 +120,144 @@ export function validateSafeBaseUrl(baseUrl) {
   if (process.env.ALLOW_PRIVATE_LLM_URL !== '1' && isPrivateOrLoopbackHost(url.hostname)) {
     throw new Error('安全限制：不允许将 Base URL 指向本机或内网地址，请填写公网模型厂商地址。');
   }
+  if (process.env.ALLOW_PRIVATE_LLM_URL !== '1' && !matchesAllowedHosts(url.hostname)) {
+    throw new Error('安全限制：当前服务器仅允许访问白名单内的模型服务商地址。');
+  }
   return url;
+}
+
+export async function resolveSafeHost(urlObj, lookupFn = null) {
+  const url = validateSafeBaseUrl(urlObj instanceof URL ? urlObj.href : String(urlObj || ''));
+  if (process.env.ALLOW_PRIVATE_LLM_URL === '1') return null;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const literalVer = net.isIP(host);
+  if (literalVer) {
+    if (isPrivateOrLoopbackIp(host)) {
+      throw new Error('安全限制：不允许将 Base URL 指向本机或内网地址，请填写公网模型厂商地址。');
+    }
+    return { address: host, family: literalVer };
+  }
+  const doLookup = lookupFn || customDnsLookup || ((h) => dns.lookup(h, { all: true, verbatim: true }));
+  let records;
+  try {
+    records = await doLookup(host);
+  } catch (err) {
+    throw new Error(`域名解析失败，无法校验目标地址：${String(err?.code || err?.message || 'DNS error')}`);
+  }
+  const list = Array.isArray(records) ? records : records ? [records] : [];
+  if (!list.length) {
+    throw new Error('域名解析为空，无法连接该模型地址。');
+  }
+  for (const rec of list) {
+    const addr = typeof rec === 'string' ? rec : rec?.address;
+    if (!addr || isPrivateOrLoopbackIp(addr)) {
+      throw new Error('安全限制：目标域名解析到了本机或内网地址，已拦截连接。');
+    }
+  }
+  const first = typeof list[0] === 'string' ? { address: list[0], family: net.isIP(list[0]) || 4 } : list[0];
+  return { address: first.address, family: first.family || net.isIP(first.address) || 4 };
+}
+
+function pinnedNodeFetch(url, init, resolved) {
+  return new Promise((resolve, reject) => {
+    const mod = url.protocol === 'https:' ? https : http;
+    const headers = { ...(init.headers || {}) };
+    const bodyBuf = init.body !== undefined && init.body !== null ? Buffer.from(String(init.body), 'utf8') : null;
+    if (bodyBuf && headers['Content-Length'] === undefined && headers['content-length'] === undefined) {
+      headers['Content-Length'] = String(bodyBuf.byteLength);
+    }
+    const reqOpts = {
+      protocol: url.protocol,
+      hostname: url.hostname,
+      port: url.port || (url.protocol === 'https:' ? 443 : 80),
+      path: `${url.pathname}${url.search}`,
+      method: init.method || 'GET',
+      headers,
+      signal: init.signal
+    };
+    if (url.protocol === 'https:') {
+      reqOpts.servername = url.hostname;
+    }
+    if (resolved?.address) {
+      reqOpts.lookup = (_h, opts, cb) => {
+        if (typeof opts === 'function') return opts(null, resolved.address, resolved.family);
+        if (opts?.all) return cb(null, [{ address: resolved.address, family: resolved.family }]);
+        return cb(null, resolved.address, resolved.family);
+      };
+    }
+    const req = mod.request(reqOpts, (res) => {
+      const status = res.statusCode || 0;
+      const hdrs = new Headers();
+      for (const [k, v] of Object.entries(res.headers || {})) {
+        if (v === undefined) continue;
+        if (Array.isArray(v)) {
+          for (const item of v) hdrs.append(k, item);
+        } else {
+          hdrs.set(k, String(v));
+        }
+      }
+      const webBody = Readable.toWeb(res);
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: hdrs,
+        body: webBody,
+        async text() {
+          const chunks = [];
+          const reader = webBody.getReader();
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            chunks.push(Buffer.from(value));
+          }
+          return Buffer.concat(chunks).toString('utf8');
+        },
+        async json() {
+          return JSON.parse(await this.text());
+        }
+      });
+    });
+    req.on('error', reject);
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function safeFetch(initialUrl, init = {}) {
+  let currentUrl = validateSafeBaseUrl(initialUrl instanceof URL ? initialUrl.href : String(initialUrl || ''));
+  let method = init.method || 'GET';
+  let body = init.body;
+  let headers = { ...(init.headers || {}) };
+  const usingNativeFetch = globalThis.fetch === NATIVE_FETCH;
+
+  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+    const resolved = usingNativeFetch || customDnsLookup ? await resolveSafeHost(currentUrl) : null;
+    const res = usingNativeFetch
+      ? await pinnedNodeFetch(currentUrl, { method, headers, body, signal: init.signal }, resolved)
+      : await globalThis.fetch(currentUrl.href, { method, headers, body, signal: init.signal, redirect: 'manual' });
+
+    if (!REDIRECT_STATUSES.has(res.status)) return res;
+
+    const location = res.headers?.get?.('location') || '';
+    if (!location || hop === MAX_SAFE_REDIRECTS) {
+      throw new Error('安全限制：模型接口重定向次数过多或目标无效。');
+    }
+    res.body?.cancel?.().catch(() => {});
+    const nextUrl = validateSafeBaseUrl(new URL(location, currentUrl).href);
+    if (nextUrl.origin !== currentUrl.origin) {
+      // Never forward caller API Key to a different origin after redirect!
+      delete headers.Authorization;
+      delete headers.authorization;
+    }
+    if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
+      method = 'GET';
+      body = undefined;
+      delete headers['Content-Type'];
+      delete headers['content-type'];
+    }
+    currentUrl = nextUrl;
+  }
+  throw new Error('安全限制：模型接口重定向次数过多。');
 }
 
 function buildApiUrl(baseUrl, endpoint) {
@@ -131,7 +322,7 @@ async function requestCompletion(
   const body = { model: cfg.model.trim(), messages, max_tokens: maxTokens, temperature, stream };
   const eff = applyThinkingParams(body, url, cfg, { allowAlwaysThinkingUpgrade });
   const key = modelCapabilityKey(url, body.model);
-  const res = await fetch(url.href, {
+  const res = await safeFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiToken(cfg.apiKey)}` },
     signal,
@@ -326,7 +517,7 @@ export async function fetchLlmModels(cfg) {
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const url = buildApiUrl(cfg.baseUrl, '/models');
-    const res = await fetch(url.href, {
+    const res = await safeFetch(url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${apiToken(cfg.apiKey)}` },
       signal: controller.signal

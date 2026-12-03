@@ -1,6 +1,6 @@
 import { ROOMS } from '../shared/manorMap.js';
 import { isDuckRole, OPENING_KILL_LOCK_SEC, ROLES, TACTICAL_LLM_TIMEOUT_MS } from '../shared/protocol.js';
-import { buildSpatialRadar, getKillWitnesses, isMorphSpotSafe } from './aiMemory.js';
+import { buildSpatialRadar, getKillWitnesses, getPersonaTraits, isMorphSpotSafe } from './aiMemory.js';
 import { fastSingleCompletion, hasValidLlmConfig } from './fastLlm.js';
 import { dist2D } from './physics.js';
 
@@ -16,6 +16,48 @@ const CHOICE_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》高水平自�
 
 const GLOBAL_MAX_INFLIGHT = 4;
 let globalInflight = 0;
+
+/**
+ * Returns how `observer` currently perceives `target` (respecting Morphling disguise for non-Ducks).
+ * Prompts, option text, and suspicion lookups MUST use `seen.name`/`seen.rawName`, never leaking `target.name`.
+ */
+function perceivedIdentity(observer, target, engine, now) {
+  if (!target) {
+    return { name: '', rawName: '', apparentId: null, realId: null, isSelfFace: false, disguised: false };
+  }
+  const knowsReal = observer.id === target.id || (isDuckRole(observer.role) && isDuckRole(target.role));
+  if (knowsReal || !engine.getDisplayedIdentity) {
+    return {
+      name: target.name,
+      rawName: target.name,
+      apparentId: target.id,
+      realId: target.id,
+      isSelfFace: false,
+      disguised: false
+    };
+  }
+  const disp = engine.getDisplayedIdentity(target, now);
+  if (!disp.morphed) {
+    return {
+      name: target.name,
+      rawName: target.name,
+      apparentId: target.id,
+      realId: target.id,
+      isSelfFace: false,
+      disguised: false
+    };
+  }
+  const isSelfFace = disp.name === observer.name;
+  const apparent = isSelfFace ? null : engine.players.find((p) => p.name === disp.name) || null;
+  return {
+    name: isSelfFace ? `假${observer.name}` : disp.name,
+    rawName: disp.name,
+    apparentId: apparent ? apparent.id : target.id,
+    realId: target.id,
+    isSelfFace,
+    disguised: true
+  };
+}
 
 /**
  * Generates 3~5 strictly legal, risk-annotated tactical choices for the current AI state.
@@ -137,12 +179,13 @@ export function buildTacticalOptions(player, engine, radar, now) {
         )
       : null;
     if (safePrey) {
+      const seenPrey = perceivedIdentity(player, safePrey, engine, now);
       opts.push({
         action: 'pelican_eat',
         targetId: safePrey.id,
-        targetName: safePrey.name,
-        label: `🦅 张嘴整只吞噬 ${safePrey.name}`,
-        desc: `眼前 ${safePrey.name} 落单无目击！立刻整只吞进肚子里（不留尸体，活到开会直接消化，吞光全场单人独赢！）`
+        targetName: seenPrey.name,
+        label: `🦅 张嘴整只吞噬 ${seenPrey.name}`,
+        desc: `眼前 ${seenPrey.name} 落单无目击！立刻整只吞进肚子里（不留尸体，活到开会直接消化，吞光全场单人独赢！）`
       });
     }
     if ((player.swallowedIds?.length || 0) > 0 && engine.canRingEmergencyBell?.(player, now)) {
@@ -167,12 +210,15 @@ export function buildTacticalOptions(player, engine, radar, now) {
   if (role === 'dodo') {
     const baitTarget = radar.visibleOthers[0] || engine.players.find((p) => p.alive && p.id !== player.id);
     if (baitTarget) {
+      const seenBait = radar.visibleOthers.includes(baitTarget)
+        ? perceivedIdentity(player, baitTarget, engine, now)
+        : { name: baitTarget.name };
       opts.push({
         action: 'follow',
         targetId: baitTarget.id,
-        targetName: baitTarget.name,
-        label: `鬼祟尾随 ${baitTarget.name}`,
-        desc: `故意贴身跟踪 ${baitTarget.name} 制造压迫感，骗好人在圆桌把你当坏鸭投出去独赢`
+        targetName: seenBait.name,
+        label: `鬼祟尾随 ${seenBait.name}`,
+        desc: `故意贴身跟踪 ${seenBait.name} 制造压迫感，骗好人在圆桌把你当坏鸭投出去独赢`
       });
     }
     const baitRoom = player.ai.playbook?.baitRoom || '庄园厨房';
@@ -195,51 +241,64 @@ export function buildTacticalOptions(player, engine, radar, now) {
   const aliveOtherNames = engine.players
     .filter((o) => o.alive && !o.swallowedBy && o.id !== player.id)
     .map((o) => o.name);
+  const visEntries = radar.visibleOthers.map((o) => ({
+    entity: o,
+    seen: perceivedIdentity(player, o, engine, now)
+  }));
 
-  if (role === 'detective' && engine.canInspect?.(player, now) && radar.visibleOthers.length > 0) {
-    const freshVis = radar.visibleOthers.filter(
-      (o) => !player.ai?.inspectedIds?.has(o.id) || (player.suspectScores.get(o.name) || 0) >= 25
+  if (role === 'detective' && engine.canInspect?.(player, now) && visEntries.length > 0) {
+    const freshVis = visEntries.filter(
+      ({ seen }) =>
+        seen.isSelfFace ||
+        !player.ai?.inspectedIds?.has(seen.apparentId) ||
+        (player.suspectScores.get(seen.rawName) || 0) >= 25
     );
-    const pool = freshVis.length ? freshVis : radar.visibleOthers;
+    const pool = freshVis.length ? freshVis : visEntries;
     const topTarget = [...pool].sort(
-      (a, b) => (player.suspectScores.get(b.name) || 0) - (player.suspectScores.get(a.name) || 0)
+      (a, b) =>
+        (b.seen.isSelfFace ? 200 : player.suspectScores.get(b.seen.rawName) || 0) -
+        (a.seen.isSelfFace ? 200 : player.suspectScores.get(a.seen.rawName) || 0)
     )[0];
     opts.push({
       action: 'inspect',
-      targetId: topTarget.id,
-      targetName: topTarget.name,
-      label: `🔍 侦探查验 ${topTarget.name}`,
-      desc: `贴近查验 ${topTarget.name} 本轮是否杀过人（有血手印即100%实锤凶手，每轮仅限查1人！）`
+      targetId: topTarget.entity.id,
+      targetName: topTarget.seen.name,
+      label: `🔍 侦探查验 ${topTarget.seen.name}`,
+      desc: `贴近查验 ${topTarget.seen.name} 本轮是否杀过人（有血手印即100%实锤凶手，每轮仅限查1人！）`
     });
   }
 
   let riskySheriffStrike = null;
-  if (role === 'sheriff' && radar.killReady && radar.visibleOthers.length > 0) {
+  if (role === 'sheriff' && radar.killReady && visEntries.length > 0) {
     const provenName = player.getTopHardSuspect(aliveOtherNames, 95);
-    const visibleProven = provenName ? radar.visibleOthers.find((v) => v.name === provenName) : null;
+    const visibleSelfFake = visEntries.find(({ seen }) => seen.isSelfFace);
+    const visibleProven =
+      visibleSelfFake || (provenName ? visEntries.find(({ seen }) => seen.rawName === provenName) : null);
     if (visibleProven) {
       opts.push({
         action: 'strike',
-        targetId: visibleProven.id,
-        targetName: visibleProven.name,
-        label: `警长拔刀斩杀 ${visibleProven.name}`,
-        desc: `你亲眼掌握 ${visibleProven.name} 行凶/钻密道铁证，正义出刀必中！`
+        targetId: visibleProven.entity.id,
+        targetName: visibleProven.seen.name,
+        label: `警长拔刀斩杀 ${visibleProven.seen.name}`,
+        desc: visibleProven.seen.isSelfFace
+          ? `眼前这个 ${visibleProven.seen.name} 竟敢冒充你的样貌，100% 是变形鸭，正义出刀必中！`
+          : `你亲眼掌握 ${visibleProven.seen.name} 行凶/钻密道铁证，正义出刀必中！`
       });
     } else {
       // Let the Sheriff AI decide for itself whether to gamble on a visible suspect (with honest double-kill risk warning!)
-      const topVis = [...radar.visibleOthers].sort(
-        (a, b) => (player.suspectScores.get(b.name) || 0) - (player.suspectScores.get(a.name) || 0)
+      const topVis = [...visEntries].sort(
+        (a, b) => (player.suspectScores.get(b.seen.rawName) || 0) - (player.suspectScores.get(a.seen.rawName) || 0)
       )[0];
-      const sc = player.suspectScores.get(topVis.name) || 0;
+      const sc = player.suspectScores.get(topVis.seen.rawName) || 0;
       const isThreeEndgame = aliveOtherNames.length === 2;
       riskySheriffStrike = {
         action: 'strike',
-        targetId: topVis.id,
-        targetName: topVis.name,
-        label: isThreeEndgame ? `⚔️ 3人残局决胜斩杀 ${topVis.name}` : `警长赌刀 ${topVis.name}`,
+        targetId: topVis.entity.id,
+        targetName: topVis.seen.name,
+        label: isThreeEndgame ? `⚔️ 3人残局决胜斩杀 ${topVis.seen.name}` : `警长赌刀 ${topVis.seen.name}`,
         desc: isThreeEndgame
-          ? `【3人残局生死战！】场上只剩你和另外2人，其中必有最后1只狼/鹈鹕！若放任狼先手出刀好人直接判负；结合跨轮记忆判断 ${topVis.name}(当前嫌疑分${sc}) 是真凶就果断先手拔刀（误杀好人会双死，没把握则选拍铃或拉开距离）`
-          : `对眼前的 ${topVis.name}(当前嫌疑分${sc}) 冒险出刀（⚠️未握100%铁证：刀中坏鸭/呆呆鸟立大功，若误杀好人则双方双死！按你的性格自行判断）`
+          ? `【3人残局生死战！】场上只剩你和另外2人，其中必有最后1只狼/鹈鹕！若放任狼先手出刀好人直接判负；结合跨轮记忆判断 ${topVis.seen.name}(当前嫌疑分${sc}) 是真凶就果断先手拔刀（误杀好人会双死，没把握则选拍铃或拉开距离）`
+          : `对眼前的 ${topVis.seen.name}(当前嫌疑分${sc}) 冒险出刀（⚠️未握100%铁证：刀中坏鸭/呆呆鸟立大功，若误杀好人则双方双死！按你的性格自行判断）`
       };
     }
   }
@@ -279,33 +338,35 @@ export function buildTacticalOptions(player, engine, radar, now) {
     });
   }
 
-  const visibleSus = radar.highSuspects.find((s) => radar.visibleOthers.some((v) => v.id === s.id));
+  const visibleSus =
+    visEntries.find(({ seen }) => seen.isSelfFace) ||
+    visEntries.find(({ seen }) => radar.highSuspects.some((s) => s.name === seen.rawName));
   if (visibleSus) {
     opts.push({
       action: 'avoid',
-      targetId: visibleSus.id,
-      targetName: visibleSus.name,
-      label: `远离可疑的 ${visibleSus.name}`,
-      desc: `和嫌疑人 ${visibleSus.name} 拉开安全距离，防止被单杀`
+      targetId: visibleSus.entity.id,
+      targetName: visibleSus.seen.name,
+      label: `远离可疑的 ${visibleSus.seen.name}`,
+      desc: `和嫌疑人 ${visibleSus.seen.name} 拉开安全距离，防止被单杀`
     });
   }
 
-  const trustedNear = radar.trustedPlayers.find((t) => {
-    if (!radar.visibleOthers.some((v) => v.id === t.id)) return false;
-    const tp = engine.players.find((p) => p.id === t.id);
+  const trustedNear = visEntries.find(({ entity, seen }) => {
+    if (seen.isSelfFace) return false;
+    if (!radar.trustedPlayers.some((t) => t.name === seen.rawName)) return false;
     const alreadyFollowingMe =
-      tp?.ai?.tactical?.action === 'follow' &&
-      tp.ai.tactical.targetId === player.id &&
-      now < (tp.ai.tactical.expiresAt || 0);
+      entity?.ai?.tactical?.action === 'follow' &&
+      entity.ai.tactical.targetId === player.id &&
+      now < (entity.ai.tactical.expiresAt || 0);
     return !alreadyFollowingMe;
   });
   if (trustedNear) {
     opts.push({
       action: 'follow',
-      targetId: trustedNear.id,
-      targetName: trustedNear.name,
-      label: `与可信的 ${trustedNear.name} 抱团`,
-      desc: `和验证过的好人 ${trustedNear.name} 一起行动互相作证`
+      targetId: trustedNear.entity.id,
+      targetName: trustedNear.seen.name,
+      label: `与可信的 ${trustedNear.seen.name} 抱团`,
+      desc: `和验证过的好人 ${trustedNear.seen.name} 一起行动互相作证`
     });
   }
 
@@ -558,9 +619,14 @@ export function detectTacticalTrigger(player, engine, now) {
 
   // 2.8 Detective sees someone while inspect is ready AND kills could have occurred (prefer uninspected players!)
   if (player.role === 'detective' && engine.canInspect?.(player, now) && radar.visibleOthers.length > 0) {
-    const hasFresh = radar.visibleOthers.some(
-      (o) => !player.ai?.inspectedIds?.has(o.id) || (player.suspectScores.get(o.name) || 0) >= 25
-    );
+    const hasFresh = radar.visibleOthers.some((o) => {
+      const seen = perceivedIdentity(player, o, engine, now);
+      return (
+        seen.isSelfFace ||
+        !player.ai?.inspectedIds?.has(seen.apparentId) ||
+        (player.suspectScores.get(seen.rawName) || 0) >= 25
+      );
+    });
     const waitSec = hasFresh ? OPENING_KILL_LOCK_SEC + 10 : OPENING_KILL_LOCK_SEC + 22;
     if (
       engine.bodies.length > 0 ||
@@ -576,18 +642,27 @@ export function detectTacticalTrigger(player, engine, now) {
   if (player.role === 'sheriff' && radar.killReady && radar.visibleOthers.length > 0) {
     const aliveNames = engine.players.filter((o) => o.alive && !o.swallowedBy && o.id !== player.id).map((o) => o.name);
     const provenName = player.getTopHardSuspect(aliveNames, 95);
+    const seenList = radar.visibleOthers.map((v) => perceivedIdentity(player, v, engine, now));
+    const visSelfFake = seenList.some((seen) => seen.isSelfFace);
+    const visProven = Boolean(provenName && seenList.some((seen) => seen.rawName === provenName));
+    const traits = getPersonaTraits(player);
+    const susThreshold = traits.cautious ? 72 : 55;
     const visHighSus = radar.highSuspects.find(
-      (s) => s.score >= 55 && radar.visibleOthers.some((v) => v.id === s.id)
+      (s) => s.score >= susThreshold && seenList.some((seen) => seen.rawName === s.name)
     );
     const isThreeEndgame = aliveNames.length === 2;
-    if ((provenName && radar.visibleOthers.some((v) => v.name === provenName)) || (hasRealLlm && (visHighSus || isThreeEndgame))) {
+    if (visSelfFake || visProven || (hasRealLlm && (visHighSus || isThreeEndgame))) {
       return { kind: 'sheriff_crossroad', radar };
     }
   }
 
   // 4. Goose hears a nearby kill sound, holds hard evidence on an ALIVE suspect, or lights just went out
   if (ROLES[player.role].faction === 'goose') {
-    if (player.ai.heardSound && now - player.ai.heardSound.at < 2000) {
+    if (
+      player.ai.heardSound &&
+      now - player.ai.heardSound.at < 2000 &&
+      !(getPersonaTraits(player).loyal && engine.hasActiveKeeperCommitment?.(player.id))
+    ) {
       return { kind: 'heard_sound', radar };
     }
     const aliveNames = engine.players.filter((o) => o.alive && o.id !== player.id).map((o) => o.name);
@@ -643,10 +718,11 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
   const visibleSummary = radar.visibleOthers.length
     ? radar.visibleOthers
         .map((o) => {
+          const seen = perceivedIdentity(player, o, engine, now);
           const d = Math.round(dist2D(player.x, player.y, o.x, o.y));
-          const sc = player.suspectScores.get(o.name) || 0;
-          const tag = sc >= 35 ? '可疑' : sc <= -18 ? '较信任' : '中立';
-          return `${o.name}(${d < 160 ? '贴脸' : '同房'},${o.doingTaskId ? '做任务中,' : ''}${tag})`;
+          const sc = seen.isSelfFace ? 100 : player.suspectScores.get(seen.rawName) || 0;
+          const tag = seen.isSelfFace ? '冒充我的分身!' : sc >= 35 ? '可疑' : sc <= -18 ? '较信任' : '中立';
+          return `${seen.name}(${d < 160 ? '贴脸' : '同房'},${o.doingTaskId ? '做任务中,' : ''}${tag})`;
         })
         .join('、')
     : '眼前无人';
