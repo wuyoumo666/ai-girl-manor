@@ -127,7 +127,6 @@ const els = {
   btnReplayNext: document.getElementById('btn-replay-next'),
   sumSwingsSec: document.getElementById('sum-swings-sec'),
   sumSwings: document.getElementById('sum-swings'),
-  factCheckPanel: document.getElementById('fact-check-panel'),
   spectatorBar: document.getElementById('spectator-bar'),
   specDirectorStatus: document.getElementById('spec-director-status'),
   specSeatPills: document.getElementById('spec-seat-pills'),
@@ -1785,47 +1784,103 @@ function renderSummary(sum) {
 
   if (els.sumTimeline) {
     const events = sum.timeline || [];
-    els.sumTimeline.innerHTML = events.length
-      ? events
-          .map(
-            (ev) => `
-          <div class="timeline-item kind-${esc(ev.kind || 'info')}">
-            <span class="timeline-time">${esc(ev.time || '00:00')}</span>
-            <span>${esc(ev.icon || '•')}</span>
-            ${ev.room ? `<span class="timeline-room">${esc(ev.room)}</span>` : ''}
-            <span class="timeline-text">${esc(ev.text || '')}</span>
-          </div>`
-          )
-          .join('')
-      : '<div style="font-size:12px;color:#a8a29e">本局风平浪静，尚未触发特殊事件便已结束。</div>';
-  }
-
-  const allMeetingQuotes = [];
-  for (const mr of sum.meetings || []) {
-    for (const t of mr.transcript || []) {
-      allMeetingQuotes.push({ ...t, round: mr.round });
+    const TIMELINE_COLLAPSE_LIMIT = 10;
+    const renderTimelineRow = (ev, extraClass = '') => `
+      <div class="timeline-item kind-${esc(ev.kind || 'info')}${extraClass}">
+        <span class="timeline-time">${esc(ev.time || '00:00')}</span>
+        <span>${esc(ev.icon || '•')}</span>
+        ${ev.room ? `<span class="timeline-room">${esc(ev.room)}</span>` : ''}
+        <span class="timeline-text">${esc(ev.text || '')}</span>
+      </div>`;
+    if (!events.length) {
+      els.sumTimeline.innerHTML = '<div style="font-size:12px;color:#a8a29e">本局风平浪静，尚未触发特殊事件便已结束。</div>';
+    } else if (events.length <= TIMELINE_COLLAPSE_LIMIT) {
+      els.sumTimeline.innerHTML = events.map((ev) => renderTimelineRow(ev)).join('');
+    } else {
+      const hiddenCount = events.length - TIMELINE_COLLAPSE_LIMIT;
+      els.sumTimeline.innerHTML =
+        events
+          .map((ev, idx) => renderTimelineRow(ev, idx >= TIMELINE_COLLAPSE_LIMIT ? ' timeline-extra hidden' : ''))
+          .join('') +
+        `<button type="button" class="timeline-collapse-btn" data-expanded="0" data-count="${hiddenCount}">▾ 展开其余 ${hiddenCount} 条时间线</button>`;
     }
   }
-  const displayQuotes = allMeetingQuotes.length ? allMeetingQuotes : (sum.quotes || []).map((q) => ({ ...q, round: q.round || 1 }));
+
+  const roundMetaMap = new Map();
+  const roundGroups = [];
+  const groupByRound = new Map();
+  const allMeetingQuotes = [];
+  for (const mr of sum.meetings || []) {
+    const r = mr.round || 1;
+    roundMetaMap.set(r, mr);
+    for (const t of mr.transcript || []) {
+      allMeetingQuotes.push({ ...t, round: r });
+    }
+  }
+  const displayQuotes = allMeetingQuotes.length
+    ? allMeetingQuotes
+    : (sum.quotes || []).map((q) => ({ ...q, round: q.round || 1 }));
   window.__lastSummaryQuotes = displayQuotes;
-  els.factCheckPanel?.classList.add('hidden');
-  document.getElementById('sum-quotes').innerHTML = displayQuotes.length
-    ? displayQuotes
-        .map(
-          (q, idx) => `
-        <div class="speech-bubble quote-checkable" data-qidx="${idx}" style="border-left-color:${q.color}">
-          <div><span class="quote-check-hint">🔍 点此核对</span><strong style="color:${q.color}">${esc(q.speakerName)}</strong>（${esc(
-            q.roleName || ''
-          )} · 第${q.round || 1}轮${q.isFollowUp ? '追问' : ''}）：“${esc(q.text)}”</div>
-          <div class="speech-thought">💭 真实内心 OS：${esc(q.thought || '（无）')}</div>
-        </div>`
-        )
-        .join('')
-    : '<div style="font-size:12px;color:#a8a29e">本局尚未召开圆桌辩论就已分出胜负！</div>';
+
+  displayQuotes.forEach((q, idx) => {
+    const r = q.round || 1;
+    if (!groupByRound.has(r)) {
+      const group = { round: r, meta: roundMetaMap.get(r) || null, items: [] };
+      groupByRound.set(r, group);
+      roundGroups.push(group);
+    }
+    groupByRound.get(r).items.push({ q, idx });
+  });
+
+  const sumQuotesEl = document.getElementById('sum-quotes');
+  if (sumQuotesEl) {
+    sumQuotesEl.innerHTML = roundGroups.length
+      ? roundGroups
+          .map((grp, gIdx) => {
+            const isOpen = gIdx === 0;
+            const mr = grp.meta;
+            const summaryParts = [];
+            if (mr?.reason === 'body' && mr?.victimName) {
+              summaryParts.push(`📣 ${mr.reporterName || ''}报案（${mr.victimName}${mr.location ? '@' + mr.location : ''}）`);
+            } else if (mr?.reason === 'emergency') {
+              summaryParts.push(`🔔 ${mr.reporterName || ''}紧急摇铃`);
+            }
+            if (mr?.ejectTitle) summaryParts.push(mr.ejectTitle);
+            const summaryText = summaryParts.join(' · ');
+            const itemsHtml = grp.items
+              .map(
+                ({ q, idx }) => `
+              <div class="speech-bubble quote-checkable" data-qidx="${idx}" style="border-left-color:${q.color}">
+                <div class="quote-main">
+                  <div><span class="quote-check-hint">🔍 点此核对</span><strong style="color:${q.color}">${esc(
+                    q.speakerName
+                  )}</strong>（${esc(q.roleName || '')}${q.isFollowUp ? ' · 追问' : ''}）：“${esc(q.text)}”</div>
+                  <div class="speech-thought">💭 真实内心 OS：${esc(q.thought || '（无）')}</div>
+                </div>
+                <div class="quote-fact-inline hidden"></div>
+              </div>`
+              )
+              .join('');
+            return `
+            <div class="quote-round-group${isOpen ? ' open' : ''}" data-round="${grp.round}">
+              <button type="button" class="quote-round-header" aria-expanded="${isOpen ? 'true' : 'false'}">
+                <span class="quote-round-meta">
+                  <span class="quote-round-badge">第 ${grp.round} 轮圆桌</span>
+                  ${summaryText ? `<span class="quote-round-summary">${esc(summaryText)}</span>` : ''}
+                  <span class="quote-round-count">${grp.items.length} 条发言</span>
+                </span>
+                <span class="quote-round-toggle">${isOpen ? '▾ 收起本轮' : '▸ 展开本轮'}</span>
+              </button>
+              <div class="quote-round-body">${itemsHtml}</div>
+            </div>`;
+          })
+          .join('')
+      : '<div style="font-size:12px;color:#a8a29e">本局尚未召开圆桌辩论就已分出胜负！</div>';
+  }
 }
 
-function renderFactCheckForQuote(quote, sum) {
-  if (!els.factCheckPanel || !quote || !sum) return;
+function buildInlineFactCheckHtml(quote, sum) {
+  if (!quote || !sum) return '';
   const round = quote.round || 1;
   const fc = sum.factCheck || {};
   const trail = fc.roomTrails?.[round]?.[quote.speakerName] || [];
@@ -1867,23 +1922,13 @@ function renderFactCheckForQuote(quote, sum) {
         )}</b></div>`
     );
 
-  els.factCheckPanel.innerHTML = `
-    <div>
-      <div class="fact-col-title">🎙️ 圆桌证词（第${round}轮 · ${esc(quote.speakerName)}）</div>
-      <div class="fact-box">
-        <div>“${esc(quote.text)}”</div>
-        <div class="speech-thought" style="margin-top:6px">💭 真实内心：${esc(quote.thought || '（无）')}</div>
-      </div>
-    </div>
-    <div>
-      <div class="fact-col-title">📍 真实行动记录（自行判断记错还是撒谎）</div>
-      <div class="fact-box">
-        <div><b>${esc(quote.speakerName)}</b> 实际路线：${trailHtml}</div>
-        ${pairBlocks.join('')}
-        ${morphNotes.join('')}
-      </div>
+  return `
+    <div class="fact-col-title">📍 真实行动记录（第${round}轮 · 自行判断记错还是撒谎）</div>
+    <div class="fact-box">
+      <div><b>${esc(quote.speakerName)}</b> 实际路线：${trailHtml}</div>
+      ${pairBlocks.join('')}
+      ${morphNotes.join('')}
     </div>`;
-  els.factCheckPanel.classList.remove('hidden');
 }
 
 function describeVoteSwing(sw) {
@@ -2375,15 +2420,65 @@ els.replayFramesList?.addEventListener('click', (e) => {
   coachReplayIdx = Number(btn.dataset.ridx) || 0;
   renderCoachReplayFrame();
 });
+els.sumTimeline?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.timeline-collapse-btn');
+  if (!btn) return;
+  const expanded = btn.dataset.expanded === '1';
+  const count = Number(btn.dataset.count) || 0;
+  els.sumTimeline.querySelectorAll('.timeline-extra').forEach((el) => {
+    el.classList.toggle('hidden', expanded);
+  });
+  btn.dataset.expanded = expanded ? '0' : '1';
+  btn.textContent = expanded ? `▾ 展开其余 ${count} 条时间线` : '▴ 收起多余时间线';
+});
+
 document.getElementById('sum-quotes')?.addEventListener('click', (e) => {
+  const roundBtn = e.target.closest('.quote-round-header');
+  if (roundBtn) {
+    const group = roundBtn.closest('.quote-round-group');
+    if (!group) return;
+    const wasOpen = group.classList.contains('open');
+    document.querySelectorAll('#sum-quotes .quote-round-group').forEach((g) => {
+      g.classList.remove('open');
+      const hdr = g.querySelector('.quote-round-header');
+      const tog = g.querySelector('.quote-round-toggle');
+      if (hdr) hdr.setAttribute('aria-expanded', 'false');
+      if (tog) tog.textContent = '▸ 展开本轮';
+    });
+    if (!wasOpen) {
+      group.classList.add('open');
+      roundBtn.setAttribute('aria-expanded', 'true');
+      const tog = roundBtn.querySelector('.quote-round-toggle');
+      if (tog) tog.textContent = '▾ 收起本轮';
+    }
+    return;
+  }
+
+  if (e.target.closest('.quote-fact-inline')) return;
   const card = e.target.closest('.quote-checkable');
   if (!card || !lastSummary) return;
   const idx = Number(card.dataset.qidx);
   const quote = (window.__lastSummaryQuotes || [])[idx];
   if (!quote) return;
-  document.querySelectorAll('#sum-quotes .quote-checkable').forEach((el) => el.classList.remove('selected'));
+
+  const wasSelected = card.classList.contains('selected');
+  document.querySelectorAll('#sum-quotes .quote-checkable.selected').forEach((el) => {
+    el.classList.remove('selected');
+    const inlineBox = el.querySelector('.quote-fact-inline');
+    if (inlineBox) inlineBox.classList.add('hidden');
+    const hint = el.querySelector('.quote-check-hint');
+    if (hint) hint.textContent = '🔍 点此核对';
+  });
+  if (wasSelected) return;
+
   card.classList.add('selected');
-  renderFactCheckForQuote(quote, lastSummary);
+  const inlineBox = card.querySelector('.quote-fact-inline');
+  if (inlineBox) {
+    inlineBox.innerHTML = buildInlineFactCheckHtml(quote, lastSummary);
+    inlineBox.classList.remove('hidden');
+  }
+  const hint = card.querySelector('.quote-check-hint');
+  if (hint) hint.textContent = '▲ 收起核对';
 });
 
 els.btnElimGuess?.addEventListener('click', () => {

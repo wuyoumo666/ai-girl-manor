@@ -5089,8 +5089,8 @@ test('Audit2 Fix 2: guess-mode roster stays invariant across morph/demorph (neve
 
   // Separate check: Pelican-swallowed and rescued coach keeps original coach seat
   g.startMatch('coach1', 60000);
-  const [c1, peli, sh] = g.players;
-  c1.role = 'goose'; peli.role = 'pelican'; sh.role = 'sheriff';
+  const [c1, peli, sh, duck4] = g.players;
+  c1.role = 'goose'; peli.role = 'pelican'; sh.role = 'sheriff'; duck4.role = 'duck';
   const hall = ROOM_ANCHORS['红毯宴会厅'];
   c1.x = hall.x; c1.y = hall.y; peli.x = hall.x + 20; peli.y = hall.y; sh.x = hall.x + 40; sh.y = hall.y;
   assert.equal(g.pelicanSwallow(peli, c1, 80000), true);
