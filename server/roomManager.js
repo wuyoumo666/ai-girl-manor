@@ -89,10 +89,15 @@ export class RoomManager {
       clients: new Map(),
       createdAt: now,
       emptySince: now,
+      lastBroadcastAt: 0,
+      lastBroadcastPhase: '',
+      dirty: true,
+      sentSummaryAt: new Map(),
       engine: null
     };
     room.engine = new ManorGameEngine(
       (event) => {
+        room.dirty = true;
         if (!this.silent) logRoomEvent(roomCode, room.engine, event);
         for (const [cid, sock] of room.clients.entries()) {
           if (sock.readyState !== 1) continue;
@@ -181,6 +186,8 @@ export class RoomManager {
     }
 
     room.clients.set(clientId, ws);
+    room.sentSummaryAt.delete(clientId);
+    room.dirty = true;
     room.emptySince = 0;
     this.clientRoom.set(clientId, room.code);
     const autoSpectator = !isReturning && (e.phase !== 'lobby' || seatedCount >= MAX_HUMANS_PER_ROOM);
@@ -199,6 +206,8 @@ export class RoomManager {
     const cur = room.clients.get(clientId);
     if (ws && cur && cur !== ws) return; // stale socket close event after fast reconnect
     room.clients.delete(clientId);
+    room.sentSummaryAt.delete(clientId);
+    room.dirty = true;
     this.clientRoom.delete(clientId);
     room.engine.markHumanDisconnected(clientId, now);
     if (room.clients.size === 0) {
@@ -220,6 +229,8 @@ export class RoomManager {
 
     const targetSock = room.clients.get(targetId);
     room.clients.delete(targetId);
+    room.sentSummaryAt.delete(targetId);
+    room.dirty = true;
     this.clientRoom.delete(targetId);
     this.clientTokens.delete(targetId);
     e.removeHuman(targetId);
@@ -240,6 +251,7 @@ export class RoomManager {
     if (!code) return false;
     const room = this.rooms.get(code);
     if (!room) return false;
+    room.dirty = true;
     if (msg?.type === 'kick_human') {
       return this.kickHuman(clientId, String(msg.targetId || ''), now).ok;
     }
@@ -250,9 +262,42 @@ export class RoomManager {
     for (const room of this.rooms.values()) {
       if (room.clients.size === 0 && room.engine.phase === 'lobby') continue;
       room.engine.step(dt, now);
+      if (room.clients.size === 0) continue;
+
+      const phase = room.engine.phase;
+      // Keep physics at 30Hz, but throttle network snapshots by phase so lobby/meeting/summary
+      // never flood clients with 30 full JSON payloads per second.
+      const minIntervalMs =
+        phase === 'roam'
+          ? 62 // ~15Hz smooth interpolated roam
+          : phase === 'discuss' || phase === 'vote'
+            ? room.engine.meeting?.liveSpeech
+              ? 85 // brisk live-speech subtitle updates
+              : 180
+            : 280; // lobby / alert / eject / ended
+
+      const phaseChanged = phase !== room.lastBroadcastPhase;
+      if (!room.dirty && !phaseChanged && now - room.lastBroadcastAt < minIntervalMs) {
+        continue;
+      }
+      if (phaseChanged && phase !== 'ended') {
+        room.sentSummaryAt.clear();
+      }
+      room.dirty = false;
+      room.lastBroadcastAt = now;
+      room.lastBroadcastPhase = phase;
+
       for (const [clientId, ws] of room.clients.entries()) {
         if (ws.readyState !== 1) continue;
-        ws.send(JSON.stringify({ type: 'state', state: room.engine.getSnapshotFor(clientId, now) }));
+        const snap = room.engine.getSnapshotFor(clientId, now);
+        if (snap.phase === 'ended' && snap.summary) {
+          if (room.sentSummaryAt.get(clientId) === snap.summary.endedAt) {
+            snap.summary = { endedAt: snap.summary.endedAt, unchanged: true };
+          } else {
+            room.sentSummaryAt.set(clientId, snap.summary.endedAt);
+          }
+        }
+        ws.send(JSON.stringify({ type: 'state', state: snap }));
       }
     }
     this.cleanupEmptyRooms(now);

@@ -124,6 +124,7 @@ export class ManorGameEngine {
     this.matchStartedAt = 0;
     this.matchTimeline = [];
     this.actionFrames = [];
+    this._coachReplayCache = new Map();
     this.lastActionSampleAt = 0;
     this.fullMeetingRecords = [];
     this.commitments = [];
@@ -136,6 +137,7 @@ export class ManorGameEngine {
 
   recordActionFrame(now = Date.now(), tag = '', sounds = []) {
     if (!this.players.length) return;
+    this._coachReplayCache.clear();
     const sec = Math.max(0, Math.round((now - (this.matchStartedAt || now)) / 1000));
     const round = (this.roundNumber || 0) + 1;
     const closedDoors = this.getClosedDoors(now).map((d) => ({ id: d.id, x: d.x, y: d.y, w: d.w, h: d.h }));
@@ -190,8 +192,15 @@ export class ManorGameEngine {
     if (this.getViewerMode(clientId) !== 'coach') return null;
     if (this.phase !== 'discuss' && this.phase !== 'vote') return null;
     const curRound = this.roundNumber || 1;
+    const cacheKey = `${curRound}|${clientId}|${this.actionFrames.length}`;
+    if (this._coachReplayCache?.has(cacheKey)) {
+      return this._coachReplayCache.get(cacheKey);
+    }
     const roundFrames = this.actionFrames.filter((f) => f.round === curRound);
-    if (!roundFrames.length) return [];
+    if (!roundFrames.length) {
+      this._coachReplayCache?.set(cacheKey, []);
+      return [];
+    }
 
     const povFrames = [];
     let prevRoom = '';
@@ -275,7 +284,9 @@ export class ManorGameEngine {
     }
 
     if (povFrames.length <= 12) {
-      return povFrames.map(({ priority, ...rest }) => rest);
+      const result = povFrames.map(({ priority, ...rest }) => rest);
+      this._coachReplayCache?.set(cacheKey, result);
+      return result;
     }
     // Keep highest-signal moments + chronological anchors (max 12 frames)
     const pickedIdx = new Set([0, povFrames.length - 1]);
@@ -286,12 +297,14 @@ export class ManorGameEngine {
       if (pickedIdx.size >= 12) break;
       pickedIdx.add(item.idx);
     }
-    return [...pickedIdx]
+    const result = [...pickedIdx]
       .sort((a, b) => a - b)
       .map((idx) => {
         const { priority, ...rest } = povFrames[idx];
         return rest;
       });
+    this._coachReplayCache?.set(cacheKey, result);
+    return result;
   }
 
   buildFactCheckData() {

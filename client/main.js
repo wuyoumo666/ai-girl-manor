@@ -1101,7 +1101,7 @@ function updateUI(state) {
     els.btnSumLobby.classList.toggle('hidden', !state.isHost);
     els.btnSumRematch.classList.toggle('hidden', !state.isHost);
     els.sumGuestWait.classList.toggle('hidden', Boolean(state.isHost));
-    if (state.summary.endedAt !== lastSummaryAt) {
+    if (!state.summary.unchanged && state.summary.endedAt !== lastSummaryAt) {
       lastSummaryAt = state.summary.endedAt;
       suspectNotes.clear();
       const card = els.summaryScreen?.querySelector('.summary-card');
@@ -1330,7 +1330,10 @@ function updateRoamHud(state) {
 
   if (me) {
     if (els.hudAvatarImg && selfEntity) {
-      els.hudAvatarImg.src = getCharacterUrl(selfEntity.color);
+      if (els.hudAvatarImg.dataset.color !== selfEntity.color) {
+        els.hudAvatarImg.dataset.color = selfEntity.color;
+        els.hudAvatarImg.src = getCharacterUrl(selfEntity.color);
+      }
       els.hudAvatarImg.style.borderColor = me.roleColor;
     }
     els.hudRoleName.textContent = me.alive
@@ -2974,7 +2977,14 @@ setInterval(() => {
 
 function loop(now) {
   requestAnimationFrame(loop);
-  stepSpectatorCamera(latestState, now);
+  if (document.hidden) return;
+  const phase = latestState?.phase;
+  if (phase === 'discuss' || phase === 'vote' || phase === 'eject' || phase === 'ended') {
+    return;
+  }
+  if (phase === 'roam') {
+    stepSpectatorCamera(latestState, now);
+  }
   renderer.render(latestState, now);
 }
 

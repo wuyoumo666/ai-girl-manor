@@ -115,14 +115,16 @@ export class ManorRenderer2D {
 
     this.assets = new ManorAssets(() => {
       this.mapCache = this.bakeManorFloor();
+      this._lobbyDrawnKey = '';
     });
     this.mapCache = this.bakeManorFloor();
+    this._lobbyDrawnKey = '';
 
     this.prevPos = new Map();
     this.currPos = new Map();
     this.animState = new Map();
     this.lastSnapAt = performance.now();
-    this.snapInterval = SERVER_TICK_MS;
+    this.snapInterval = 65;
     this.lastRenderAt = performance.now();
 
     // Live FX: kill sparks, skill rings, step dust puffs, footsteps, camera shake, CCTV override
@@ -163,18 +165,20 @@ export class ManorRenderer2D {
   }
 
   resize() {
-    // Backing store in device pixels so 2K/4K screens stay crisp; all drawing stays in CSS px.
-    this.dpr = Math.min(2.5, window.devicePixelRatio || 1);
+    // Cap DPR at 1.5 and run fog shadow layer at half-res so high-DPI laptops stay smooth.
+    this.dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    this.shadowScale = 0.5;
     this.viewW = window.innerWidth;
     this.viewH = window.innerHeight;
     const pw = Math.round(this.viewW * this.dpr);
     const ph = Math.round(this.viewH * this.dpr);
     this.canvas.width = pw;
     this.canvas.height = ph;
-    this.shadowCanvas.width = pw;
-    this.shadowCanvas.height = ph;
-    this.ctx.imageSmoothingQuality = 'high';
+    this.shadowCanvas.width = Math.max(1, Math.round(pw * this.shadowScale));
+    this.shadowCanvas.height = Math.max(1, Math.round(ph * this.shadowScale));
+    this.ctx.imageSmoothingQuality = 'medium';
     this.miniCssW = 0;
+    this._lobbyDrawnKey = '';
   }
 
   // Filtered events may arrive without killer/victim colour, so the tint must be optional.
@@ -568,7 +572,7 @@ export class ManorRenderer2D {
       }
     }
     const elapsed = now - this.lastSnapAt;
-    if (elapsed >= 16 && elapsed <= 120) {
+    if (elapsed >= 16 && elapsed <= 180) {
       this.snapInterval = this.snapInterval * 0.65 + elapsed * 0.35;
     }
     this.lastSnapAt = now;
@@ -594,20 +598,25 @@ export class ManorRenderer2D {
     const ctx = this.ctx;
     const w = this.viewW;
     const h = this.viewH;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
 
     if (!state || state.phase === 'lobby') {
-      const px = 1300 + Math.cos(now * 0.00022) * 360;
-      const py = 930 + Math.sin(now * 0.00018) * 240;
+      // Static crisp manor backdrop in portal/lobby instead of burning 60fps on a blurred background.
+      const key = `${w}x${h}x${this.dpr}`;
+      if (this._lobbyDrawnKey === key) return;
+      this._lobbyDrawnKey = key;
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
       ctx.save();
-      ctx.translate(w / 2 - px * 0.72, h / 2 - py * 0.72);
+      ctx.translate(w / 2 - 1300 * 0.72, h / 2 - 930 * 0.72);
       ctx.scale(0.72, 0.72);
       ctx.drawImage(this.mapCache, 0, 0);
-      this.drawCandleGlows(ctx, now, false);
       ctx.restore();
       return;
     }
+
+    this._lobbyDrawnKey = '';
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
 
     const meEntity = state.players.find((p) => p.id === state.selfId && p.x > -1000);
     const godView = state.omniscient;
@@ -1013,7 +1022,8 @@ export class ManorRenderer2D {
     const sctx = this.shadowCtx;
     const w = this.viewW;
     const h = this.viewH;
-    sctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const scale = this.dpr * (this.shadowScale || 0.5);
+    sctx.setTransform(scale, 0, 0, scale, 0, 0);
     sctx.clearRect(0, 0, w, h);
 
     sctx.fillStyle = lightsOut ? 'rgba(4, 6, 14, 0.95)' : 'rgba(10, 10, 18, 0.80)';
