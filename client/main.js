@@ -2669,7 +2669,10 @@ window.addEventListener(
   'wheel',
   (e) => {
     if (latestState?.omniscient && latestState.phase === 'roam') {
-      renderer.specZoom = Math.max(0.38, Math.min(1.15, renderer.specZoom - Math.sign(e.deltaY) * 0.06));
+      const dy = Number(e.deltaY);
+      if (!Number.isFinite(dy) || dy === 0) return;
+      const cur = Number.isFinite(renderer.specZoom) ? renderer.specZoom : 0.65;
+      renderer.specZoom = Math.max(0.38, Math.min(1.15, cur - Math.sign(dy) * 0.06));
     }
   },
   { passive: true }
@@ -2680,8 +2683,12 @@ const activePointers = new Map();
 let lastPinchDist = 0;
 
 function clampSpecCamera() {
-  renderer.specX = Math.max(200, Math.min(2400, renderer.specX));
-  renderer.specY = Math.max(200, Math.min(1660, renderer.specY));
+  const sx = Number.isFinite(renderer.specX) ? renderer.specX : 1300;
+  const sy = Number.isFinite(renderer.specY) ? renderer.specY : 930;
+  const sz = Number.isFinite(renderer.specZoom) ? renderer.specZoom : 0.65;
+  renderer.specX = Math.max(200, Math.min(2400, sx));
+  renderer.specY = Math.max(200, Math.min(1660, sy));
+  renderer.specZoom = Math.max(0.38, Math.min(1.15, sz));
 }
 
 function getPinchDistance() {
@@ -2842,36 +2849,42 @@ function stepSpectatorCamera(state, now) {
     .filter(Boolean);
   if (!tracked.length) return;
 
-  let tx = tracked[0].x;
-  let ty = tracked[0].y;
+  const tx = Number(tracked[0].x);
+  const ty = Number(tracked[0].y);
+  if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
+  let cx = tx;
+  let cy = ty;
   let targetZoom = 0.82;
   if (tracked.length >= 2) {
     const [a, b] = tracked;
-    const d = Math.hypot(a.x - b.x, a.y - b.y);
-    tx = (a.x + b.x) / 2;
-    ty = (a.y + b.y) / 2;
-    targetZoom = Math.max(0.44, Math.min(0.84, 520 / Math.max(260, d + 180)));
-    if (specMode === 'pair' && d > 680 && !specSplitDismissed) {
-      els.specSplitPrompt?.classList.remove('hidden');
-      if (els.specSplitText) els.specSplitText.textContent = `⚡ ${a.name} 与 ${b.name} 分开了！`;
-      if (els.btnSplitA) {
-        els.btnSplitA.textContent = `跟 ${a.name}`;
-        els.btnSplitA.dataset.pid = a.id;
+    if (Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      cx = (a.x + b.x) / 2;
+      cy = (a.y + b.y) / 2;
+      targetZoom = Math.max(0.44, Math.min(0.84, 520 / Math.max(260, d + 180)));
+      if (specMode === 'pair' && d > 680 && !specSplitDismissed) {
+        els.specSplitPrompt?.classList.remove('hidden');
+        if (els.specSplitText) els.specSplitText.textContent = `⚡ ${a.name} 与 ${b.name} 分开了！`;
+        if (els.btnSplitA) {
+          els.btnSplitA.textContent = `跟 ${a.name}`;
+          els.btnSplitA.dataset.pid = a.id;
+        }
+        if (els.btnSplitB) {
+          els.btnSplitB.textContent = `跟 ${b.name}`;
+          els.btnSplitB.dataset.pid = b.id;
+        }
+      } else if (specMode === 'pair' && d <= 580) {
+        specSplitDismissed = false;
+        els.specSplitPrompt?.classList.add('hidden');
       }
-      if (els.btnSplitB) {
-        els.btnSplitB.textContent = `跟 ${b.name}`;
-        els.btnSplitB.dataset.pid = b.id;
-      }
-    } else if (specMode === 'pair' && d <= 580) {
-      specSplitDismissed = false;
-      els.specSplitPrompt?.classList.add('hidden');
     }
   } else {
     els.specSplitPrompt?.classList.add('hidden');
   }
 
-  renderer.specX += (tx - renderer.specX) * 0.1;
-  renderer.specY += (ty - renderer.specY) * 0.1;
+  clampSpecCamera();
+  renderer.specX += (cx - renderer.specX) * 0.1;
+  renderer.specY += (cy - renderer.specY) * 0.1;
   renderer.specZoom += (targetZoom - renderer.specZoom) * 0.08;
   clampSpecCamera();
 }
@@ -2937,17 +2950,20 @@ gameCanvas.addEventListener('pointermove', (e) => {
 
   if (activePointers.size >= 2) {
     const dist = getPinchDistance();
-    if (lastPinchDist > 0 && dist > 0) {
-      renderer.specZoom = Math.max(0.38, Math.min(1.15, renderer.specZoom * (dist / lastPinchDist)));
+    if (Number.isFinite(dist) && lastPinchDist > 0 && dist > 0) {
+      const cur = Number.isFinite(renderer.specZoom) ? renderer.specZoom : 0.65;
+      renderer.specZoom = Math.max(0.38, Math.min(1.15, cur * (dist / lastPinchDist)));
     }
-    lastPinchDist = dist;
+    lastPinchDist = Number.isFinite(dist) ? dist : 0;
     return;
   }
   const dx = e.clientX - prev.x;
   const dy = e.clientY - prev.y;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
   if (Math.hypot(dx, dy) > 4 && specMode !== 'free') {
     setSpectatorMode('free');
   }
+  clampSpecCamera();
   const scale = Math.max(0.35, renderer.specZoom || 0.5);
   renderer.specX -= dx / scale;
   renderer.specY -= dy / scale;

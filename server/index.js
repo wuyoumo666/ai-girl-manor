@@ -35,8 +35,11 @@ function getLanUrls(port) {
 }
 
 function getClientIp(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return forwarded || req.socket?.remoteAddress || 'unknown';
+  if (process.env.TRUST_PROXY === '1') {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (forwarded) return forwarded;
+  }
+  return req.socket?.remoteAddress || 'unknown';
 }
 
 // Lightweight per-IP sliding-window rate limiter for public HTTP API endpoints
@@ -102,7 +105,6 @@ const server = http.createServer(async (req, res) => {
 
   if (reqPath === '/api/info') {
     sendJson(res, 200, {
-      urls: getLanUrls(PORT),
       roles: ROLES,
       colors: PLAYER_COLORS,
       hats: PLAYER_HATS,
@@ -220,8 +222,14 @@ wss.on('connection', (ws, req) => {
   const createFlag = urlObj.searchParams.get('create') === '1';
   const publicFlag = urlObj.searchParams.get('public') !== '0';
 
+  const ip = getClientIp(req);
   let targetCode = requestedRoom;
   if (!targetCode || (createFlag && !roomManager.getRoom(targetCode))) {
+    if (!allowApiRequest(ip, 'create_room', 20, 60000)) {
+      ws.send(JSON.stringify({ type: 'room_error', error: '建房过于频繁，请稍后再试。' }));
+      ws.close(4008, 'rate_limited');
+      return;
+    }
     const created = roomManager.createRoom({ isPublic: publicFlag, code: targetCode || null });
     if (!created.ok) {
       ws.send(JSON.stringify({ type: 'room_error', error: created.error }));
@@ -252,8 +260,7 @@ wss.on('connection', (ws, req) => {
         hat: human.hat,
         persona: human.persona,
         spectator: Boolean(human.spectator)
-      },
-      urls: getLanUrls(PORT)
+      }
     })
   );
 

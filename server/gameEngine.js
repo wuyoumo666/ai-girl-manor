@@ -1360,6 +1360,9 @@ export class ManorGameEngine {
       type: 'roam_chat',
       speakerId: speaker.id,
       publicSpeakerId: entry.publicSpeakerId,
+      targetId: target?.id || null,
+      x: speaker.x,
+      y: speaker.y,
       name: speakerDisp.name,
       text: clean
     });
@@ -3773,44 +3776,73 @@ export class ManorGameEngine {
       // Eliminated coach who chose "keep guessing": ONLY public meeting/vote/lights/end events (zero hidden roam coords, morphs, or killer names!)
       switch (event.type) {
         case 'meeting_alert':
-        case 'meeting_speech':
         case 'vote_started':
         case 'vote_cast':
         case 'eject_result':
+        case 'roam_resumed':
         case 'match_ended':
-        case 'power_restored':
           return event;
+        case 'meeting_speech':
+          return {
+            type: 'meeting_speech',
+            speakerName: event.speakerName,
+            text: event.text,
+            isFollowUp: Boolean(event.isFollowUp)
+          };
         case 'lights_out':
-          return { type: 'lights_out' };
+        case 'lights_fixed':
+          return { type: event.type };
         default:
           return null;
       }
     }
     const me = this.players.find((p) => p.id === clientId) || null;
-    if (!me) return event;
+    if (!me) return null;
     const isMine = (...ids) => ids.includes(clientId);
+    const canHearWithin = (x, y, radius) =>
+      !me.swallowedBy && typeof x === 'number' && typeof y === 'number' && dist2D(me.x, me.y, x, y) <= radius;
+
     switch (event.type) {
       case 'kill':
       case 'sheriff_misfire':
+        if (!canHearWithin(event.x, event.y, KILL_SOUND_RANGE) && !this.canViewerSeeFx(me, event.x, event.y, now)) {
+          return null;
+        }
         return { type: event.type, x: event.x, y: event.y, lightsOut: Boolean(event.lightsOut ?? this.lightsOut) };
       case 'lights_out':
+      case 'lights_fixed':
         return { type: event.type };
+      case 'door_locked':
+        if (!canHearWithin(event.x, event.y, 650) && !this.canViewerSeeFx(me, event.x, event.y, now)) {
+          return null;
+        }
+        return { type: 'door_locked', x: event.x, y: event.y };
       case 'bomb_planted':
         return isMine(event.planterId) ? event : null;
       case 'bomb_armed':
         return isMine(event.targetId) ? event : null;
       case 'bomb_passed':
         return isMine(event.fromId, event.toId) ? event : null;
-      case 'bomb_exploded': {
-        const { planterId, planterName, ...rest } = event;
-        return rest;
-      }
+      case 'bomb_exploded':
+        if (!canHearWithin(event.x, event.y, KILL_SOUND_RANGE + 180) && !this.canViewerSeeFx(me, event.x, event.y, now)) {
+          return null;
+        }
+        return { type: 'bomb_exploded', x: event.x, y: event.y };
       case 'morph_fx':
         if (isMine(event.playerId)) return event;
         return this.canViewerSeeFx(me, event.x, event.y, now) ? { type: event.type, x: event.x, y: event.y } : null;
       case 'pelican_swallow':
         if (isMine(event.pelicanId, event.victimId)) return event;
         return this.canViewerSeeFx(me, event.x, event.y, now) ? { type: event.type, x: event.x, y: event.y } : null;
+      case 'pelican_release':
+        if (
+          !canHearWithin(event.x, event.y, 650) &&
+          !this.canViewerSeeFx(me, event.x, event.y, now) &&
+          !(event.freedNames || []).includes(me.name)
+        ) {
+          return null;
+        }
+        return { type: 'pelican_release', x: event.x, y: event.y };
       case 'vent':
         if (isMine(event.playerId)) return event;
         return (event.witnessNames || []).includes(me.name) || this.canViewerSeeFx(me, event.x, event.y, now)
@@ -3822,11 +3854,34 @@ export class ManorGameEngine {
       case 'coach_whisper_sent':
         return isMine(event.playerId) ? event : null;
       case 'roam_chat': {
-        const { publicSpeakerId, ...rest } = event;
-        return isMine(event.speakerId) ? rest : { ...rest, speakerId: publicSpeakerId || event.speakerId };
+        const direct = isMine(event.speakerId, event.targetId);
+        const nearbyVisible =
+          canHearWithin(event.x, event.y, ROAM_CHAT_RANGE + 110) && this.canViewerSeeFx(me, event.x, event.y, now);
+        if (!direct && !nearbyVisible) return null;
+        return {
+          type: 'roam_chat',
+          speakerId: isMine(event.speakerId) ? event.speakerId : event.publicSpeakerId || event.speakerId,
+          name: event.name,
+          text: event.text
+        };
       }
-      default:
+      case 'meeting_speech':
+        return {
+          type: 'meeting_speech',
+          speakerName: event.speakerName,
+          text: event.text,
+          isFollowUp: Boolean(event.isFollowUp)
+        };
+      case 'match_started':
+      case 'meeting_alert':
+      case 'vote_started':
+      case 'vote_cast':
+      case 'eject_result':
+      case 'roam_resumed':
+      case 'match_ended':
         return event;
+      default:
+        return null;
     }
   }
 

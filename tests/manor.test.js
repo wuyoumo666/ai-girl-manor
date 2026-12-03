@@ -1768,14 +1768,64 @@ test('Per-viewer event filtering & Dodo eject strip secrets for living players w
     victimId: morph.id,
     victimName: morph.name,
     color: morph.color,
-    x: 1800,
-    y: 1200,
+    x: goose.x + 200,
+    y: goose.y,
     lightsOut: false
   };
   const filteredKill = e.filterEventFor(killEv, goose.id, 20000);
+  assert.ok(filteredKill, 'Nearby audible kill still delivers minimal audio trigger');
   assert.equal(filteredKill.killerId, undefined, 'Living viewer must NOT receive killerId');
   assert.equal(filteredKill.victimId, undefined, 'Living viewer must NOT receive victimId');
   assert.equal(filteredKill.color, undefined, 'Living viewer must NOT receive victim color');
+
+  // Distant kill / bomb / door_locked / pelican_release / roam_chat / lights_fixed must NEVER leak to F12!
+  const farKill = e.filterEventFor({ ...killEv, x: goose.x + 1200, y: goose.y + 900 }, goose.id, 20000);
+  assert.equal(farKill, null, 'Distant inaudible kill must NOT leak coordinates to living coach');
+  assert.equal(
+    e.filterEventFor(
+      { type: 'bomb_exploded', victimName: morph.name, planterName: bomber.name, roomName: '配电室', x: goose.x + 1200, y: goose.y + 900 },
+      goose.id,
+      20000
+    ),
+    null,
+    'Distant bomb_exploded must NOT leak to living coach'
+  );
+  const nearBomb = e.filterEventFor(
+    { type: 'bomb_exploded', victimName: morph.name, planterName: bomber.name, roomName: '配电室', x: goose.x + 200, y: goose.y },
+    goose.id,
+    20000
+  );
+  assert.deepEqual(nearBomb, { type: 'bomb_exploded', x: goose.x + 200, y: goose.y });
+  assert.equal(
+    e.filterEventFor({ type: 'pelican_release', pelicanName: dodo.name, freedNames: ['3号'], x: goose.x + 1200, y: goose.y + 900 }, goose.id, 20000),
+    null,
+    'Distant pelican_release must NOT leak Pelican identity across the manor'
+  );
+  const nearRelease = e.filterEventFor(
+    { type: 'pelican_release', pelicanName: dodo.name, freedNames: ['3号'], x: goose.x + 120, y: goose.y },
+    goose.id,
+    20000
+  );
+  assert.deepEqual(nearRelease, { type: 'pelican_release', x: goose.x + 120, y: goose.y });
+  assert.deepEqual(
+    e.filterEventFor({ type: 'lights_fixed', by: bomber.name }, goose.id, 20000),
+    { type: 'lights_fixed' },
+    'lights_fixed must strip fixer identity'
+  );
+  assert.equal(
+    e.filterEventFor({ type: 'door_locked', doorId: 'd1', doorName: '厨房门', x: goose.x + 1200, y: goose.y + 900 }, goose.id, 20000),
+    null,
+    'Distant door_locked must NOT leak remote door coordinates'
+  );
+  assert.equal(
+    e.filterEventFor(
+      { type: 'roam_chat', speakerId: bomber.id, targetId: morph.id, publicSpeakerId: bomber.id, x: goose.x + 1200, y: goose.y + 900, name: bomber.name, text: '私聊暗号' },
+      goose.id,
+      20000
+    ),
+    null,
+    'Distant roam_chat must NOT leak private chat over WS events'
+  );
 
   assert.equal(
     e.filterEventFor({ type: 'bomb_planted', planterId: bomber.id, targetId: goose.id, x: 200, y: 200 }, goose.id, 20000),

@@ -631,14 +631,22 @@ export class ManorRenderer2D {
       this.camX = activeCam.x;
       this.camY = activeCam.y;
     } else if (godView) {
+      if (!Number.isFinite(this.specZoom) || this.specZoom < 0.2 || this.specZoom > 2) {
+        this.specZoom = 0.65;
+      }
+      if (!Number.isFinite(this.specX)) this.specX = 1300;
+      if (!Number.isFinite(this.specY)) this.specY = 930;
       zoom = this.specZoom;
       this.camX = this.specX;
       this.camY = this.specY;
     } else if (meEntity) {
       const pos = this.getInterp(meEntity.id, meEntity, now);
-      this.camX = pos.x;
-      this.camY = pos.y;
+      this.camX = Number.isFinite(pos.x) ? pos.x : 1300;
+      this.camY = Number.isFinite(pos.y) ? pos.y : 930;
     }
+    if (!Number.isFinite(zoom) || zoom <= 0) zoom = 0.85;
+    if (!Number.isFinite(this.camX)) this.camX = 1300;
+    if (!Number.isFinite(this.camY)) this.camY = 930;
     // Counter-scale world labels when zoomed out (ghost view) so names stay legible.
     this.curZoom = zoom;
     this.labelScale = zoom < 1 ? Math.min(1.8, 1 / zoom) : 1;
