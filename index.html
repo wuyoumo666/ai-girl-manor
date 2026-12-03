@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0c0a12" />
     <title>《AI 娘庄园 · 推理对决》手游风联机大厅</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/client/styles.css" />
   </head>
   <body>
@@ -14,27 +15,26 @@
     <div id="portal-screen" class="overlay hidden">
       <div class="portal-shell">
         <div class="portal-header">
-          <span class="brand-chip">AI 娘庄园 · 联机大厅</span>
-          <h1>《AI 娘庄园 · 推理对决》</h1>
-          <p class="portal-sub">拉上朋友进同一个房间，各自配置自己的大模型 API，实时观战 + 绝密耳麦指挥 AI 娘推理对决</p>
+          <div id="portal-cast" class="portal-cast" aria-hidden="true"></div>
+          <h1 class="portal-logo"><img src="/logo-wordmark.svg" alt="AI 娘庄园 · 推理对决" /></h1>
+          <p class="portal-sub">和朋友进同一个房间，各自用大模型驱动一位 AI 娘，看她们圆桌推理、互相拆穿</p>
         </div>
 
         <div class="portal-grid">
           <div class="portal-card">
             <div class="pane-bar">
-              <span class="pane-title">🏰 创建或加入房间</span>
-              <span class="meta-tag">6 位房间码 · 链接直进</span>
+              <span class="pane-title">开一局</span>
             </div>
 
             <div class="portal-section">
+              <button type="button" id="btn-create-room" class="btn-play portal-full-btn">创建新房间</button>
               <label class="switch-row">
                 <input id="portal-public" class="manor-switch" type="checkbox" checked />
-                <span>公开到在线房间列表（关闭则仅凭房间码 / 链接可进）</span>
+                <span>公开到在线列表（关闭后仅凭房间码或链接进入）</span>
               </label>
-              <button type="button" id="btn-create-room" class="btn-play portal-full-btn">✨ 创建新房间并进入</button>
             </div>
 
-            <div class="portal-divider"><span>或输入房间码加入好友房间</span></div>
+            <div class="portal-divider"><span>或加入好友的房间</span></div>
 
             <form id="portal-join-form" class="portal-join-row">
               <input
@@ -42,9 +42,10 @@
                 type="text"
                 maxlength="6"
                 autocomplete="off"
-                placeholder="输入 6 位房间码（如 AB3K9P）"
+                aria-label="6 位房间码"
+                placeholder="6 位房间码"
               />
-              <button type="submit" class="btn-pill-sm portal-join-btn">加入房间</button>
+              <button type="submit" class="btn-pill-sm portal-join-btn">加入</button>
             </form>
 
             <div id="portal-error" class="portal-error hidden"></div>
@@ -52,8 +53,8 @@
 
           <div class="portal-card">
             <div class="pane-bar">
-              <span class="pane-title">🌐 在线公开房间</span>
-              <button type="button" id="btn-refresh-rooms" class="btn-pill-sm">🔄 刷新</button>
+              <span class="pane-title">在线房间</span>
+              <button type="button" id="btn-refresh-rooms" class="btn-pill-sm btn-ghost"><span class="spin-ico" aria-hidden="true">↻</span> 刷新</button>
             </div>
             <div id="portal-room-list" class="portal-room-list">
               <div class="portal-empty">正在读取在线房间…</div>
@@ -62,7 +63,7 @@
         </div>
 
         <div class="portal-privacy">
-          🔑 <strong>API Key 安全说明</strong>：Key 默认仅保存在当前标签页会话（<strong>关闭即焚</strong>，不落本地硬盘）；对局期间由房间服务端内存代为转发调用大模型，不写硬盘、不记日志、绝不广播给房主或其他玩家，并受私密会话令牌保护。
+          API Key 只存在当前标签页，关页即焚；对局中由服务端内存转发，不落盘、不记日志，其他玩家看不到。
         </div>
       </div>
     </div>
@@ -74,26 +75,25 @@
         <div class="hero-stage">
           <div class="stage-top">
             <span class="brand-chip">AI 娘庄园</span>
-            <span id="host-role-badge" class="host-pill">👑 连接中…</span>
+            <span id="host-role-badge" class="host-pill">连接中…</span>
           </div>
 
-          <div class="avatar-pedestal">
+          <div id="avatar-pedestal" class="avatar-pedestal">
             <div class="pedestal-glow"></div>
             <img id="avatar-preview-img" class="avatar-preview" src="/assets/ai_big_deepseek.png" alt="大AI娘立绘" />
-          </div>
-          <div class="avatar-caption">
-            <strong id="avatar-preview-name">DeepSeek·鲸鱼娘</strong>
-            <span id="avatar-preview-tag">蓝发鲸尾女仆 · 蓝色大肥鱼</span>
+            <div class="avatar-caption">
+              <strong id="avatar-preview-name">DeepSeek·鲸鱼娘</strong>
+              <span id="avatar-preview-tag">蓝发鲸尾女仆 · 蓝色大肥鱼</span>
+            </div>
           </div>
 
           <div class="nickname-bar">
-            <span class="nick-ico" aria-hidden="true">🏷️</span>
             <input
               id="coach-nickname"
               type="text"
               maxlength="12"
               autocomplete="off"
-              placeholder="教练昵称（留空用皮肤名）"
+              placeholder="教练昵称（留空用角色名）"
               aria-label="教练昵称"
             />
           </div>
@@ -102,44 +102,40 @@
           <div id="color-picker" class="avatar-picker"></div>
 
           <div class="stage-cta">
-            <ol class="onboard-steps" aria-label="怎么玩">
-              <li><b>1</b><span>选 AI 娘入场</span></li>
-              <li><b>2</b><span>开局后她自主探索与辩论</span></li>
-              <li><b>3</b><span>跑图 1 条 + 开会 1 条密令，点技能球速令</span></li>
-            </ol>
-            <button id="btn-start" class="btn-play">开始 AI 娘对决</button>
-            <button id="btn-ready" class="btn-play hidden">✋ 准备就绪</button>
-            <div class="art-credit">大AI / 小AI 立绘源自 B站 @ZipZipPipe · CC BY-NC-SA 4.0</div>
+            <p class="stage-hint">开局后她自主推理，你每阶段可悄悄给她 1 条密令</p>
+            <button id="btn-start" class="btn-play">开始对决</button>
+            <button id="btn-ready" class="btn-play hidden">准备就绪</button>
+            <div class="art-credit">立绘：B站 @ZipZipPipe · CC BY-NC-SA 4.0</div>
           </div>
         </div>
 
         <!-- Right Clean 3-Tab Panel (Zero Wall-of-Text!) -->
         <div class="lobby-tabs-col">
           <nav class="seg-tabs" role="tablist">
-            <button type="button" class="seg-tab active" data-tab="room">🏠 房间 &amp; 规则</button>
-            <button type="button" class="seg-tab" data-tab="brain">🧠 AI 大脑</button>
-            <button type="button" class="seg-tab" data-tab="roles">📖 九大职业</button>
+            <button type="button" class="seg-tab active" data-tab="room" role="tab" id="tab-room" aria-selected="true" aria-controls="pane-room">房间与规则</button>
+            <button type="button" class="seg-tab" data-tab="brain" role="tab" id="tab-brain" aria-selected="false" aria-controls="pane-brain">AI 大脑</button>
+            <button type="button" class="seg-tab" data-tab="roles" role="tab" id="tab-roles" aria-selected="false" aria-controls="pane-roles">职业图鉴</button>
           </nav>
 
           <!-- Tab 1: Online Room, Chat & Quick Rules -->
-          <div class="tab-pane active" data-pane="room">
+          <div class="tab-pane active" data-pane="room" id="pane-room" role="tabpanel" aria-labelledby="tab-room">
             <div class="pane-card">
               <div class="pane-bar">
-                <span class="pane-title">教练席位</span>
+                <span class="pane-title">房间</span>
                 <div class="room-actions-bar">
-                  <span id="lobby-room-code" class="room-code-tag">房间码：------</span>
-                  <button type="button" id="btn-copy-link" class="btn-pill-sm">📋 复制链接</button>
-                  <button type="button" id="btn-leave-room" class="btn-pill-sm">🚪 换房</button>
+                  <span class="room-code-box"><small>房间码</small><span id="lobby-room-code" class="room-code-tag">------</span></span>
+                  <button type="button" id="btn-copy-link" class="btn-pill-sm">复制邀请链接</button>
+                  <button type="button" id="btn-leave-room" class="btn-pill-sm btn-ghost">换房</button>
                 </div>
               </div>
               <div id="humans-online" class="humans-list">正在连接房间…</div>
               <label class="switch-row">
                 <input id="toggle-spectator" class="manor-switch" type="checkbox" />
-                <span>👁️ 切换纯观战席（不下场，全图上帝视角吃瓜；房主也可当裁判观战）</span>
+                <span>只观战（不下场，开局后全图上帝视角）</span>
               </label>
               <div class="lobby-chat-box">
                 <div id="lobby-chat-list" class="lobby-chat-list">
-                  <div class="chat-empty">💬 进房教练可在此打招呼或晒模型…</div>
+                  <div class="chat-empty">还没有人说话，打个招呼吧</div>
                 </div>
                 <form id="lobby-chat-form" class="lobby-chat-form">
                   <input id="lobby-chat-input" type="text" placeholder="发句话…" maxlength="80" />
@@ -150,7 +146,7 @@
 
             <div class="pane-card">
               <div class="pane-bar">
-                <span class="pane-title">12 房大庄园对局设置</span>
+                <span class="pane-title">对局设置</span>
                 <span class="meta-tag">每只鹅 6 个任务 · 匿名放逐</span>
               </div>
               <div class="grid-2">
@@ -174,7 +170,7 @@
               </div>
               <div class="role-pool-wrap">
                 <div class="role-pool-head">
-                  <span class="role-pool-label">🎭 娱乐预设 &amp; 独立职业池</span>
+                  <span class="role-pool-label">玩法预设与职业</span>
                   <span class="meta-tag">基础：平民 + 坏鸭</span>
                 </div>
                 <div id="lobby-presets" class="preset-row"></div>
@@ -182,17 +178,17 @@
               </div>
               <label class="switch-row">
                 <input id="toggle-room-public" class="manor-switch" type="checkbox" checked />
-                <span>🌐 公开到在线房间列表（关闭则仅凭房间码 / 链接可进）</span>
+                <span>公开到在线列表</span>
               </label>
               <label class="switch-row accent">
                 <input id="toggle-share-host-llm" class="manor-switch" type="checkbox" />
-                <span>请客模式：用房主 API 驱动未配 Key 的 AI（默认关闭，保护房主额度）</span>
+                <span>请客模式：用房主的 API 驱动没配 Key 的 AI</span>
               </label>
             </div>
           </div>
 
           <!-- Tab 2: Persona & LLM Engine -->
-          <div class="tab-pane" data-pane="brain">
+          <div class="tab-pane" data-pane="brain" id="pane-brain" role="tabpanel" aria-labelledby="tab-brain">
             <div class="pane-card">
               <div class="pane-bar"><span class="pane-title">AI 性格与打法</span></div>
               <div id="persona-presets" class="preset-row"></div>
@@ -206,8 +202,8 @@
 
             <div class="pane-card">
               <div class="pane-bar"><span class="pane-title">独立大模型 API（默认关页即焚）</span></div>
-              <div class="api-privacy-note">🔑 Key 默认仅存于当前标签页会话，对局期间经房间服务端内存转发调用（不落盘、不打日志、同房不可见且防接管）。</div>
-              <div id="http-key-warning" class="http-key-warning hidden">⚠️ 当前为未加密 HTTP 连接：请勿在不可信公共 Wi-Fi 下填入高额主 Key（建议用低额度专用 Key）。</div>
+              <div class="api-privacy-note">Key 默认仅存于当前标签页会话，对局期间经房间服务端内存转发调用（不落盘、不打日志、同房不可见且防接管）。</div>
+              <div id="http-key-warning" class="http-key-warning hidden">当前为未加密 HTTP 连接：请勿在不可信公共 Wi-Fi 下填入高额主 Key（建议用低额度专用 Key）。</div>
               <label class="switch-row accent">
                 <input id="my-llm-toggle" class="manor-switch" type="checkbox" />
                 <span>启用我的 OpenAI 兼容 API（预设 DeepSeek）</span>
@@ -228,7 +224,7 @@
                 </label>
                 <div class="inline-field-row">
                   <input id="my-model" value="deepseek-flash" placeholder="模型名（可手填或点右侧获取）" />
-                  <button type="button" id="btn-fetch-models" class="btn-pill-sm">📋 获取模型</button>
+                  <button type="button" id="btn-fetch-models" class="btn-pill-sm">获取模型</button>
                 </div>
                 <select id="my-model-select" class="hidden" aria-label="选择已获取的模型"></select>
                 <div class="inline-field-row">
@@ -240,11 +236,11 @@
                     <option value="max">思考深度：最高思考</option>
                     <option value="auto">思考深度：跟随模型默认</option>
                   </select>
-                  <button type="button" id="btn-probe-thinking" class="btn-pill-sm">🧠 检测思考</button>
+                  <button type="button" id="btn-probe-thinking" class="btn-pill-sm">检测思考</button>
                 </div>
                 <div class="test-row">
-                  <button type="button" id="btn-test-llm" class="btn-pill-sm">⚡ 测速验证</button>
-                  <button type="button" id="btn-clear-key" class="btn-pill-sm">🗑️ 清除 Key</button>
+                  <button type="button" id="btn-test-llm" class="btn-pill-sm">测速验证</button>
+                  <button type="button" id="btn-clear-key" class="btn-pill-sm btn-ghost">清除 Key</button>
                   <span id="llm-test-status" class="helper-note">未勾选时自动用内置瞬算引擎</span>
                 </div>
               </div>
@@ -252,10 +248,10 @@
           </div>
 
           <!-- Tab 3: Clean 9-Role Codex -->
-          <div class="tab-pane" data-pane="roles">
+          <div class="tab-pane" data-pane="roles" id="pane-roles" role="tabpanel" aria-labelledby="tab-roles">
             <div class="codex-grid">
               <div class="faction-box goose">
-                <div class="faction-title">✨ 好人阵营 · 做完任务，或放逐所有坏鸭和鹈鹕</div>
+                <div class="faction-title">好人阵营 · 做完任务，或放逐所有坏鸭和鹈鹕</div>
                 <div class="role-row"><strong>✨ 平民</strong><span>每只鹅 6 个任务，圆桌盘逻辑抓坏人。</span></div>
                 <div class="role-row"><strong>⭐ 警长</strong><span>带刀缉凶，刀坏人立功，<b>误杀好人双死</b>。</span></div>
                 <div class="role-row"><strong>🔍 侦探</strong><span>每轮验 1 人，查对方本轮是否带<b>血手印</b>。</span></div>
@@ -263,14 +259,14 @@
               </div>
 
               <div class="faction-box duck">
-                <div class="faction-title">🦆 坏鸭阵营 · 暗杀 / 破坏 / 密道</div>
+                <div class="faction-title">坏鸭阵营 · 暗杀 / 破坏 / 密道</div>
                 <div class="role-row"><strong>🦆 坏鸭</strong><span>出刀、锁门、拉停电（停电禁拍铃与监控）。</span></div>
                 <div class="role-row"><strong>🎭 变形鸭</strong><span>采样后变身他人 14 秒，<b>完美嫁祸</b>。</span></div>
                 <div class="role-row"><strong>💣 炸弹王</strong><span>埋 12 秒定时炸弹，持弹者和坏鸭队友可见，<b>击鼓传花</b>。</span></div>
               </div>
 
               <div class="faction-box neutral">
-                <div class="faction-title">⚖️ 中立独赢 · 独立获胜</div>
+                <div class="faction-title">中立阵营 · 独立获胜</div>
                 <div class="role-row"><strong>🦅 鹈鹕</strong><span>整只吞进肚（杀鹈鹕会吐出活人）。<b>吞光所有人</b>，或场上只剩 1 个无反击能力的对手（无坏鸭、无警长）时独赢。</span></div>
                 <div class="role-row"><strong>🤡 呆呆鸟</strong><span>鬼祟钓鱼，<b>被圆桌投票放逐立刻独赢</b>。</span></div>
               </div>
@@ -311,7 +307,7 @@
             </div>
             <div id="hud-ai-status" class="ai-live-status">🧭 探索庄园中…</div>
           </div>
-          <button type="button" id="btn-hud-detail" class="btn-detail-toggle" title="展开/收起心声与任务">📋</button>
+          <button type="button" id="btn-hud-detail" class="btn-detail-toggle" title="展开/收起心声与任务" aria-label="展开/收起心声与任务">📋</button>
         </div>
 
         <!-- Collapsible Detail Drawer (Hidden by default for ultra-clean mobile view!) -->
@@ -325,9 +321,9 @@
       <!-- Top-Right: Compact Glass Icons + Sleek Minimap -->
       <div class="hud-top-right">
         <div class="top-icons">
-          <button id="btn-tts" class="icon-orb" title="AI语音开关">🗣️</button>
-          <button id="btn-mute" class="icon-orb" title="音效开关">🔊</button>
-          <button id="btn-lobby" class="icon-orb" title="返回大厅">🏠</button>
+          <button id="btn-tts" class="icon-orb" title="AI语音开关" aria-label="AI 语音开关">🗣️</button>
+          <button id="btn-mute" class="icon-orb" title="音效开关" aria-label="音效开关">🔊</button>
+          <button id="btn-lobby" class="icon-orb" title="返回大厅" aria-label="返回大厅">🏠</button>
         </div>
         <div class="minimap-frame">
           <canvas id="minimap-canvas" width="186" height="133"></canvas>
@@ -372,7 +368,7 @@
         <div class="coach-hint-title">🎧 你是这位 AI 娘的教练</div>
         <p>她会自己走位、做任务、发言和投票。你每轮拥有<b>跑图行动 1 条 + 圆桌开会 1 条</b>独立耳麦密令。</p>
         <p>跑图点右下角<b>技能球</b>一键填令；开会可在圆桌上给所有人标「好 / 疑 / 狼」或一键拉票！</p>
-        <button type="button" id="coach-hint-close" class="btn-play btn-sm">知道了</button>
+        <button type="button" id="coach-hint-close" class="btn-pill-sm btn-gold">知道了</button>
       </div>
 
       <div id="guess-waiting-banner" class="guess-waiting-banner hidden">
@@ -542,23 +538,23 @@
         <div id="sum-roster" class="sum-roster"></div>
 
         <section id="sum-swings-sec" class="summary-swings-sec hidden">
-          <div class="pane-title" style="margin-bottom: 8px">🔄 改票复盘（讨论前倾向 → 最终选票）</div>
+          <div class="pane-title" style="margin-bottom: 8px">改票复盘 · 讨论前倾向 → 最终选票</div>
           <div id="sum-swings" class="sum-swings"></div>
         </section>
 
         <section class="summary-timeline-sec">
-          <div class="pane-title" style="margin-bottom: 8px">📜 关键转折与本局时间线</div>
+          <div class="pane-title" style="margin-bottom: 8px">本局时间线</div>
           <div id="sum-timeline" class="sum-timeline"></div>
         </section>
 
         <section class="summary-quotes-sec">
-          <div class="pane-title" style="margin-bottom: 8px">🔍 圆桌证词核对（按轮折叠 · 点任意一句原地展开查证）</div>
+          <div class="pane-title" style="margin-bottom: 8px">圆桌证词核对 · 点任意一句展开查证</div>
           <div id="sum-quotes" class="sum-quotes"></div>
         </section>
 
         <footer class="summary-actions">
-          <span id="sum-guest-wait" class="hidden guest-wait">⏳ 等待房主开下一局…</span>
-          <button id="btn-sum-copy" class="btn-pill-sm">📋 复制战报</button>
+          <span id="sum-guest-wait" class="hidden guest-wait">等待房主开下一局…</span>
+          <button id="btn-sum-copy" class="btn-pill-sm">复制战报</button>
           <button id="btn-sum-lobby" class="btn-pill-sm">返回大厅</button>
           <button id="btn-sum-rematch" class="btn-play btn-sm">再来一局</button>
         </footer>

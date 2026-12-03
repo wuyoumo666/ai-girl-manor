@@ -618,7 +618,7 @@ function renderLobbyRoleControls(isHost) {
       (p) =>
         `<button type="button" class="preset-btn ${activePreset === p.id ? 'active' : ''}" data-preset-id="${p.id}" ${
           isHost ? '' : 'disabled'
-        }>${p.label}</button>`
+        }>${plainLabel(p.label)}</button>`
     ).join('');
   }
   if (els.rolePoolChips) {
@@ -653,11 +653,35 @@ function esc(s) {
     .replaceAll('"', '&quot;');
 }
 
+// Shared preset labels carry a leading emoji for in-game logs; the lobby UI shows plain text.
+function plainLabel(label) {
+  return String(label || '').replace(/^[^\p{L}\p{N}]+/u, '');
+}
+
+// Decorative 8-girl lineup on the portal; reuses the small sprites the canvas already preloads.
+function renderPortalCast() {
+  const box = document.getElementById('portal-cast');
+  if (!box) return;
+  box.innerHTML = PLAYER_COLORS.map(
+    (c) =>
+      `<figure class="cast-card" style="--skin:${c.hex}"><img src="${getCharacterUrl(c.hex)}" alt="" /><figcaption>${esc(c.name)}</figcaption></figure>`
+  ).join('');
+}
+
 function renderColorPicker() {
   const skin = getSkinByColor(myColor);
-  if (els.avatarPreviewImg) els.avatarPreviewImg.src = getBigPortraitUrl(myColor);
+  const nextSrc = getBigPortraitUrl(myColor);
+  if (els.avatarPreviewImg && !els.avatarPreviewImg.src.endsWith(nextSrc)) {
+    els.avatarPreviewImg.src = nextSrc;
+    // Restart the fade-in only on a real switch, so lobby re-renders don't flicker the portrait.
+    els.avatarPreviewImg.classList.remove('is-swapping');
+    void els.avatarPreviewImg.offsetWidth;
+    els.avatarPreviewImg.classList.add('is-swapping');
+  }
   if (els.avatarPreviewName) els.avatarPreviewName.textContent = skin.name;
   if (els.avatarPreviewTag) els.avatarPreviewTag.textContent = skin.tag || '';
+  // Tints the hero stage spotlight with the selected AI girl's signature color.
+  els.avatarPreviewImg?.closest('.avatar-pedestal')?.style.setProperty('--skin', skin.hex);
 
   els.colorPicker.innerHTML = PLAYER_COLORS.map(
     (c) =>
@@ -675,7 +699,7 @@ function renderColorPicker() {
 function renderPersonaPresets() {
   els.personaPresets.innerHTML = PERSONA_PRESETS.map(
     (p) =>
-      `<button type="button" class="preset-btn ${myPersona === p.style ? 'active' : ''}" data-style="${esc(p.style)}">${p.label}</button>`
+      `<button type="button" class="preset-btn ${myPersona === p.style ? 'active' : ''}" data-style="${esc(p.style)}">${plainLabel(p.label)}</button>`
   ).join('');
   for (const btn of els.personaPresets.querySelectorAll('.preset-btn')) {
     btn.addEventListener('click', () => {
@@ -723,12 +747,12 @@ async function loadPublicRooms() {
     const rooms = Array.isArray(data?.rooms) ? data.rooms : [];
     if (!rooms.length) {
       els.portalRoomList.innerHTML =
-        '<div class="portal-empty">暂无公开房间，点左侧「创建新房间」开一局，再把链接发给朋友吧！</div>';
+        '<div class="portal-empty">暂时没有公开房间<small>创建一个房间，再把邀请链接发给朋友</small></div>';
       return;
     }
     els.portalRoomList.innerHTML = rooms
       .map((r) => {
-        const statusTxt = r.phase === 'lobby' ? '⏳ 等待开局' : '🎮 对局中';
+        const statusTxt = r.phase === 'lobby' ? '等待开局' : '对局中';
         return `<div class="room-row-card">
           <div class="room-row-meta">
             <div class="room-row-title">
@@ -810,7 +834,7 @@ function connect(roomCode) {
   }
   els.portal?.classList.add('hidden');
   els.lobby.classList.remove('hidden');
-  if (els.lobbyRoomCode) els.lobbyRoomCode.textContent = `房间码：${code}`;
+  if (els.lobbyRoomCode) els.lobbyRoomCode.textContent = code;
   setUrlRoomCode(code);
 
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -835,7 +859,7 @@ function connect(roomCode) {
       if (msg.roomCode) {
         activeRoomCode = msg.roomCode;
         setUrlRoomCode(msg.roomCode);
-        if (els.lobbyRoomCode) els.lobbyRoomCode.textContent = `房间码：${msg.roomCode}`;
+        if (els.lobbyRoomCode) els.lobbyRoomCode.textContent = msg.roomCode;
       }
       if (msg.human) {
         myColor = msg.human.color || myColor;
@@ -959,9 +983,9 @@ function updateLobbyUI(state) {
   const meHuman = state.humans.find((h) => h.id === state.selfId);
 
   if (els.lobbyRoomCode && state.roomCode) {
-    els.lobbyRoomCode.textContent = `房间码：${state.roomCode}`;
+    els.lobbyRoomCode.textContent = state.roomCode;
   }
-  els.hostRoleBadge.textContent = isHost ? '👑 你是房主（可调局数并开局）' : '🎧 联机教练（等待房主开局）';
+  els.hostRoleBadge.textContent = isHost ? '房主' : '教练 · 等待房主开局';
   els.hostRoleBadge.classList.toggle('is-host', isHost);
 
   els.totalPlayers.disabled = !isHost;
@@ -995,22 +1019,24 @@ function updateLobbyUI(state) {
   els.btnReady.classList.toggle('hidden', isHost);
   if (isHost) {
     els.btnStart.textContent = readyGuests.length
-      ? `开始 AI 娘对决（就绪 ${readyCount}/${readyGuests.length}）`
+      ? `开始对决（已就绪 ${readyCount}/${readyGuests.length}）`
       : mySpectator
-        ? '👁️ 开启纯 AI 娘观战局'
-        : '开始 AI 娘对决';
+        ? '开始纯 AI 观战局'
+        : '开始对决';
   } else if (meHuman) {
     els.btnReady.disabled = Boolean(meHuman.spectator);
     els.btnReady.textContent = meHuman.spectator
-      ? '👁️ 纯观战席（开局自动进上帝视角）'
+      ? '观战席 · 开局后进入上帝视角'
       : meHuman.ready
-        ? '✅ 已准备就绪（等待房主开局）'
-        : '✋ 点击准备就绪';
+        ? '已准备 · 等待房主开局'
+        : '准备就绪';
     els.btnReady.classList.toggle('ready-on', Boolean(meHuman.ready && !meHuman.spectator));
   }
 
   const seatedCount = state.humans.filter((h) => !h.spectator).length;
   const specCount = state.humans.length - seatedCount;
+  // Lobby chat is pointless while you're alone in the room; show it once a second human joins.
+  document.querySelector('.lobby-chat-box')?.classList.toggle('hidden', state.humans.length < 2);
   const humansKey =
     `${isHost}|` +
     state.humans
@@ -1019,18 +1045,18 @@ function updateLobbyUI(state) {
   if (humansKey !== lastHumansOnlineKey) {
     lastHumansOnlineKey = humansKey;
     els.humansOnline.innerHTML =
-      `<div style="font-size:11px;color:#a8a29e;margin-bottom:5px">在线真人 (${seatedCount} 教练${specCount ? ` / ${specCount} 观战` : ''}) · 空余席位由系统 AI 自动补满：</div>` +
+      `<div class="humans-head">${seatedCount} 位教练在线${specCount ? ` · ${specCount} 位观战` : ''} · 空位由 AI 自动补满</div>` +
       `<div class="human-chips">` +
       state.humans
         .map((h) => {
           const roleTag = h.isHost
-            ? '<span class="chip-tag host">👑 房主</span>'
+            ? '<span class="chip-tag host">房主</span>'
             : h.spectator
               ? ''
               : h.ready
-                ? '<span class="chip-tag ok">✅ 就绪</span>'
-                : '<span class="chip-tag wait">⏳ 未准备</span>';
-          const specTag = h.spectator ? '<span class="chip-tag spec">👁️ 观战</span>' : '';
+                ? '<span class="chip-tag ok">已就绪</span>'
+                : '<span class="chip-tag wait">未准备</span>';
+          const specTag = h.spectator ? '<span class="chip-tag spec">观战</span>' : '';
           const kickBtn =
             isHost && !h.isHost
               ? `<button type="button" class="chip-kick-btn" data-kick-id="${esc(h.id)}" title="将 ${esc(h.name)} 移出房间">✕</button>`
@@ -1416,17 +1442,35 @@ function renderCoachReplayFrame() {
   ctx.fillStyle = frame.lightsOut ? '#05040a' : '#110d1b';
   ctx.fillRect(0, 0, cw, ch);
 
-  // Draw manor rooms
+  // Draw manor rooms (match minimap concise room labels, centered so narrow wings never clip)
+  const REPLAY_SHORT_ROOM = {
+    星空观象台: '观象台',
+    古典图书馆: '图书馆',
+    庄园厨房: '厨房',
+    玻璃花房: '花房',
+    肖像画廊: '画廊',
+    红毯宴会厅: '宴会厅',
+    雪茄会客厅: '会客厅',
+    古堡礼拜堂: '礼拜堂',
+    壁炉书房: '书房',
+    月光后花园: '后花园',
+    幽暗地窖: '地窖',
+    配电室: '配电室'
+  };
+  ctx.save();
+  ctx.font = 'bold 8.5px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
   for (const r of ROOMS) {
     ctx.fillStyle = frame.lightsOut ? 'rgba(30,27,46,0.35)' : 'rgba(56,48,84,0.45)';
     ctx.fillRect(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
     ctx.strokeStyle = 'rgba(255,255,255,0.12)';
     ctx.lineWidth = 1;
     ctx.strokeRect(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
-    ctx.fillStyle = 'rgba(203,213,225,0.55)';
-    ctx.font = '8px sans-serif';
-    ctx.fillText(r.name.slice(-3), r.x * sx + 3, r.y * sy + 10);
+    ctx.fillStyle = 'rgba(203,213,225,0.68)';
+    ctx.fillText(REPLAY_SHORT_ROOM[r.name] || r.name.slice(-3), (r.x + r.w / 2) * sx, r.y * sy + 3);
   }
+  ctx.restore();
 
   // Draw closed doors
   for (const d of frame.closedDoors || []) {
@@ -1696,7 +1740,7 @@ function updateMeetingUI(state) {
 function renderSummary(sum) {
   lastSummary = sum;
   const w = document.getElementById('sum-winner');
-  w.textContent =
+  w.textContent = plainLabel(
     sum.headline ||
     (sum.winner === 'goose'
       ? '✨ 好人阵营胜利！庄园重归安宁！'
@@ -1704,7 +1748,8 @@ function renderSummary(sum) {
         ? '🤡 呆呆鸟单人截胡获胜！全场被耍得团团转！'
         : sum.winner === 'pelican'
           ? '🦅 鹈鹕锁定胜局！中立单人独赢！'
-          : '🦆 坏鸭阵营胜利！古典庄园沦陷！');
+          : '🦆 坏鸭阵营胜利！古典庄园沦陷！')
+  );
   w.style.color =
     sum.winner === 'goose'
       ? '#38bdf8'
@@ -1724,8 +1769,8 @@ function renderSummary(sum) {
   renderWinnersRow(winners, mvp);
 
   document.getElementById('sum-roster').innerHTML = roster
-    .map((p) => {
-      const parts = [p.alive ? '✅ 存活至终局' : `⚡ ${esc(p.deathReason || '已淘汰')}`];
+    .map((p, i) => {
+      const parts = [p.alive ? '存活至终局' : esc(p.deathReason || '已淘汰')];
       if (p.roleId === 'pelican') {
         parts.push(`吞过 ${p.swallowCount ?? 0}`);
       } else if (p.faction === 'duck') {
@@ -1734,13 +1779,13 @@ function renderSummary(sum) {
         if (p.roleId === 'sheriff' || p.kills > 0) parts.push(`击杀 ${p.kills}`);
         parts.push(`任务 ${p.tasksDone}`);
       }
-      const mvpTag = p === mvp ? '<span class="mvp-chip">🏆 MVP</span>' : '';
+      const mvpTag = p === mvp ? '<span class="mvp-chip">MVP</span>' : '';
       const coachTag = p.isHuman
-        ? `<span class="sum-coach-pill human">👤 教练：${esc(p.coachName || '真人')}</span>`
-        : `<span class="sum-coach-pill">🤖 系统AI</span>`;
-      const modelTag = `<span class="sum-model-pill">🧠 ${esc(p.llmModel || '内置瞬算')}</span>`;
+        ? `<span class="sum-coach-pill human">教练 ${esc(p.coachName || '真人')}</span>`
+        : `<span class="sum-coach-pill">系统 AI</span>`;
+      const modelTag = `<span class="sum-model-pill">${esc(p.llmModel || '内置瞬算')}</span>`;
       return `
-      <div class="sum-person ${p === mvp ? 'is-mvp' : ''}" style="border-left-color:${p.color}">
+      <div class="sum-person ${p === mvp ? 'is-mvp' : ''}" style="border-left-color:${p.color};--i:${i}">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           <div style="display:flex;align-items:center;gap:7px;min-width:0">
             <img class="mini-avatar" src="${getCharacterUrl(p.color)}" alt="" style="border-color:${p.color}" />
@@ -2053,7 +2098,7 @@ function renderWinnersRow(winners, mvp) {
     .map((p) => {
       const isMvp = p === mvp;
       return `<div class="winner-face ${isMvp ? 'mvp' : ''} ${p.alive ? '' : 'fallen'}" style="--c:${p.color}">
-        ${isMvp ? `<em class="mvp-tag">🏆 MVP · ${esc(mvpReason(p))}</em>` : ''}
+        ${isMvp ? `<em class="mvp-tag">MVP · ${esc(mvpReason(p))}</em>` : ''}
         <img src="${getBigPortraitUrl(p.color)}" alt="" />
         <span>${esc(p.name)}</span>
       </div>`;
@@ -2075,7 +2120,10 @@ function submitCoachWhisper(inputEl) {
 for (const tabBtn of document.querySelectorAll('.seg-tab')) {
   tabBtn.addEventListener('click', () => {
     const target = tabBtn.dataset.tab;
-    for (const b of document.querySelectorAll('.seg-tab')) b.classList.toggle('active', b === tabBtn);
+    for (const b of document.querySelectorAll('.seg-tab')) {
+      b.classList.toggle('active', b === tabBtn);
+      b.setAttribute('aria-selected', String(b === tabBtn));
+    }
     for (const p of document.querySelectorAll('.tab-pane')) p.classList.toggle('active', p.dataset.pane === target);
   });
 }
@@ -2505,18 +2553,18 @@ els.btnCopyLink.addEventListener('click', async () => {
   const ok = await copyTextToClipboard(inviteUrl);
   els.btnCopyLink.textContent = ok
     ? code
-      ? `✅ 已复制 (${code})`
-      : '✅ 已复制链接'
+      ? `已复制 ${code} 的邀请链接`
+      : '已复制链接'
     : inviteUrl;
-  setTimeout(() => (els.btnCopyLink.textContent = '📋 复制链接'), 1800);
+  setTimeout(() => (els.btnCopyLink.textContent = '复制邀请链接'), 1800);
 });
 
 els.btnSumCopy?.addEventListener('click', async () => {
   if (!lastSummary) return;
   const report = formatBattleReport(lastSummary);
   const ok = await copyTextToClipboard(report);
-  els.btnSumCopy.textContent = ok ? '✅ 已复制战报' : '❌ 复制失败';
-  setTimeout(() => (els.btnSumCopy.textContent = '📋 复制战报'), 1800);
+  els.btnSumCopy.textContent = ok ? '已复制战报' : '复制失败';
+  setTimeout(() => (els.btnSumCopy.textContent = '复制战报'), 1800);
 });
 
 if (els.coachNickname) {
@@ -2542,7 +2590,10 @@ els.btnLeaveRoom?.addEventListener('click', () => {
 
 els.btnCreateRoom?.addEventListener('click', async () => {
   audio.ensure();
+  const idleLabel = els.btnCreateRoom.textContent;
   els.btnCreateRoom.disabled = true;
+  els.btnCreateRoom.classList.add('is-loading');
+  els.btnCreateRoom.textContent = '创建中…';
   showPortalError('');
   try {
     const res = await fetch('/api/rooms', {
@@ -2560,6 +2611,8 @@ els.btnCreateRoom?.addEventListener('click', async () => {
     showPortalError('无法连接服务器，请检查网络或服务状态。');
   } finally {
     els.btnCreateRoom.disabled = false;
+    els.btnCreateRoom.classList.remove('is-loading');
+    els.btnCreateRoom.textContent = idleLabel;
   }
 });
 
@@ -2575,8 +2628,13 @@ els.portalJoinForm?.addEventListener('submit', (e) => {
   connect(code);
 });
 
-els.btnRefreshRooms?.addEventListener('click', () => {
-  loadPublicRooms();
+els.btnRefreshRooms?.addEventListener('click', async () => {
+  const btn = els.btnRefreshRooms;
+  if (btn.classList.contains('is-loading')) return;
+  btn.classList.add('is-loading');
+  // Keep the spin visible for at least one turn so a fast LAN response still reads as "refreshed".
+  await Promise.all([loadPublicRooms(), new Promise((r) => setTimeout(r, 600))]);
+  btn.classList.remove('is-loading');
 });
 
 els.portalRoomList?.addEventListener('click', (e) => {
@@ -2587,10 +2645,27 @@ els.portalRoomList?.addEventListener('click', (e) => {
   connect(btn.dataset.joinCode);
 });
 
+// Line icons for the HUD buttons (emoji rendered as dark blobs on some systems and clashed with the theme).
+const ICON_PATHS = {
+  speech: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>',
+  speechOff: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="m9 8 6 6M15 8l-6 6"/>',
+  sound: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+  mute: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
+  list: '<path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/>'
+};
+function uiIcon(name) {
+  return `<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
+}
+els.btnTts.innerHTML = uiIcon(audio.ttsEnabled ? 'speech' : 'speechOff');
+els.btnMute.innerHTML = uiIcon(audio.muted ? 'mute' : 'sound');
+els.btnLobby.innerHTML = uiIcon('home');
+if (els.btnHudDetail) els.btnHudDetail.innerHTML = uiIcon('list');
+
 els.btnTts.addEventListener('click', () => {
   audio.ttsEnabled = !audio.ttsEnabled;
   if (!audio.ttsEnabled) audio.stopSpeech();
-  els.btnTts.textContent = audio.ttsEnabled ? '🗣️' : '🔇';
+  els.btnTts.innerHTML = uiIcon(audio.ttsEnabled ? 'speech' : 'speechOff');
 });
 
 els.lobbyChatForm.addEventListener('submit', (e) => {
@@ -2619,7 +2694,7 @@ els.btnSumRematch.addEventListener('click', () => send({ type: 'start_match' }))
 els.btnMute.addEventListener('click', () => {
   audio.muted = !audio.muted;
   if (audio.muted) audio.stopSpeech();
-  els.btnMute.textContent = audio.muted ? '🔇' : '🔊';
+  els.btnMute.innerHTML = uiIcon(audio.muted ? 'mute' : 'sound');
 });
 
 // Coach 1-Time Whisper Submit (Both Roam & Meeting) + 1-Tap Mobile Quick Chips
@@ -3005,6 +3080,7 @@ function loop(now) {
 }
 
 const initialRoom = normalizeRoomCode(new URLSearchParams(window.location.search).get('room') || '');
+renderPortalCast();
 if (initialRoom) {
   connect(initialRoom);
 } else {

@@ -305,9 +305,9 @@ export class ManorRenderer2D {
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
       ctx.lineWidth = 6;
-      ctx.strokeStyle = 'rgba(12, 8, 6, 0.45)';
+      ctx.strokeStyle = 'rgba(12, 8, 6, 0.72)';
       ctx.strokeText(r.name, lx, ly);
-      ctx.fillStyle = 'rgba(255, 240, 205, 0.46)';
+      ctx.fillStyle = 'rgba(255, 240, 205, 0.74)';
       ctx.fillText(r.name, lx, ly);
       ctx.restore();
     }
