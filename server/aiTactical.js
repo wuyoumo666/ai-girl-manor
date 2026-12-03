@@ -658,11 +658,11 @@ export function detectTacticalTrigger(player, engine, now) {
 
   // 4. Goose hears a nearby kill sound, holds hard evidence on an ALIVE suspect, or lights just went out
   if (ROLES[player.role].faction === 'goose') {
-    if (
-      player.ai.heardSound &&
-      now - player.ai.heardSound.at < 2000 &&
-      !(getPersonaTraits(player).loyal && engine.hasActiveKeeperCommitment?.(player.id))
-    ) {
+    const loyalKeepingPromise = Boolean(
+      getPersonaTraits(player).loyal && engine.hasActiveKeeperCommitment?.(player.id)
+    );
+    if (loyalKeepingPromise) return null;
+    if (player.ai.heardSound && now - player.ai.heardSound.at < 2000) {
       return { kind: 'heard_sound', radar };
     }
     const aliveNames = engine.players.filter((o) => o.alive && o.id !== player.id).map((o) => o.name);

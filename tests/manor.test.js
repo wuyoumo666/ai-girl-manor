@@ -4,6 +4,7 @@ import {
   BELL_POINT,
   CCTV_CAMERAS,
   DOORS,
+  getRoomAt,
   POWER_BOX,
   ROOM_ANCHORS,
   ROOMS,
@@ -4915,9 +4916,13 @@ test('Acceptance 5: settlement fact-check verifies half-true co-travel testimony
     { id: 'q2', speakerId: p1.id, speakerName: p1.name, color: p1.color, roleName: '平民', text: '我亲眼看见2号在厨房钻密道，全票投2号！', thought: '实锤' }
   );
   g.phase = 'vote';
-  // p3 swings from pre-discussion 'skip' -> final '2号', while p4 stays 'skip' (NOT a swing!)
+  // p3 genuinely decides via local vote brain (recording provenance from 1号's accusation!), while p4 stays 'skip' (NOT a swing!)
+  const p3AliveOthers = g.players.filter((p) => p.alive && p.id !== p3.id).map((p) => p.name);
+  const p3Dec = g.meetingBrain.decideLocalVoteDetailed(p3, g, p3AliveOthers);
+  if (p3Dec.reasonMeta) g.meeting.voteReasons.set(p3.id, p3Dec.reasonMeta);
+  const p3Tgt = g.players.find((p) => p.name === p3Dec.targetName);
   g.castVote(p1.id, p2.id, 26000);
-  g.castVote(p3.id, p2.id, 26100);
+  g.castVote(p3.id, p3Tgt ? p3Tgt.id : 'skip', 26100);
   g.castVote(p4.id, 'skip', 26200);
   g.tallyVotesAndEject(27000);
   g.finishMatch('goose', '测试结算', 28000);
@@ -4930,13 +4935,14 @@ test('Acceptance 5: settlement fact-check verifies half-true co-travel testimony
   assert.equal(pairRec.split.roomA, '庄园厨房');
   assert.equal(pairRec.split.roomB, '古典图书馆');
 
-  // 2) Vote-swing recap highlights ONLY voters whose vote genuinely changed, with supporting catalyst!
+  // 2) Vote-swing recap highlights ONLY voters whose vote genuinely changed, with recorded provenance!
   const swings = sum.meetings[0].voteSwings;
   const p3Swing = swings.find((s) => s.voterName === p3.name);
   assert.ok(p3Swing, '3号 genuinely swung from skip -> 2号');
   assert.equal(p3Swing.fromName, '弃票');
   assert.equal(p3Swing.toName, p2.name);
-  assert.equal(p3Swing.catalyst?.speakerName, p1.name, 'Catalyst quote cites 1号 who exposed 2号');
+  assert.equal(p3Swing.catalyst?.kind, 'speech');
+  assert.equal(p3Swing.catalyst?.speakerName, p1.name, 'Catalyst quote cites 1号 via recorded decision provenance');
   assert.equal(swings.some((s) => s.voterName === p4.name), false, '4号 did not change vote -> must NOT appear in swings');
 });
 
@@ -4978,6 +4984,261 @@ test('Acceptance 6: verifiable commitments separate promise from outcome, loyal 
   const replyOpts = buildReplyOptions(req, { fromName: flaker.name, intent: 'buddy_up', text: '一起走吧' }, '古典图书馆', g);
   assert.equal(replyOpts[0].stance, 'refuse', 'Distrusted / low-credibility partner is politely refused first');
 });
+
+test('Audit2 Fix 1: coach replay last frame matches exact pre-report view (lightsOut, door locks, visible corpse, disguised 3号, distant 4号 hidden)', () => {
+  const rm = new RoomManager({ defaultShareHostLlm: false });
+  const { code } = rm.createRoom({ isPublic: true });
+  rm.joinRoom(code, 'coach1', { readyState: 1, send() {}, close() {} });
+  rm.joinRoom(code, 'spec1', { readyState: 1, send() {}, close() {} });
+  const g = rm.getRoom(code).engine;
+  g.registerHuman('spec1', { spectator: true });
+  g.startMatch('coach1', 1000);
+  const [p1, morph2, p3, p4, p5, p6] = g.players;
+  p1.role = 'goose';
+  morph2.role = 'morphling';
+  p3.role = 'goose';
+  p4.role = 'goose';
+  p5.role = 'goose';
+  p6.role = 'goose';
+
+  const hall = ROOM_ANCHORS['红毯宴会厅'];
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  const obs = ROOM_ANCHORS['星空观象台'];
+  // 1号 & disguised 2号(as 3号) stand close in Dining Hall during Lights Out; 3号/4号/5号/6号 far away!
+  p1.x = hall.x; p1.y = hall.y;
+  morph2.x = hall.x + 70; morph2.y = hall.y;
+  p3.x = obs.x; p3.y = obs.y;
+  p4.x = kitchen.x; p4.y = kitchen.y;
+  p5.x = obs.x; p5.y = obs.y;
+  p6.x = hall.x + 55; p6.y = hall.y + 30;
+  p6.alive = false;
+  g.bodies.push({ id: 'b_6', victimId: p6.id, victimName: p6.name, x: p6.x, y: p6.y, roomName: '红毯宴会厅', color: p6.color });
+  g.lightsOut = true;
+  g.lightsOutAt = 20000;
+  g.doorLocks.set(DOORS[0].id, 40000);
+  morph2.morph = { targetId: p3.id, name: p3.name, color: p3.color, hat: p3.hat, expiresAt: 50000 };
+
+  // Snapshot exact pre-report coach view and spectator view
+  const preCoach = g.getSnapshotFor('coach1', 25000);
+  const preSpec = g.getSnapshotFor('spec1', 25000);
+  const preCoachVisNames = preCoach.players.filter((p) => p.visible).map((p) => p.name).sort();
+  assert.deepEqual(preCoachVisNames, ['1号', '3号'], 'Pre-report coach sees ONLY 1号 and disguised 3号');
+  assert.equal(preCoach.lightsOut, true);
+  assert.equal(preCoach.closedDoors.length, 1);
+  assert.equal(preCoach.bodies.length, 1);
+  assert.equal(preSpec.players.find((p) => p.id === morph2.id).roleId, 'morphling', 'Pure spectator still sees real Morphling');
+
+  // Trigger report -> startMeeting clears lights, locks, corpses, morph — replay last frame MUST still match pre-report view!
+  g.reportBody(p1, g.bodies[0], 25100);
+  g.phase = 'discuss';
+  const meetCoach = g.getSnapshotFor('coach1', 26000);
+  const lastFrame = meetCoach.coachReplay.at(-1);
+  assert.ok(lastFrame, 'Coach replay must exist during meeting');
+  assert.equal(lastFrame.lightsOut, true, 'Replay last frame must keep lightsOut=true');
+  assert.equal(lastFrame.closedDoors.length, 1, 'Replay last frame must keep locked door');
+  assert.equal(lastFrame.visibleBodies.length, 1, 'Replay last frame must keep visible corpse');
+  assert.deepEqual(
+    lastFrame.visiblePlayers.map((vp) => vp.name).sort(),
+    preCoachVisNames,
+    'Replay last frame must show exact same visible seats (1号 and disguised 3号, NEVER 2号 or far 4号)'
+  );
+  assert.equal(lastFrame.visiblePlayers.some((vp) => vp.name === '2号' || vp.name === '4号'), false);
+});
+
+test('Audit2 Fix 2: guess-mode roster stays invariant across morph/demorph (never shows duplicate 3号), survives reconnect, and blocks secret events', () => {
+  const rm = new RoomManager({ defaultShareHostLlm: false });
+  const { code } = rm.createRoom({ isPublic: true });
+  const j1 = rm.joinRoom(code, 'coach1', { readyState: 1, send() {}, close() {} });
+  const g = rm.getRoom(code).engine;
+  g.startMatch('coach1', 1000);
+  const [p1, morph2, p3, p4, p5, p6] = g.players;
+  p1.role = 'goose';
+  morph2.role = 'morphling';
+  p3.role = 'goose';
+  p4.role = 'pelican';
+  p5.role = 'sheriff';
+  p6.role = 'goose';
+
+  // Formally eliminate p1 and choose "继续猜"
+  p1.alive = false;
+  assert.equal(g.choosePostElimMode('coach1', 'guess').ok, true);
+
+  const rosterSig = (snap) =>
+    snap.players.map((p) => `${p.id}|${p.name}|${p.color}|${p.hat}|${p.morphedAs}`).join(';');
+
+  const snapBefore = g.getSnapshotFor('coach1', 20000);
+  morph2.morph = { targetId: p3.id, name: p3.name, color: p3.color, hat: p3.hat, expiresAt: 40000 };
+  const snapDuring = g.getSnapshotFor('coach1', 25000);
+  morph2.morph = null;
+  const snapAfter = g.getSnapshotFor('coach1', 42000);
+
+  assert.equal(snapDuring.players.filter((p) => p.name === '3号').length, 1, 'Guess mode must NEVER show two 3号 during morph');
+  assert.equal(snapDuring.players.length, snapBefore.players.length);
+  assert.equal(rosterSig(snapBefore), rosterSig(snapDuring), 'Guess roster before & during morph must be identical');
+  assert.equal(rosterSig(snapDuring), rosterSig(snapAfter), 'Guess roster during & after morph must be identical');
+  assert.equal(g.filterEventFor({ type: 'morph_fx', playerId: morph2.id, disguisedAs: '3号', x: 500, y: 500 }, 'coach1', 25000), null);
+  assert.deepEqual(g.filterEventFor({ type: 'lights_out', by: morph2.name }, 'coach1', 25000), { type: 'lights_out' });
+
+  // Disconnect + reconnect keeps guess mode; reveal unlocks omniscient & cannot revert
+  rm.leaveRoom('coach1', null, 43000);
+  assert.equal(rm.joinRoom(code, 'coach1', { readyState: 1, send() {}, close() {} }, { now: 44000, authToken: j1.authToken }).ok, true);
+  assert.equal(g.getViewerMode('coach1'), 'guess');
+  assert.equal(g.choosePostElimMode('coach1', 'reveal').ok, true);
+  assert.equal(g.getViewerMode('coach1'), 'spectator');
+  assert.equal(g.choosePostElimMode('coach1', 'guess').ok, false);
+
+  // Separate check: Pelican-swallowed and rescued coach keeps original coach seat
+  g.startMatch('coach1', 60000);
+  const [c1, peli, sh] = g.players;
+  c1.role = 'goose'; peli.role = 'pelican'; sh.role = 'sheriff';
+  const hall = ROOM_ANCHORS['红毯宴会厅'];
+  c1.x = hall.x; c1.y = hall.y; peli.x = hall.x + 20; peli.y = hall.y; sh.x = hall.x + 40; sh.y = hall.y;
+  assert.equal(g.pelicanSwallow(peli, c1, 80000), true);
+  assert.equal(g.getViewerMode('coach1'), 'coach');
+  assert.equal(g.tryKill(sh, peli, 81000), true);
+  assert.equal(c1.alive, true);
+  assert.equal(c1.swallowedBy, null);
+  assert.equal(g.getViewerMode('coach1'), 'coach');
+});
+
+test('Audit2 Fix 3: loyal keeper holds room over existing goto/scream until expiry, and 3rd-party power fix ends promise early without trust credit', () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.startMatch('h1', 1000);
+  const [req, loyalKeeper, helper3, p4] = g.players;
+  req.role = 'goose';
+  loyalKeeper.role = 'goose';
+  loyalKeeper.persona = '温和可靠，守约抱团护队友';
+  helper3.role = 'goose';
+  p4.role = 'duck';
+
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  const kitchen = ROOM_ANCHORS['庄园厨房'];
+  const flower = ROOM_ANCHORS['玻璃花房'];
+  const elec = ROOM_ANCHORS['配电室'];
+  req.x = lib.x; req.y = lib.y;
+  loyalKeeper.x = lib.x + 35; loyalKeeper.y = lib.y;
+
+  // Give loyalKeeper BOTH an existing ordinary goto tactical order AND a nearby scream!
+  loyalKeeper.ai.tactical = { action: 'goto', roomName: '玻璃花房', expiresAt: 30000, lastAskedAt: 9000, fromWhisper: false };
+  loyalKeeper.ai.heardSound = { x: kitchen.x, y: kitchen.y, roomName: '庄园厨房', at: 10500, expiresAt: 22000 };
+  const cmDoor = g.createCommitment(req, loyalKeeper, 'wait_at_door', '古典图书馆', 10000);
+
+  // Step multiple ticks while commitment is active -> loyalKeeper MUST physically stay in 古典图书馆!
+  for (let t = 10500; t <= 16500; t += 500) {
+    stepAIRoam(loyalKeeper, g, 0.2, t);
+    assert.equal(getRoomAt(loyalKeeper.x, loyalKeeper.y).name, '古典图书馆', `At t=${t}, loyal keeper must stay in 古典图书馆`);
+  }
+  g.stepCommitments(18500);
+  assert.equal(cmDoor.status, 'kept');
+
+  // After commitment finishes, loyalKeeper resumes normal movement toward goto target (leaves or moves toward 玻璃花房)
+  loyalKeeper.ai.heardSound = null;
+  loyalKeeper.ai.tactical = { action: 'goto', roomName: '玻璃花房', expiresAt: 40000, lastAskedAt: 18500, fromWhisper: false };
+  const xBefore = loyalKeeper.x;
+  const yBefore = loyalKeeper.y;
+  stepAIRoam(loyalKeeper, g, 0.25, 19000);
+  assert.ok(dist2D(loyalKeeper.x, loyalKeeper.y, xBefore, yBefore) > 5, 'After promise expires, normal movement resumes');
+
+  // Power-fix Scenario B: pair agrees "一起去修电" in 玻璃花房 and NEVER moves; 3rd player helper3 fixes power -> ended_early, 0 trust!
+  req.x = flower.x; req.y = flower.y;
+  loyalKeeper.x = flower.x + 30; loyalKeeper.y = flower.y;
+  helper3.x = elec.x; helper3.y = elec.y;
+  g.lightsOut = true;
+  g.lightsOutAt = 30000;
+  const relBefore = req.ai.relationScores?.get(loyalKeeper.name) || 0;
+  const cluesBefore = req.clues.length;
+  const tlBefore = g.matchTimeline.length;
+  const cmThirdParty = g.createCommitment(req, loyalKeeper, 'fix_power_together', '玻璃花房', 30100);
+  g.stepCommitments(30500);
+  // 3rd player fixes power while req & loyalKeeper never moved
+  g.progressPowerFix(helper3, 2.5, 31000);
+  g.stepCommitments(31100);
+  assert.equal(cmThirdParty.status, 'ended_early', '3rd-party power fix must mark untouched pair as ended_early');
+  assert.equal(req.ai.relationScores?.get(loyalKeeper.name) || 0, relBefore, 'No trust bonus when 3rd party fixed power');
+  assert.equal(req.clues.slice(cluesBefore).some((c) => c.text.includes('守约一起修好')), false, 'No kept-promise clue on 3rd-party fix');
+  assert.equal(g.matchTimeline.slice(tlBefore).some((e) => e.kind === 'commitment' && e.icon === '🤝'), false, 'No 🤝 timeline highlight on 3rd-party fix');
+
+  // Power-fix Scenario A: pair actually travels to 配电室 & participates -> kept + trust bonus!
+  g.lightsOut = true;
+  g.lightsOutAt = 40000;
+  req.x = flower.x; req.y = flower.y;
+  loyalKeeper.x = flower.x + 30; loyalKeeper.y = flower.y;
+  const cmReal = g.createCommitment(req, loyalKeeper, 'fix_power_together', '玻璃花房', 40100);
+  req.x = elec.x; req.y = elec.y;
+  loyalKeeper.x = elec.x + 25; loyalKeeper.y = elec.y;
+  g.stepCommitments(41000);
+  g.progressPowerFix(req, 2.5, 41500);
+  g.stepCommitments(41600);
+  assert.equal(cmReal.status, 'kept', 'Both actually arriving/fixing power earns kept status');
+  assert.equal((req.ai.relationScores?.get(loyalKeeper.name) || 0) - relBefore, 20, 'Real joint repair grants +20 trust');
+});
+
+test('Audit2 Fix 4: vote-swing recap never falsely blames unrelated accuser or "别投2号" whisper, and labels LLM initial leanings as rule_estimate', async () => {
+  const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g.registerHuman('h1', { name: '房主' });
+  g.startMatch('h1', 1000);
+  const [pA, p2, pB, pC, pD, pE] = g.players;
+  pA.role = 'goose'; p2.role = 'duck'; pB.role = 'goose'; pC.role = 'goose'; pD.role = 'goose'; pE.role = 'goose';
+  // Give pB an LLM config so its pre-discussion leaning is marked 'rule_estimate'
+  pB.llmConfig = { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'sk-test' };
+
+  g.startMeeting(pA, 'bell', '', '红毯宴会厅', 20000);
+  assert.equal(g.meeting.preDiscussionSources.get(pB.id), 'rule_estimate', 'LLM seat initial leaning must be labeled rule_estimate');
+  assert.equal(g.meeting.preDiscussionSources.get(pC.id), 'local_rule', 'Built-in AI seat uses local_rule');
+
+  // Force initial leanings to 3号 (pB) and skip (pC, pD)
+  g.meeting.preDiscussionVotes.set(pB.id, p3Name(pB, pC));
+  g.meeting.preDiscussionVotes.set(pC.id, 'skip');
+  g.meeting.preDiscussionVotes.set(pD.id, 'skip');
+
+  // pA accuses 2号 in transcript
+  g.meeting.transcript.push({
+    id: 'acc_2',
+    speakerId: pA.id,
+    speakerName: pA.name,
+    color: pA.color,
+    roleName: '平民',
+    text: '我怀疑2号刚才动线不对，建议投2号！',
+    thought: '试探'
+  });
+
+  // Case 1 (pB): votes 2号 with NO causal link to pA (llm_unlinked) -> catalyst MUST be null, pA only in relatedSpeeches!
+  g.meeting.voteReasons.set(pB.id, { kind: 'llm_unlinked', llmReason: '综合个人判断投2号' });
+  // Case 2 (pC): executes coach whisper "投2号" -> catalyst MUST attribute coach_whisper!
+  pC.coachWhisper = { text: '投2号', at: 20500, scope: 'meeting' };
+  g.meeting.voteReasons.set(pC.id, { kind: 'coach_whisper', text: '投2号', mode: 'push', targetName: p2.name });
+  // Case 3 (pD): has coach whisper "别投2号" yet votes 2号 -> MUST NEVER attribute "别投2号" as causing a vote FOR 2号!
+  pD.coachWhisper = { text: '别投2号', at: 20500, scope: 'meeting' };
+
+  g.phase = 'vote';
+  g.castVote(pB.id, p2.id, 21000);
+  g.castVote(pC.id, p2.id, 21100);
+  g.castVote(pD.id, p2.id, 21200);
+  g.tallyVotesAndEject(22000);
+  g.finishMatch('goose', '复盘测试', 23000);
+
+  const swings = g.summary.meetings[0].voteSwings;
+  const swB = swings.find((s) => s.voterName === pB.name);
+  assert.ok(swB);
+  assert.equal(swB.preSource, 'rule_estimate');
+  assert.equal(swB.catalyst, null, 'Unlinked vote must NOT falsely attribute accusation from A as cause');
+  assert.equal(swB.relatedSpeeches?.[0]?.speakerName, pA.name, 'Related speech may appear neutrally for viewer fact-check');
+
+  const swC = swings.find((s) => s.voterName === pC.name);
+  assert.ok(swC);
+  assert.equal(swC.catalyst?.kind, 'coach_whisper', 'Executed "投2号" whisper must be attributed');
+  assert.equal(swC.catalyst?.text, '投2号');
+
+  const swD = swings.find((s) => s.voterName === pD.name);
+  assert.ok(swD);
+  assert.equal(swD.catalyst, null, '"别投2号" whisper must NEVER be attributed as causing a vote FOR 2号');
+
+  function p3Name(_b, c) {
+    return c.name;
+  }
+});
+
 
 
 

@@ -1769,19 +1769,17 @@ function renderSummary(sum) {
     }
     els.sumSwingsSec.classList.toggle('hidden', allSwings.length === 0);
     els.sumSwings.innerHTML = allSwings
-      .map(
-        (sw) => `
+      .map((sw) => {
+        const desc = describeVoteSwing(sw);
+        const preLabel = sw.preSource === 'rule_estimate' ? '讨论前规则估算' : '讨论前初步倾向';
+        return `
       <div class="swing-card">
-        <div><strong>第${sw.round}轮</strong> · <strong style="color:${sw.voterColor}">${esc(sw.voterName)}</strong>：讨论前倾向 <b>${esc(
+        <div><strong>第${sw.round}轮</strong> · <strong style="color:${sw.voterColor}">${esc(sw.voterName)}</strong>：${preLabel} <b>${esc(
           sw.fromName
-        )}</b> → 最终改投 <b>${esc(sw.toName)}</b></div>
-        ${
-          sw.catalyst
-            ? `<div class="swing-catalyst">💬 促成发言（${esc(sw.catalyst.speakerName)}）：“${esc(sw.catalyst.text)}”</div>`
-            : ''
-        }
-      </div>`
-      )
+        )}</b> → 最终落票 <b>${esc(sw.toName)}</b></div>
+        ${desc.note ? `<div class="swing-catalyst">${esc(desc.note)}</div>` : ''}
+      </div>`;
+      })
       .join('');
   }
 
@@ -1888,6 +1886,34 @@ function renderFactCheckForQuote(quote, sum) {
   els.factCheckPanel.classList.remove('hidden');
 }
 
+function describeVoteSwing(sw) {
+  const preLabel = sw.preSource === 'rule_estimate' ? '讨论前规则估算' : '讨论前初步倾向';
+  const base = `第${sw.round || 1}轮 · ${sw.voterName}：${preLabel} ${sw.fromName} → 最终落票 ${sw.toName}`;
+  if (sw.catalyst?.kind === 'coach_whisper') {
+    return {
+      base,
+      note: `🎧 ${sw.catalyst.speakerName || '执行教练密令'}：“${sw.catalyst.text}”`,
+      kind: 'causal'
+    };
+  }
+  if (sw.catalyst?.kind === 'speech') {
+    return {
+      base,
+      note: `💬 受 ${sw.catalyst.speakerName} 发言影响：“${sw.catalyst.text}”`,
+      kind: 'causal'
+    };
+  }
+  const rel = (sw.relatedSpeeches || [])[0];
+  if (rel) {
+    return {
+      base,
+      note: `🔎 同期相关发言（仅供查证，非归因）· ${rel.speakerName}：“${rel.text}”`,
+      kind: 'related'
+    };
+  }
+  return { base, note: '', kind: 'none' };
+}
+
 function formatBattleReport(sum) {
   if (!sum) return '';
   const roster = sum.roster || [];
@@ -1919,6 +1945,19 @@ function formatBattleReport(sum) {
     })
   ].filter((x) => x !== undefined);
 
+  const allSwings = [];
+  for (const mr of sum.meetings || []) {
+    for (const sw of mr.voteSwings || []) {
+      allSwings.push({ ...sw, round: mr.round });
+    }
+  }
+  if (allSwings.length) {
+    lines.push('', '🔄 改票复盘：');
+    for (const sw of allSwings) {
+      const desc = describeVoteSwing(sw);
+      lines.push(`- ${desc.base}${desc.note ? `（${desc.note}）` : ''}`);
+    }
+  }
   const timeline = (sum.timeline || []).slice(0, 12);
   if (timeline.length) {
     lines.push('', '📜 凶案时间线：');

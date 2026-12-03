@@ -906,6 +906,35 @@ export function stepAIRoam(player, engine, dt, now) {
     }
   }
 
+  // 1.2 Active verifiable keeper commitment ("在门口等我" / "你做任务，我放风"):
+  // Explicit priority ABOVE ordinary patrol, chat-sync goto, and (for loyal keepers) distant screams!
+  const activeCm = engine.getActiveKeeperCommitment?.(player.id);
+  if (activeCm && ROLES[player.role].faction === 'goose') {
+    const traits = getPersonaTraits(player);
+    const hasCoachWhisper = Boolean(ai.tactical?.fromWhisper && now < (ai.tactical?.expiresAt || 0));
+    const hasActiveScream = Boolean(ai.heardSound && now < ai.heardSound.expiresAt);
+    const distractedByScream = Boolean(!traits.loyal && hasActiveScream);
+    if (!hasCoachWhisper && !distractedByScream) {
+      const req = engine.players.find((o) => o.id === activeCm.requesterId && o.alive && !o.swallowedBy);
+      const anchor =
+        req && getRoomAt(req.x, req.y).name === activeCm.roomName
+          ? { x: req.x, y: req.y }
+          : getRoomAnchor(activeCm.roomName);
+      const curRoom = getRoomAt(player.x, player.y).name;
+      const dAnchor = dist2D(player.x, player.y, anchor.x, anchor.y);
+      if (curRoom !== activeCm.roomName || dAnchor > 170) {
+        moveAlongPath(player, anchor.x, anchor.y, engine, dt, now, 0.96);
+      }
+      if (hasActiveScream) {
+        player.statusText = '🤝 听到动静但选择留下守约等搭档';
+        player.lastThought = `刚才听到${ai.heardSound.roomName}有动静，但我答应了留守等搭档，不能半路违约！`;
+      } else {
+        player.statusText = `🚪 守约在${activeCm.roomName}等搭档`;
+      }
+      return;
+    }
+  }
+
   // 1.5 Execute active fast tactical order if one is live
   if (executeTacticalOrder(player, engine, dt, now)) return;
 

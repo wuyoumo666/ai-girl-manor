@@ -53,6 +53,7 @@ import {
   extractAccusedTargets,
   ManorMeetingBrain,
   MAX_FOLLOWUP_SPEECHES,
+  parseCoachVoteHint,
   selectNextFollowUpSpeaker
 } from './aiMeeting.js';
 import { initRoundPlaybook, recordRoundMemory } from './aiMemory.js';
@@ -220,14 +221,17 @@ export class ManorGameEngine {
           roomName: meAt.roomName,
           isSelf: true
         },
-        ...visibleOthers.map((o) => ({
-          name: o.dispName,
-          color: o.dispColor,
-          x: o.x,
-          y: o.y,
-          roomName: o.roomName,
-          isSelf: false
-        }))
+        ...visibleOthers.map((o) => {
+          const revealMate = isDuckRole(meAt.role) && isDuckRole(o.role);
+          return {
+            name: revealMate ? o.name : o.dispName,
+            color: o.dispColor,
+            x: o.x,
+            y: o.y,
+            roomName: o.roomName,
+            isSelf: false
+          };
+        })
       ];
       // Detect twin sightings in POV (two distinct visible characters displaying the same seat name, e.g. two "2号")
       const nameCounts = new Map();
@@ -405,6 +409,13 @@ export class ManorGameEngine {
     }
     for (const mr of this.fullMeetingRecords) {
       for (const sw of mr.voteSwings || []) {
+        const preTag = sw.preSource === 'rule_estimate' ? '规则估算 ' : '';
+        let detail = '';
+        if (sw.catalyst?.kind === 'coach_whisper') {
+          detail = `，执行教练密令`;
+        } else if (sw.catalyst?.kind === 'speech') {
+          detail = `，受 ${sw.catalyst.speakerName} 发言影响`;
+        }
         items.push({
           sec: sw.sec || 0,
           time: sw.time || `R${mr.round}`,
@@ -412,9 +423,7 @@ export class ManorGameEngine {
           icon: '🔄',
           kind: 'swing',
           room: '红毯圆桌',
-          text: sw.catalyst
-            ? `${sw.voterName} 改票（${sw.fromName} → ${sw.toName}），受 ${sw.catalyst.speakerName} 发言影响`
-            : `${sw.voterName} 改票（${sw.fromName} → ${sw.toName}）`
+          text: `${sw.voterName} 改票（${preTag}${sw.fromName} → ${sw.toName}）${detail}`
         });
       }
     }
@@ -450,6 +459,10 @@ export class ManorGameEngine {
       promisedTime: this.formatElapsedSec(sec),
       promisedAt: now,
       expiresAt: now + (kind === 'fix_power_together' ? 14000 : 8000),
+      startDistReq: kind === 'fix_power_together' ? dist2D(requester.x, requester.y, POWER_BOX.x, POWER_BOX.y) : 0,
+      startDistKeep: kind === 'fix_power_together' ? dist2D(keeper.x, keeper.y, POWER_BOX.x, POWER_BOX.y) : 0,
+      reqParticipated: false,
+      keepParticipated: false,
       status: 'active',
       outcomeText: '',
       resolvedAt: 0
@@ -466,10 +479,24 @@ export class ManorGameEngine {
     return rec;
   }
 
-  hasActiveKeeperCommitment(playerId) {
-    return this.commitments.some(
-      (c) => c.status === 'active' && c.keeperId === playerId && (c.kind === 'wait_at_door' || c.kind === 'escort_task')
+  getActiveKeeperCommitment(playerId) {
+    return (
+      this.commitments.find(
+        (c) => c.status === 'active' && c.keeperId === playerId && (c.kind === 'wait_at_door' || c.kind === 'escort_task')
+      ) || null
     );
+  }
+
+  hasActiveKeeperCommitment(playerId) {
+    return Boolean(this.getActiveKeeperCommitment(playerId));
+  }
+
+  markPowerParticipation(playerId) {
+    for (const c of this.commitments) {
+      if (c.status !== 'active' || c.kind !== 'fix_power_together') continue;
+      if (c.requesterId === playerId) c.reqParticipated = true;
+      if (c.keeperId === playerId) c.keepParticipated = true;
+    }
   }
 
   stepCommitments(now = Date.now()) {
@@ -482,19 +509,37 @@ export class ManorGameEngine {
         c.resolvedAt = now;
         continue;
       }
+      const reqRoom = getRoomAt(req.x, req.y).name;
       const keepRoom = getRoomAt(keep.x, keep.y).name;
       const d = dist2D(req.x, req.y, keep.x, keep.y);
 
       if (c.kind === 'fix_power_together') {
+        const dReqPower = dist2D(req.x, req.y, POWER_BOX.x, POWER_BOX.y);
+        const dKeepPower = dist2D(keep.x, keep.y, POWER_BOX.x, POWER_BOX.y);
+        if (this.lightsOut) {
+          if (reqRoom === '配电室' || dReqPower <= 240 || c.startDistReq - dReqPower >= 120) {
+            c.reqParticipated = true;
+          }
+          if (keepRoom === '配电室' || dKeepPower <= 240 || c.startDistKeep - dKeepPower >= 120) {
+            c.keepParticipated = true;
+          }
+        }
         if (!this.lightsOut) {
-          c.status = 'kept';
-          c.resolvedAt = now;
-          c.outcomeText = '两人兑现约定，供电已恢复';
-          req.ai.relationScores ||= new Map();
-          req.ai.relationScores.set(keep.name, (req.ai.relationScores.get(keep.name) || 0) + 20);
-          req.addClue(`${keep.name}守约一起修好了电闸（实际行动验证）`, keep.name, -14, now);
-          this.recordTimeline('🤝', 'commitment', `${keep.name} 守约与 ${req.name} 一起完成了「${c.kindLabel}」`, '配电室', now);
-        } else if (now - c.promisedAt > 3000 && d > 440 && keepRoom !== '配电室' && dist2D(keep.x, keep.y, POWER_BOX.x, POWER_BOX.y) > 460) {
+          // Only credit "kept" if BOTH actually moved toward / arrived at / repaired Electrical!
+          if (c.reqParticipated && c.keepParticipated) {
+            c.status = 'kept';
+            c.resolvedAt = now;
+            c.outcomeText = '两人共同赶赴配电室并参与恢复供电';
+            req.ai.relationScores ||= new Map();
+            req.ai.relationScores.set(keep.name, (req.ai.relationScores.get(keep.name) || 0) + 20);
+            req.addClue(`${keep.name}守约一起修好了电闸（实际行动验证）`, keep.name, -14, now);
+            this.recordTimeline('🤝', 'commitment', `${keep.name} 守约与 ${req.name} 一起完成了「${c.kindLabel}」`, '配电室', now);
+          } else {
+            c.status = 'ended_early';
+            c.resolvedAt = now;
+            c.outcomeText = '第三人已先恢复供电，约定提前结束';
+          }
+        } else if (now - c.promisedAt > 3000 && d > 440 && keepRoom !== '配电室' && dKeepPower > 460) {
           c.status = 'broken';
           c.resolvedAt = now;
           c.outcomeText = `答应一起修电却中途改去了${keepRoom}`;
@@ -504,9 +549,15 @@ export class ManorGameEngine {
           req.addClue(`${keep.name}答应「一起去修电」，但中途脱队去了${keepRoom}（违约）`, keep.name, 22, now);
           this.recordTimeline('💔', 'commitment', `${keep.name} 违背与 ${req.name} 的「${c.kindLabel}」约定，中途离开去了${keepRoom}`, keepRoom, now);
         } else if (now >= c.expiresAt) {
-          c.status = 'kept';
-          c.resolvedAt = now;
-          c.outcomeText = '一路结伴前往配电室';
+          if (c.reqParticipated && c.keepParticipated) {
+            c.status = 'kept';
+            c.resolvedAt = now;
+            c.outcomeText = '两人共同前往配电室修电';
+          } else {
+            c.status = 'broken';
+            c.resolvedAt = now;
+            c.outcomeText = '约定一起修电但未能共同行动';
+          }
         }
         continue;
       }
@@ -1410,6 +1461,7 @@ export class ManorGameEngine {
     const p = this.players.find((pl) => pl.id === clientId && pl.alive);
     if (!p || this.phase !== 'roam' || !this.lightsOut) return false;
     if (dist2D(p.x, p.y, POWER_BOX.x, POWER_BOX.y) > POWER_BOX.radius + 50) return false;
+    this.markPowerParticipation(p.id);
     this.lightsOut = false;
     this.lightsOutAt = 0;
     this.powerFixProgress = 0;
@@ -1434,6 +1486,7 @@ export class ManorGameEngine {
 
   progressPowerFix(player, dt, now) {
     if (!this.lightsOut || !player.alive) return;
+    this.markPowerParticipation(player.id);
     this.powerFixProgress += dt;
     if (this.powerFixProgress >= 2.0) {
       this.lightsOut = false;
@@ -2671,6 +2724,8 @@ export class ManorGameEngine {
   }
 
   startMeeting(reporter, reason, victimName, location, now, canadianTrigger = false, deathCause = 'kill') {
+    // Capture the final pre-meeting roam frame BEFORE clearing lights, locks, corpses, disguises, or moving players!
+    this.recordActionFrame(now, 'meeting_start');
     this.lightsOut = false;
     this.lightsOutAt = 0;
     this.powerFixProgress = 0;
@@ -2747,7 +2802,6 @@ export class ManorGameEngine {
         ? [...alive.slice(repIdx), ...alive.slice(0, repIdx)].map((p) => p.id)
         : alive.map((p) => p.id);
 
-    this.recordActionFrame(now, 'meeting_start');
     this.meetingBrain.clearPrefetch();
     this.roundNumber = (this.roundNumber || 0) + 1;
     this.meeting = {
@@ -2773,6 +2827,8 @@ export class ManorGameEngine {
       inFollowUp: false,
       activeFollowUp: null,
       preDiscussionVotes: new Map(), // Private pre-discussion leaning (never sent live; revealed at settlement!)
+      preDiscussionSources: new Map(), // 'rule_estimate' (for LLM seats) | 'local_rule' (for built-in AI)
+      voteReasons: new Map(), // voterId -> decision provenance recorded when vote is decided
       votes: new Map(), // voterId -> targetId | 'skip' (revealed votes)
       pendingVotes: new Map(), // voterId -> targetId | 'skip' (authoritative ledger recorded on LLM return)
       aiVotesScheduled: false,
@@ -2786,6 +2842,7 @@ export class ManorGameEngine {
       const aliveOthers = alive.filter((o) => o.id !== p.id).map((o) => o.name);
       const initialTarget = this.meetingBrain.decideLocalVote(p, this, aliveOthers);
       this.meeting.preDiscussionVotes.set(p.id, initialTarget || 'skip');
+      this.meeting.preDiscussionSources.set(p.id, this.getPlayerLlmConfig(p) ? 'rule_estimate' : 'local_rule');
     }
 
     // Speculative alert-phase prefetch: AI #1 starts generating while the 2.6s alarm plays!
@@ -2856,9 +2913,12 @@ export class ManorGameEngine {
       for (const voter of this.players) {
         if (!voter.alive || !voter.isAI || this.meeting.votes.has(voter.id)) continue;
         const aliveOthers = this.players.filter((p) => p.alive && p.id !== voter.id).map((p) => p.name);
-        const fallbackName = this.meetingBrain.decideLocalVote(voter, this, aliveOthers);
-        const target = this.players.find((p) => p.alive && p.name === fallbackName);
+        const detailed = this.meetingBrain.decideLocalVoteDetailed
+          ? this.meetingBrain.decideLocalVoteDetailed(voter, this, aliveOthers)
+          : { targetName: this.meetingBrain.decideLocalVote(voter, this, aliveOthers), reasonMeta: null };
+        const target = this.players.find((p) => p.alive && p.name === detailed.targetName);
         this.meeting.votes.set(voter.id, target ? target.id : 'skip');
+        if (detailed.reasonMeta) this.meeting.voteReasons?.set(voter.id, detailed.reasonMeta);
       }
     }
     const counts = new Map();
@@ -2905,10 +2965,12 @@ export class ManorGameEngine {
     });
 
     // Compare private pre-discussion leaning vs final vote -> highlight ONLY genuine vote swings!
+    // Attach causal `catalyst` ONLY when the recorded decision provenance actually proves a speech or executed whisper drove the vote.
     const voteSwings = [];
     const secNow = Math.max(0, Math.round((now - (this.matchStartedAt || now)) / 1000));
     const timeNow = this.formatElapsedSec(secNow);
     const transcriptList = this.meeting.transcript || [];
+    const aliveNameList = this.players.filter((p) => p.alive).map((p) => p.name);
     for (const vb of voteBreakdown) {
       const preRaw = this.meeting.preDiscussionVotes?.get(vb.voterId);
       if (!preRaw) continue;
@@ -2916,36 +2978,41 @@ export class ManorGameEngine {
       const toName = vb.targetName || '弃票';
       if (fromName === toName) continue;
 
+      const preSource = this.meeting.preDiscussionSources?.get(vb.voterId) || 'local_rule';
+      const meta = this.meeting.voteReasons?.get(vb.voterId) || null;
       const voter = this.players.find((p) => p.id === vb.voterId);
       let catalyst = null;
-      if (
-        voter?.coachWhisper?.scope === 'meeting' &&
-        ((toName === '弃票' && /弃票|跳过/.test(voter.coachWhisper.text)) ||
-          (toName !== '弃票' && voter.coachWhisper.text.includes(toName)))
-      ) {
-        catalyst = { speakerName: '教练耳麦密令', text: voter.coachWhisper.text };
-      } else if (toName !== '弃票') {
-        // Attach a transcript quote ONLY if that speaker actually accused/pointed at `toName`!
-        let bestEntry = null;
-        let bestWeight = 0;
+
+      if (meta?.kind === 'coach_whisper') {
+        const matchesPush = meta.mode === 'push' && meta.targetName === toName;
+        const matchesSkip = meta.mode === 'skip' && toName === '弃票';
+        if (matchesPush || matchesSkip) {
+          catalyst = { kind: 'coach_whisper', speakerName: '教练耳麦密令', text: meta.text };
+        }
+      } else if (meta?.kind === 'coach_whisper_avoid' && meta.avoided === fromName && toName !== fromName) {
+        catalyst = { kind: 'coach_whisper', speakerName: '教练耳麦密令（避投）', text: meta.text };
+      } else if (meta?.kind === 'speech' && meta.speakerName && meta.text) {
+        catalyst = { kind: 'speech', speakerName: meta.speakerName, text: meta.text };
+      } else if (!meta && voter?.coachWhisper?.scope === 'meeting') {
+        // Fallback ONLY for structured executed whisper directives (never misread "别投2号" as pushing 2号!)
+        const hint = parseCoachVoteHint(voter.coachWhisper, aliveNameList.filter((n) => n !== voter.name));
+        if ((hint.pushTarget && hint.pushTarget === toName) || (hint.forceSkip && toName === '弃票')) {
+          catalyst = { kind: 'coach_whisper', speakerName: '教练耳麦密令', text: voter.coachWhisper.text };
+        } else if (hint.avoidTarget && hint.avoidTarget === fromName && toName !== fromName) {
+          catalyst = { kind: 'coach_whisper', speakerName: '教练耳麦密令（避投）', text: voter.coachWhisper.text };
+        }
+      }
+
+      // Neutral side-by-side reference speeches (for viewer fact-checking ONLY, never labeled as cause!)
+      const relatedSpeeches = [];
+      if (!catalyst && toName !== '弃票') {
         for (const entry of transcriptList) {
           if (entry.speakerId === vb.voterId) continue;
           const weight = extractAccusedTargets(entry.text, [toName]).get(toName) || 0;
-          if (weight > bestWeight) {
-            bestWeight = weight;
-            bestEntry = entry;
+          if (weight >= 20) {
+            relatedSpeeches.push({ speakerName: entry.speakerName, text: entry.text });
+            if (relatedSpeeches.length >= 2) break;
           }
-        }
-        if (bestEntry && bestWeight >= 20) {
-          catalyst = { speakerName: bestEntry.speakerName, text: bestEntry.text };
-        }
-      } else {
-        // Switched to skip: attach catalyst ONLY if someone explicitly warned about Dodo / twin / urged skip
-        const skipEntry = [...transcriptList]
-          .reverse()
-          .find((e) => e.speakerId !== vb.voterId && /呆呆鸟|变形鸭顶包|先弃票|先skip|证据不足/.test(e.text));
-        if (skipEntry) {
-          catalyst = { speakerName: skipEntry.speakerName, text: skipEntry.text };
         }
       }
 
@@ -2954,7 +3021,9 @@ export class ManorGameEngine {
         voterColor: vb.voterColor,
         fromName,
         toName,
+        preSource,
         catalyst,
+        relatedSpeeches,
         sec: secNow,
         time: timeNow
       });
@@ -3492,6 +3561,9 @@ export class ManorGameEngine {
       const targetId = target ? target.id : 'skip';
       // Authoritative ledger: recorded immediately when LLM returns so slow seats NEVER drop at deadline!
       meeting.pendingVotes.set(dec.playerId, targetId);
+      if (dec.reasonMeta) {
+        meeting.voteReasons?.set(dec.playerId, dec.reasonMeta);
+      }
 
       const idx = revealIndex++;
       const totalExpected = Math.max(1, aliveAI.length);
@@ -3685,7 +3757,7 @@ export class ManorGameEngine {
     const viewerMode = this.getViewerMode(clientId);
     if (viewerMode === 'spectator') return event;
     if (viewerMode === 'guess') {
-      // Eliminated coach who chose "keep guessing": ONLY public meeting/vote/lights/end events (zero hidden roam coords or roles!)
+      // Eliminated coach who chose "keep guessing": ONLY public meeting/vote/lights/end events (zero hidden roam coords, morphs, or killer names!)
       switch (event.type) {
         case 'meeting_alert':
         case 'meeting_speech':
@@ -3693,9 +3765,10 @@ export class ManorGameEngine {
         case 'vote_cast':
         case 'eject_result':
         case 'match_ended':
-        case 'lights_out':
         case 'power_restored':
           return event;
+        case 'lights_out':
+          return { type: 'lights_out' };
         default:
           return null;
       }
@@ -3823,7 +3896,10 @@ export class ManorGameEngine {
               (canPlayerSeePoint(me, p.x, p.y, this.lightsOut, closedDoors) || canSeeViaCam(p.x, p.y))));
       const revealRole =
         omniscient || p.id === clientId || (me && isDuckRole(me.role) && isDuckRole(p.role));
-      const disp = this.phase === 'roam' ? this.getDisplayedIdentity(p, now) : { name: p.name, color: p.color, hat: p.hat, morphed: false };
+      const disp =
+        this.phase === 'roam' && !isGuessMode
+          ? this.getDisplayedIdentity(p, now)
+          : { name: p.name, color: p.color, hat: p.hat, morphed: false };
       // Official hidden bomb rule: ONLY the carrier (once armed), Duck faction, or omniscient spectators see the bomb!
       const canSeeBombOnP =
         omniscient ||
@@ -3836,10 +3912,10 @@ export class ManorGameEngine {
       const h = this.humans.get(p.id);
       const entry = {
         id: p.id,
-        name: revealRole ? p.name : disp.name,
+        name: isGuessMode || revealRole ? p.name : disp.name,
         isAI: p.isAI,
-        color: isGuessMode && this.phase === 'roam' ? p.color : disp.color,
-        hat: isGuessMode && this.phase === 'roam' ? p.hat : disp.hat,
+        color: isGuessMode ? p.color : disp.color,
+        hat: isGuessMode ? p.hat : disp.hat,
         morphedAs: !isGuessMode && revealRole && disp.morphed ? disp.name : '',
         morphedLeftSec: !isGuessMode && revealRole && disp.morphed ? Math.max(1, Math.ceil((p.morph.expiresAt - now) / 1000)) : 0,
         bombLeftSec: inVision ? bombLeftSec : 0,
@@ -3847,7 +3923,7 @@ export class ManorGameEngine {
         swallowedBy: omniscient || (!isGuessMode && p.id === clientId) ? p.swallowedBy || '' : '',
         alive: p.alive,
         visible: inVision,
-        talking: Boolean(h?.talking),
+        talking: isGuessMode && this.phase === 'roam' ? false : Boolean(h?.talking),
         roleId: revealRole ? p.role : 'unknown',
         roleName: revealRole ? ROLES[p.role].name : '未知',
         x: !isGuessMode && (inVision || p.id === clientId) ? Math.round(p.x) : -9999,

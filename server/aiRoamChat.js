@@ -716,6 +716,7 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
 
   // 6. Explicit destination room mentioned (e.g., split_search / lure_isolate / goto)
   if (mentionedRoom && /去|往|到|走|查|看/.test(text) && !isRefusal && !/刚从/.test(text)) {
+    if (engine.hasActiveKeeperCommitment?.(player.id)) return;
     setSyncOrder(
       player,
       'goto',

@@ -703,7 +703,7 @@ function matchNameOrSeat(text, names) {
   return null;
 }
 
-function parseCoachVoteHint(whisperInput, aliveOthers) {
+export function parseCoachVoteHint(whisperInput, aliveOthers) {
   const text = String(whisperInput?.text ?? whisperInput ?? '');
   const forceSkip = /弃票|别投人|跳过/.test(text.replace(/(?:不要|不准|禁止|不用|别|不)(?:弃票|跳过)/g, ''));
   let pushTarget = null;
@@ -1089,12 +1089,19 @@ export class ManorMeetingBrain {
       const aliveOthers = engine.players
         .filter((p) => p.alive && p.id !== player.id)
         .map((p) => p.name);
-      const fallbackName = this.decideLocalVote(player, engine, aliveOthers);
+      const fallback = this.decideLocalVoteDetailed(player, engine, aliveOthers);
+      const fallbackName = fallback.targetName;
       const cfg = engine.getPlayerLlmConfig ? engine.getPlayerLlmConfig(player) : null;
       const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
 
       if (!hasValidLlmConfig(cfg) || hint.pushTarget || hint.forceSkip) {
-        return notify({ playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' });
+        return notify({
+          playerId: player.id,
+          targetName: fallbackName,
+          reasonMeta: fallback.reasonMeta,
+          latencyMs: 1,
+          source: 'local'
+        });
       }
 
       const ctx = buildCompactContext(player, engine, aliveOthers);
@@ -1108,11 +1115,21 @@ export class ManorMeetingBrain {
           { maxTokens: 100, temperature: 0.15, timeoutMs: FAST_VOTE_TIMEOUT_MS }
         );
         const clean = String(content || '').trim();
-        const voteLine = clean.match(/投票[:：]\s*([^\n]+)/)?.[1] || clean.split(/\r?\n/).pop() || clean;
+        const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const voteLine = clean.match(/投票[:：]\s*([^\n]+)/)?.[1] || lines[lines.length - 1] || clean;
+        const llmReasonLine = lines.length > 1 ? lines.slice(0, -1).join(' ') : '';
         const matched = matchNameOrSeat(voteLine, aliveOthers);
         let targetName = /skip|弃票/i.test(voteLine) && !matched ? 'skip' : matched || fallbackName;
+        let reasonMeta = { kind: 'llm_unlinked', llmReason: llmReasonLine };
 
-        if (targetName === hint.avoidTarget) targetName = fallbackName;
+        if (targetName === hint.avoidTarget) {
+          targetName = fallbackName;
+          reasonMeta = {
+            kind: 'coach_whisper_avoid',
+            text: String(player.coachWhisper?.text || ''),
+            avoided: hint.avoidTarget
+          };
+        }
         // Guard against LLM Ducks accidentally friendly-firing an unexposed Duck teammate
         if (isDuckRole(player.role) && targetName !== 'skip') {
           const isMate = engine.players.some((p) => p.name === targetName && p.id !== player.id && isDuckRole(p.role));
@@ -1121,7 +1138,10 @@ export class ManorMeetingBrain {
             for (const entry of engine.meeting?.transcript || []) {
               mateHeat += extractAccusedTargets(entry.text, [targetName]).get(targetName) || 0;
             }
-            if (mateHeat < 65) targetName = fallbackName;
+            if (mateHeat < 65) {
+              targetName = fallbackName;
+              reasonMeta = { kind: 'guard_override' };
+            }
           }
         }
         // Guard against Good LLM accidentally voting an innocent seat it personally spotted as a Morphling twin
@@ -1132,6 +1152,7 @@ export class ManorMeetingBrain {
           !(player.hardClues || []).some((c) => c.target === targetName && /当面变身|现出真身/.test(c.text))
         ) {
           targetName = fallbackName;
+          reasonMeta = { kind: 'guard_override' };
         }
         // Guard against Good/Duck/Pelican throwing the match by voting out a Dodo baiter without hard kill/vent/blood proof!
         if (player.role !== 'dodo' && targetName !== 'skip' && isDodoEnabledInRoom(engine)) {
@@ -1146,11 +1167,33 @@ export class ManorMeetingBrain {
             (blatantDodos.has(targetName) || (isRound1DodoCaution && warnedDodos.has(targetName)))
           ) {
             targetName = fallbackName;
+            reasonMeta = { kind: 'guard_override' };
           }
         }
-        return notify({ playerId: player.id, targetName, latencyMs, source: 'llm' });
+
+        // Only link a transcript speech as causal when the LLM's own written rationale explicitly cites that speaker!
+        if (reasonMeta.kind === 'llm_unlinked' && llmReasonLine) {
+          const cited = (engine.meeting?.transcript || []).find((entry) => {
+            if (entry.speakerId === player.id || !llmReasonLine.includes(entry.speakerName)) return false;
+            if (targetName !== 'skip') {
+              return (extractAccusedTargets(entry.text, [targetName]).get(targetName) || 0) >= 20;
+            }
+            return /呆呆鸟|变形鸭顶包|先弃票|先skip|证据不足/.test(entry.text);
+          });
+          if (cited) {
+            reasonMeta = { kind: 'speech', speakerName: cited.speakerName, text: cited.text };
+          }
+        }
+
+        return notify({ playerId: player.id, targetName, reasonMeta, latencyMs, source: 'llm' });
       } catch {
-        return notify({ playerId: player.id, targetName: fallbackName, latencyMs: 1, source: 'local' });
+        return notify({
+          playerId: player.id,
+          targetName: fallbackName,
+          reasonMeta: fallback.reasonMeta,
+          latencyMs: 1,
+          source: 'local'
+        });
       }
     });
 
@@ -1158,13 +1201,37 @@ export class ManorMeetingBrain {
   }
 
   decideLocalVote(player, engine, aliveOthers) {
+    return this.decideLocalVoteDetailed(player, engine, aliveOthers).targetName;
+  }
+
+  decideLocalVoteDetailed(player, engine, aliveOthers) {
     const meeting = engine.meeting;
     const role = player.role;
 
     // Respect Coach's per-round secret whisper with highest priority!
     const hint = parseCoachVoteHint(player.coachWhisper, aliveOthers);
-    if (hint.pushTarget) return hint.pushTarget;
-    if (hint.forceSkip) return 'skip';
+    if (hint.pushTarget) {
+      return {
+        targetName: hint.pushTarget,
+        reasonMeta: {
+          kind: 'coach_whisper',
+          text: String(player.coachWhisper?.text || ''),
+          mode: 'push',
+          targetName: hint.pushTarget
+        }
+      };
+    }
+    if (hint.forceSkip) {
+      return {
+        targetName: 'skip',
+        reasonMeta: {
+          kind: 'coach_whisper',
+          text: String(player.coachWhisper?.text || ''),
+          mode: 'skip',
+          targetName: 'skip'
+        }
+      };
+    }
 
     const duckMates =
       isDuckRole(role)
@@ -1172,6 +1239,7 @@ export class ManorMeetingBrain {
         : [];
 
     const crowdHeat = new Map();
+    const topHeatSource = new Map();
     const dodoEnabled = isDodoEnabledInRoom(engine);
     const { blatant: publicDodos, warned: warnedDodos } = detectPublicDodoBaits(engine, aliveOthers);
     const isRound1DodoCaution =
@@ -1187,23 +1255,38 @@ export class ManorMeetingBrain {
       const accused = extractAccusedTargets(entry.text, targets);
       for (const [candidate, weight] of accused.entries()) {
         crowdHeat.set(candidate, (crowdHeat.get(candidate) || 0) + weight);
+        const prevTop = topHeatSource.get(candidate);
+        if (entry.speakerId !== player.id && (!prevTop || weight > prevTop.weight)) {
+          topHeatSource.set(candidate, { weight, speakerName: entry.speakerName, text: entry.text });
+        }
       }
     }
 
     if (role === 'dodo') {
-      return Math.random() < 0.5 ? 'skip' : aliveOthers.find(n => n !== hint.avoidTarget) || 'skip';
+      return {
+        targetName: Math.random() < 0.5 ? 'skip' : aliveOthers.find((n) => n !== hint.avoidTarget) || 'skip',
+        reasonMeta: { kind: 'internal' }
+      };
     }
 
     if (role === 'pelican') {
       const targets = aliveOthers.filter((n) => n !== hint.avoidTarget && !dodoNames.has(n));
       const hot = targets.sort((a, b) => (crowdHeat.get(b) || 0) - (crowdHeat.get(a) || 0))[0];
-      return hot || 'skip';
+      const src = hot && (crowdHeat.get(hot) || 0) > 0 ? topHeatSource.get(hot) : null;
+      return {
+        targetName: hot || 'skip',
+        reasonMeta: src ? { kind: 'speech', speakerName: src.speakerName, text: src.text } : { kind: 'internal' }
+      };
     }
 
     if (isDuckRole(role)) {
       const targets = aliveOthers.filter((n) => !duckMates.includes(n) && n !== hint.avoidTarget && !dodoNames.has(n));
       const hot = targets.sort((a, b) => (crowdHeat.get(b) || 0) - (crowdHeat.get(a) || 0))[0];
-      return hot || 'skip';
+      const src = hot && (crowdHeat.get(hot) || 0) > 0 ? topHeatSource.get(hot) : null;
+      return {
+        targetName: hot || 'skip',
+        reasonMeta: src ? { kind: 'speech', speakerName: src.speakerName, text: src.text } : { kind: 'internal' }
+      };
     }
 
     const isFramedByTwin = (targetName) => {
@@ -1216,54 +1299,77 @@ export class ManorMeetingBrain {
 
     // Eyewitness hard proof (kill / vent / swallow / morph / blood >= 95) is NEVER overridden by bait talk (Dodo cannot kill/vent/swallow!).
     const hardWitness = player.getTopHardSuspect(aliveOthers, 95);
-    if (hardWitness && hardWitness !== hint.avoidTarget && !isFramedByTwin(hardWitness)) return hardWitness;
+    if (hardWitness && hardWitness !== hint.avoidTarget && !isFramedByTwin(hardWitness)) {
+      return { targetName: hardWitness, reasonMeta: { kind: 'personal_evidence' } };
+    }
 
     const hard = player.getTopHardSuspect(aliveOthers);
-    if (hard && !dodoNames.has(hard) && !isFramedByTwin(hard)) return hard;
+    if (hard && !dodoNames.has(hard) && !isFramedByTwin(hard)) {
+      return { targetName: hard, reasonMeta: { kind: 'personal_evidence' } };
+    }
 
     // Real Sheriff / Detective cross-check: expose armed Pelican killer OR any fake role claimer!
     if (role === 'sheriff') {
       for (const entry of meeting.transcript) {
         const armed = witnessedPelicanKiller(entry.text, aliveOthers);
-        if (armed && !dodoNames.has(armed)) return armed;
+        if (armed && !dodoNames.has(armed)) {
+          return { targetName: armed, reasonMeta: { kind: 'speech', speakerName: entry.speakerName, text: entry.text } };
+        }
         if (
           entry.speakerId !== player.id &&
           aliveOthers.includes(entry.speakerName) &&
           !dodoNames.has(entry.speakerName) &&
           claimsRoleInText(entry.text, SHERIFF_CLAIM_RE)
         ) {
-          return entry.speakerName;
+          return {
+            targetName: entry.speakerName,
+            reasonMeta: { kind: 'speech', speakerName: entry.speakerName, text: entry.text }
+          };
         }
       }
     }
     if (role === 'detective') {
-      const fakeDet = meeting.transcript.find(
+      const fakeEntry = meeting.transcript.find(
         (entry) =>
           entry.speakerId !== player.id &&
           aliveOthers.includes(entry.speakerName) &&
           !dodoNames.has(entry.speakerName) &&
           claimsRoleInText(entry.text, DET_CLAIM_RE)
-      )?.speakerName;
-      if (fakeDet) return fakeDet;
+      );
+      if (fakeEntry) {
+        return {
+          targetName: fakeEntry.speakerName,
+          reasonMeta: { kind: 'speech', speakerName: fakeEntry.speakerName, text: fakeEntry.text }
+        };
+      }
     }
 
     // Silenced accuser check: if Round N accuser just got murdered in Round N+1, vote their target!
     const { silencedAlerts } = buildPriorRoundsSummary(player, engine, aliveOthers);
     const silencedTarget = silencedAlerts.find((a) => !dodoNames.has(a.target))?.target;
-    if (silencedTarget) return silencedTarget;
+    if (silencedTarget) return { targetName: silencedTarget, reasonMeta: { kind: 'prior_round' } };
 
     // Auto-detected route lie caught in transcript -> immediate high-confidence vote!
     const caughtLiar = detectTranscriptContradictions(player, engine).find(
       (c) => aliveOthers.includes(c.targetName) && !dodoNames.has(c.targetName)
     );
-    if (caughtLiar) return caughtLiar.targetName;
-
+    if (caughtLiar) {
+      const liarEntry = meeting.transcript.find((e) => e.speakerName === caughtLiar.targetName);
+      return {
+        targetName: caughtLiar.targetName,
+        reasonMeta: liarEntry
+          ? { kind: 'speech', speakerName: liarEntry.speakerName, text: liarEntry.text }
+          : { kind: 'personal_evidence' }
+      };
+    }
 
     // 3-player endgame buddy-pair lock: NEVER split-vote against your corroborated walking buddy!
     const buddies = getAlibiPartners(player, engine, aliveOthers);
     if (aliveOthers.length === 2 && buddies.length === 1) {
       const outsider = aliveOthers.find((n) => n !== buddies[0]);
-      if (outsider && !dodoNames.has(outsider)) return outsider;
+      if (outsider && !dodoNames.has(outsider)) {
+        return { targetName: outsider, reasonMeta: { kind: 'internal' } };
+      }
     }
 
     // Honor own declared vote in speech unless someone else clearly overtook with hard proof
@@ -1272,7 +1378,7 @@ export class ManorMeetingBrain {
       ? extractDeclaredVote(myEntries[myEntries.length - 1].text, aliveOthers)
       : null;
     if (myDeclared && !dodoNames.has(myDeclared) && !buddies.includes(myDeclared)) {
-      return myDeclared;
+      return { targetName: myDeclared, reasonMeta: { kind: 'self_declared' } };
     }
 
     // Morphling twin protection: if we or the table witnessed TWO copies of X (or fake X),
@@ -1287,8 +1393,9 @@ export class ManorMeetingBrain {
       }
     }
 
+    const baseThreshold = isRound1DodoCaution ? 44 : 26;
     let best = 'skip';
-    let bestScore = isRound1DodoCaution ? 44 : 26;
+    let bestScore = baseThreshold;
     for (const name of aliveOthers) {
       if (dodoNames.has(name)) continue;
       if (isFramedByTwin(name)) continue;
@@ -1300,7 +1407,29 @@ export class ManorMeetingBrain {
         best = name;
       }
     }
-    return best;
+    if (best !== 'skip') {
+      const personalOnly =
+        (player.suspectScores.get(best) || 0) +
+        (buddies.includes(best) ? -35 : 0) +
+        (twinProtected.has(best) ? -55 : 0);
+      const heat = crowdHeat.get(best) || 0;
+      const src = heat > 0 && personalOnly <= baseThreshold ? topHeatSource.get(best) : null;
+      return {
+        targetName: best,
+        reasonMeta: src ? { kind: 'speech', speakerName: src.speakerName, text: src.text } : { kind: 'personal_evidence' }
+      };
+    }
+    if (hint.avoidTarget) {
+      return {
+        targetName: 'skip',
+        reasonMeta: {
+          kind: 'coach_whisper_avoid',
+          text: String(player.coachWhisper?.text || ''),
+          avoided: hint.avoidTarget
+        }
+      };
+    }
+    return { targetName: 'skip', reasonMeta: { kind: 'internal' } };
   }
 
   runLocalDebate(player, engine, aliveOthers) {
