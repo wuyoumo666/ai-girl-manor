@@ -647,6 +647,120 @@ select option {
   color: #cbd5e1;
 }
 
+.chip-tag.spec {
+  background: rgba(167, 139, 250, 0.18);
+  color: #d8b4fe;
+}
+
+.chip-kick-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(244, 63, 94, 0.38);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fda4af;
+  font-size: 10px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.chip-kick-btn:hover {
+  background: rgba(244, 63, 94, 0.34);
+  color: #fff;
+}
+
+.whisper-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.quick-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(236, 200, 130, 0.28);
+  background: rgba(236, 200, 130, 0.08);
+  color: var(--gold-bright);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.quick-chip:hover {
+  background: rgba(236, 200, 130, 0.2);
+  border-color: var(--line-gold);
+}
+
+.role-pool-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+}
+
+.role-pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.role-pool-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.role-pool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.role-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.role-chip.on.goose {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+}
+
+.role-chip.on.duck {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fecdd3;
+}
+
+.role-chip.on.neutral {
+  background: rgba(167, 139, 250, 0.18);
+  border-color: rgba(196, 181, 253, 0.55);
+  color: #ede9fe;
+}
+
+.role-chip:disabled {
+  cursor: default;
+  opacity: 0.78;
+}
+
 .lobby-chat-box {
   display: flex;
   flex-direction: column;

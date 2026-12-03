@@ -41,6 +41,8 @@ import {
   ROAM_CHAT_RANGE,
   ROLES,
   SABOTAGE_COOLDOWN_SEC,
+  SPECIAL_ROLE_IDS,
+  createDefaultEnabledRoles,
   TASK_BAR_BATCH_SIZE,
   TASK_DURATION_SEC,
   TASK_RANGE,
@@ -72,6 +74,7 @@ export class ManorGameEngine {
     this.totalPlayers = 6; // 5~8 players
     this.duckCount = 1;
     this.enableSpecialRoles = true;
+    this.enabledRoles = createDefaultEnabledRoles(true);
     this.shareHostLlmForBots =
       options.shareHostLlmForBots !== undefined ? Boolean(options.shareHostLlmForBots) : true; // Public online rooms pass false by default; local unit tests keep true!
 
@@ -172,7 +175,10 @@ export class ManorGameEngine {
     const skinDefaultName = PLAYER_COLORS.find((c) => c.hex === validColor)?.name.split('·')[0] || `庄园客${this.humans.size + 1}`;
     const rawName = String(cfg.name ?? existing?.name ?? skinDefaultName).trim().slice(0, 12);
     const name = !rawName || rawName === '大鹅侦探' ? skinDefaultName : rawName;
-    const spectator = false;
+    const wantSpectator =
+      cfg.spectator !== undefined ? Boolean(cfg.spectator) : Boolean(existing?.spectator);
+    const otherSeated = [...this.humans.values()].filter((h) => h.connected && !h.spectator && h.id !== clientId).length;
+    const spectator = wantSpectator || otherSeated >= 8;
     const validHat = PLAYER_HATS.some((h) => h.id === cfg.hat) ? cfg.hat : defaults.hat;
     const defaultPersona = PERSONA_PRESETS[0].style;
     const persona =
@@ -389,7 +395,17 @@ export class ManorGameEngine {
     if (clientId && this.hostId && clientId !== this.hostId) return false;
     if (cfg.totalPlayers >= 5 && cfg.totalPlayers <= 8) this.totalPlayers = Math.floor(cfg.totalPlayers);
     if (cfg.duckCount === 1 || cfg.duckCount === 2) this.duckCount = cfg.duckCount;
-    if (typeof cfg.enableSpecialRoles === 'boolean') this.enableSpecialRoles = cfg.enableSpecialRoles;
+    if (cfg.enabledRoles && typeof cfg.enabledRoles === 'object') {
+      for (const id of SPECIAL_ROLE_IDS) {
+        if (typeof cfg.enabledRoles[id] === 'boolean') {
+          this.enabledRoles[id] = cfg.enabledRoles[id];
+        }
+      }
+      this.enableSpecialRoles = SPECIAL_ROLE_IDS.some((id) => this.enabledRoles[id]);
+    } else if (typeof cfg.enableSpecialRoles === 'boolean') {
+      this.enableSpecialRoles = cfg.enableSpecialRoles;
+      this.enabledRoles = createDefaultEnabledRoles(this.enableSpecialRoles);
+    }
     if (typeof cfg.shareHostLlmForBots === 'boolean') this.shareHostLlmForBots = cfg.shareHostLlmForBots;
     if (typeof cfg.isPublic === 'boolean') this.isPublic = cfg.isPublic;
     if (cfg.globalLlmConfig) {
@@ -493,20 +509,29 @@ export class ManorGameEngine {
     const actualDucks = Math.min(this.duckCount, maxDucks);
     let cursor = 0;
 
-    const duckPool = this.enableSpecialRoles
-      ? ['morphling', 'demolitionist', 'duck'].sort(() => Math.random() - 0.5)
-      : ['duck', 'duck'];
+    const useSpecial = Boolean(this.enableSpecialRoles);
+    const roleOn = (id) => Boolean(useSpecial && this.enabledRoles?.[id]);
+    const enabledDuckSpecials = ['morphling', 'demolitionist'].filter((id) => roleOn(id));
+    let duckPool;
+    if (!enabledDuckSpecials.length) {
+      duckPool = ['duck', 'duck'];
+    } else if (enabledDuckSpecials.length === 1) {
+      // Host explicitly chose a single special duck -> guarantee it appears in the match!
+      duckPool = [enabledDuckSpecials[0], 'duck'];
+    } else {
+      duckPool = [...enabledDuckSpecials, 'duck'].sort(() => Math.random() - 0.5);
+    }
     for (let i = 0; i < actualDucks; i++) {
       shuffled[cursor++].role = duckPool[i % duckPool.length];
     }
-    if (this.enableSpecialRoles && cursor < shuffled.length) shuffled[cursor++].role = 'sheriff';
-    if (this.enableSpecialRoles && cursor < shuffled.length) shuffled[cursor++].role = 'detective';
-    if (this.enableSpecialRoles && cursor < shuffled.length) shuffled[cursor++].role = 'canadian';
-    if (this.enableSpecialRoles && cursor < shuffled.length && this.players.length >= 5) {
-      const neutralPool = ['pelican', 'dodo'].sort(() => Math.random() - 0.5);
-      shuffled[cursor++].role = neutralPool[0];
-      if (this.players.length >= 7 && cursor < shuffled.length) {
-        shuffled[cursor++].role = neutralPool[1];
+    if (roleOn('sheriff') && cursor < shuffled.length) shuffled[cursor++].role = 'sheriff';
+    if (roleOn('detective') && cursor < shuffled.length) shuffled[cursor++].role = 'detective';
+    if (roleOn('canadian') && cursor < shuffled.length) shuffled[cursor++].role = 'canadian';
+    const enabledNeutrals = ['pelican', 'dodo'].filter((id) => roleOn(id)).sort(() => Math.random() - 0.5);
+    if (enabledNeutrals.length && cursor < shuffled.length && this.players.length >= 5) {
+      shuffled[cursor++].role = enabledNeutrals[0];
+      if (this.players.length >= 7 && enabledNeutrals.length >= 2 && cursor < shuffled.length) {
+        shuffled[cursor++].role = enabledNeutrals[1];
       }
     }
     while (cursor < shuffled.length) shuffled[cursor++].role = 'goose';
@@ -3170,6 +3195,7 @@ export class ManorGameEngine {
       totalPlayers: this.totalPlayers,
       duckCount: this.duckCount,
       enableSpecialRoles: this.enableSpecialRoles,
+      enabledRoles: { ...this.enabledRoles },
       shareHostLlmForBots: this.shareHostLlmForBots,
       globalLlmEnabled: Boolean(activeHostLlm),
       globalLlmModel: activeHostLlm?.model || '',

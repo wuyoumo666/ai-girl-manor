@@ -133,6 +133,10 @@
                 </div>
               </div>
               <div id="humans-online" class="humans-list">正在连接房间…</div>
+              <label class="switch-row">
+                <input id="toggle-spectator" class="manor-switch" type="checkbox" />
+                <span>👁️ 切换纯观战席（不下场，全图上帝视角吃瓜；房主也可当裁判观战）</span>
+              </label>
               <div class="lobby-chat-box">
                 <div id="lobby-chat-list" class="lobby-chat-list">
                   <div class="chat-empty">💬 进房教练可在此打招呼或晒模型…</div>
@@ -168,10 +172,14 @@
                   <div id="duck-hint" class="field-hint hidden">5–6 人局只能 1 只坏鸭，7 人起可选 2 只</div>
                 </div>
               </div>
-              <label class="switch-row">
-                <input id="toggle-special" class="manor-switch" type="checkbox" checked />
-                <span>开启 9 职业（警长/侦探/加拿大/变形/炸弹/呆呆鸟/鹈鹕）</span>
-              </label>
+              <div class="role-pool-wrap">
+                <div class="role-pool-head">
+                  <span class="role-pool-label">🎭 娱乐预设 &amp; 独立职业池</span>
+                  <span class="meta-tag">基础：平民 + 坏鸭</span>
+                </div>
+                <div id="lobby-presets" class="preset-row"></div>
+                <div id="role-pool-chips" class="role-pool-chips"></div>
+              </div>
               <label class="switch-row">
                 <input id="toggle-room-public" class="manor-switch" type="checkbox" checked />
                 <span>🌐 公开到在线房间列表（关闭则仅凭房间码 / 链接可进）</span>
@@ -336,6 +344,14 @@
             <span id="whisper-badge" class="whisper-badge">🎧 耳麦密令 · 剩 1 次</span>
             <span id="whisper-ack" class="whisper-ack"></span>
           </div>
+          <div class="whisper-quick-row" data-target="roam">
+            <button type="button" class="quick-chip" data-whisper="去配电房修灯恢复供电">⚡修灯</button>
+            <button type="button" class="quick-chip" data-whisper="去监控室看监控">📺看监控</button>
+            <button type="button" class="quick-chip" data-whisper="去拍铃开会">🔔去拍铃</button>
+            <button type="button" class="quick-chip" data-whisper="找可信的人抱团同行别落单">🤝抱团</button>
+            <button type="button" class="quick-chip" data-whisper="专心做任务">🛠️冲任务</button>
+            <button type="button" class="quick-chip" data-whisper="远离可疑的人注意自保">🏃避险</button>
+          </div>
           <form id="roam-whisper-form" class="whisper-form">
             <input
               id="roam-whisper-input"
@@ -410,6 +426,11 @@
               <div class="whisper-head">
                 <span id="meet-whisper-badge" class="whisper-badge">🎧 本轮密令 (1/1)</span>
                 <span id="meet-whisper-ack" class="whisper-ack"></span>
+              </div>
+              <div class="whisper-quick-row" data-target="meet">
+                <button type="button" class="quick-chip" data-whisper="证据不足这轮先弃票">⏭️先弃票</button>
+                <button type="button" class="quick-chip" data-whisper="别上当注意有人像呆呆鸟钓鱼">🤡防呆呆鸟</button>
+                <button type="button" class="quick-chip" data-whisper="追问大家路线抓矛盾">🔍盘路线</button>
               </div>
               <form id="meet-whisper-form" class="meet-chat-form">
                 <input

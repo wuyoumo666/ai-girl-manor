@@ -222,7 +222,13 @@ wss.on('connection', (ws, req) => {
       authToken: issuedToken,
       roomCode: room.code,
       isPublic: room.engine.isPublic,
-      human: { name: human.name, color: human.color, hat: human.hat, persona: human.persona },
+      human: {
+        name: human.name,
+        color: human.color,
+        hat: human.hat,
+        persona: human.persona,
+        spectator: Boolean(human.spectator)
+      },
       urls: getLanUrls(PORT)
     })
   );

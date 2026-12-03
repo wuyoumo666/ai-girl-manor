@@ -1,4 +1,13 @@
-import { isDuckRole, KILL_SOUND_RANGE, MODEL_TEST_TIMEOUT_MS, PERSONA_PRESETS, PLAYER_COLORS } from '../shared/protocol.js';
+import {
+  createDefaultEnabledRoles,
+  isDuckRole,
+  KILL_SOUND_RANGE,
+  LOBBY_PRESETS,
+  MODEL_TEST_TIMEOUT_MS,
+  PERSONA_PRESETS,
+  PLAYER_COLORS,
+  SPECIAL_ROLE_IDS
+} from '../shared/protocol.js';
 import { getBigPortraitUrl, getCharacterUrl, getSkinByColor } from './assets.js';
 import { ManorAudio } from './audio.js';
 import { ManorRenderer2D } from './renderer2d.js';
@@ -59,7 +68,9 @@ const els = {
   llmTestStatus: document.getElementById('llm-test-status'),
   totalPlayers: document.getElementById('total-players'),
   duckCount: document.getElementById('duck-count'),
-  toggleSpecial: document.getElementById('toggle-special'),
+  lobbyPresets: document.getElementById('lobby-presets'),
+  rolePoolChips: document.getElementById('role-pool-chips'),
+  toggleSpectator: document.getElementById('toggle-spectator'),
   toggleShareHostLlm: document.getElementById('toggle-share-host-llm'),
   btnStart: document.getElementById('btn-start'),
   btnReady: document.getElementById('btn-ready'),
@@ -303,7 +314,20 @@ function loadMyLlm() {
 let myLlm = loadMyLlm();
 let myPersona = loadMyPersona();
 let myNickname = loadMyNickname();
+let mySpectator = false;
+let lobbyEnabledRoles = createDefaultEnabledRoles(true);
+let lastRoleControlsKey = '';
 let lastSummary = null;
+
+const SPECIAL_ROLE_UI = [
+  { id: 'sheriff', label: '⭐ 警长', faction: 'goose' },
+  { id: 'detective', label: '🔍 侦探', faction: 'goose' },
+  { id: 'canadian', label: '🍁 加拿大', faction: 'goose' },
+  { id: 'morphling', label: '🎭 变形鸭', faction: 'duck' },
+  { id: 'demolitionist', label: '💣 炸弹王', faction: 'duck' },
+  { id: 'pelican', label: '🦅 鹈鹕', faction: 'neutral' },
+  { id: 'dodo', label: '🤡 呆呆鸟', faction: 'neutral' }
+];
 
 function loadMyNickname() {
   try {
@@ -397,6 +421,7 @@ function syncHuman(forceSendKey = false) {
         color: myColor,
         hat: 'none',
         persona: myPersona,
+        spectator: Boolean(mySpectator),
         llmConfig: llmPayload
       }
     });
@@ -431,16 +456,54 @@ async function copyTextToClipboard(text) {
 
 function syncLobbyRules() {
   if (!latestState?.isHost) return;
+  const anySpecial = SPECIAL_ROLE_IDS.some((id) => Boolean(lobbyEnabledRoles[id]));
   send({
     type: 'update_lobby',
     settings: {
       totalPlayers: Number(els.totalPlayers.value || 6),
       duckCount: Number(els.duckCount.value || 1),
-      enableSpecialRoles: els.toggleSpecial.checked,
+      enableSpecialRoles: anySpecial,
+      enabledRoles: { ...lobbyEnabledRoles },
       isPublic: els.toggleRoomPublic ? els.toggleRoomPublic.checked : true,
       shareHostLlmForBots: els.toggleShareHostLlm.checked
     }
   });
+}
+
+function getActiveLobbyPresetId() {
+  const total = Number(els.totalPlayers.value || 6);
+  const ducks = Number(els.duckCount.value || 1);
+  const hit = LOBBY_PRESETS.find(
+    (p) =>
+      p.totalPlayers === total &&
+      p.duckCount === ducks &&
+      SPECIAL_ROLE_IDS.every((id) => Boolean(lobbyEnabledRoles[id]) === Boolean(p.enabledRoles[id]))
+  );
+  return hit ? hit.id : '';
+}
+
+function renderLobbyRoleControls(isHost) {
+  const activePreset = getActiveLobbyPresetId();
+  const key = `${isHost}|${activePreset}|${SPECIAL_ROLE_IDS.map((id) => (lobbyEnabledRoles[id] ? '1' : '0')).join('')}`;
+  if (key === lastRoleControlsKey) return;
+  lastRoleControlsKey = key;
+
+  if (els.lobbyPresets) {
+    els.lobbyPresets.innerHTML = LOBBY_PRESETS.map(
+      (p) =>
+        `<button type="button" class="preset-btn ${activePreset === p.id ? 'active' : ''}" data-preset-id="${p.id}" ${
+          isHost ? '' : 'disabled'
+        }>${p.label}</button>`
+    ).join('');
+  }
+  if (els.rolePoolChips) {
+    els.rolePoolChips.innerHTML = SPECIAL_ROLE_UI.map((r) => {
+      const on = Boolean(lobbyEnabledRoles[r.id]);
+      return `<button type="button" class="role-chip ${r.faction} ${on ? 'on' : ''}" data-role-id="${r.id}" aria-pressed="${on}" ${
+        isHost ? '' : 'disabled'
+      }>${on ? '✓ ' : ''}${r.label}</button>`;
+    }).join('');
+  }
 }
 
 // 5–6 player games are 1-duck only on the server; grey the option instead of silently rewriting it.
@@ -594,6 +657,7 @@ function leaveRoom(errorMsg = '') {
   latestState = null;
   lastHumansOnlineKey = '';
   lastLobbyChatKey = '';
+  lastRoleControlsKey = '';
   setUrlRoomCode('');
   showPortal(errorMsg);
 }
@@ -650,6 +714,8 @@ function connect(roomCode) {
       }
       if (msg.human) {
         myColor = msg.human.color || myColor;
+        mySpectator = Boolean(msg.human.spectator);
+        if (els.toggleSpectator) els.toggleSpectator.checked = mySpectator;
         renderColorPicker();
       }
       syncHuman(true);
@@ -768,7 +834,6 @@ function updateLobbyUI(state) {
 
   els.totalPlayers.disabled = !isHost;
   els.duckCount.disabled = !isHost;
-  els.toggleSpecial.disabled = !isHost;
   if (els.toggleRoomPublic) els.toggleRoomPublic.disabled = !isHost;
   els.toggleShareHostLlm.disabled = !isHost;
   const shouldSyncFromServer = !isHost || hydratedRoomCode !== (state.roomCode || 'default');
@@ -776,44 +841,72 @@ function updateLobbyUI(state) {
     hydratedRoomCode = state.roomCode || 'default';
     els.totalPlayers.value = String(state.totalPlayers);
     els.duckCount.value = String(state.duckCount);
-    els.toggleSpecial.checked = Boolean(state.enableSpecialRoles);
+    if (state.enabledRoles) {
+      lobbyEnabledRoles = { ...createDefaultEnabledRoles(Boolean(state.enableSpecialRoles)), ...state.enabledRoles };
+    } else {
+      lobbyEnabledRoles = createDefaultEnabledRoles(Boolean(state.enableSpecialRoles));
+    }
     if (els.toggleRoomPublic) els.toggleRoomPublic.checked = Boolean(state.isPublic);
     els.toggleShareHostLlm.checked = Boolean(state.shareHostLlmForBots);
   }
   if (syncDuckOption() && isHost) syncLobbyRules();
+  renderLobbyRoleControls(isHost);
 
-  const readyGuests = state.humans.filter((h) => !h.isHost);
+  if (meHuman) {
+    mySpectator = Boolean(meHuman.spectator);
+    if (els.toggleSpectator) els.toggleSpectator.checked = mySpectator;
+  }
+
+  const readyGuests = state.humans.filter((h) => !h.isHost && !h.spectator);
   const readyCount = readyGuests.filter((h) => h.ready).length;
   els.btnStart.classList.toggle('hidden', !isHost);
   els.btnReady.classList.toggle('hidden', isHost);
   if (isHost) {
     els.btnStart.textContent = readyGuests.length
       ? `开始 AI 娘对决（就绪 ${readyCount}/${readyGuests.length}）`
-      : '开始 AI 娘对决';
+      : mySpectator
+        ? '👁️ 开启纯 AI 娘观战局'
+        : '开始 AI 娘对决';
   } else if (meHuman) {
-    els.btnReady.textContent = meHuman.ready ? '✅ 已准备就绪（等待房主开局）' : '✋ 点击准备就绪';
-    els.btnReady.classList.toggle('ready-on', Boolean(meHuman.ready));
+    els.btnReady.disabled = Boolean(meHuman.spectator);
+    els.btnReady.textContent = meHuman.spectator
+      ? '👁️ 纯观战席（开局自动进上帝视角）'
+      : meHuman.ready
+        ? '✅ 已准备就绪（等待房主开局）'
+        : '✋ 点击准备就绪';
+    els.btnReady.classList.toggle('ready-on', Boolean(meHuman.ready && !meHuman.spectator));
   }
 
-  const humansKey = state.humans
-    .map((h) => `${h.id}:${h.name}:${h.color}:${h.hat}:${h.isHost}:${h.ready}:${h.llmLabel}`)
-    .join('|');
+  const seatedCount = state.humans.filter((h) => !h.spectator).length;
+  const specCount = state.humans.length - seatedCount;
+  const humansKey =
+    `${isHost}|` +
+    state.humans
+      .map((h) => `${h.id}:${h.name}:${h.color}:${h.hat}:${h.isHost}:${h.ready}:${h.spectator}:${h.llmLabel}`)
+      .join('|');
   if (humansKey !== lastHumansOnlineKey) {
     lastHumansOnlineKey = humansKey;
     els.humansOnline.innerHTML =
-      `<div style="font-size:11px;color:#a8a29e;margin-bottom:5px">在线真人教练 (${state.humans.length}) · 空余席位由系统 AI 自动补满：</div>` +
+      `<div style="font-size:11px;color:#a8a29e;margin-bottom:5px">在线真人 (${seatedCount} 教练${specCount ? ` / ${specCount} 观战` : ''}) · 空余席位由系统 AI 自动补满：</div>` +
       `<div class="human-chips">` +
       state.humans
         .map((h) => {
-          const tag = h.isHost
+          const roleTag = h.isHost
             ? '<span class="chip-tag host">👑 房主</span>'
-            : h.ready
-              ? '<span class="chip-tag ok">✅ 就绪</span>'
-              : '<span class="chip-tag wait">⏳ 未准备</span>';
+            : h.spectator
+              ? ''
+              : h.ready
+                ? '<span class="chip-tag ok">✅ 就绪</span>'
+                : '<span class="chip-tag wait">⏳ 未准备</span>';
+          const specTag = h.spectator ? '<span class="chip-tag spec">👁️ 观战</span>' : '';
+          const kickBtn =
+            isHost && !h.isHost
+              ? `<button type="button" class="chip-kick-btn" data-kick-id="${esc(h.id)}" title="将 ${esc(h.name)} 移出房间">✕</button>`
+              : '';
           return `<span class="human-chip">
           <img class="mini-avatar" src="${getCharacterUrl(h.color)}" alt="" style="border-color:${h.color}" />
           <span class="chip-text"><strong>${esc(h.name)}</strong><small>大脑：${esc(h.llmLabel || '内置瞬算')}</small></span>
-          ${tag}
+          ${roleTag}${specTag}${kickBtn}
         </span>`;
         })
         .join('') +
@@ -1575,9 +1668,43 @@ els.totalPlayers.addEventListener('change', () => {
   if (n >= 7) els.duckCount.value = '2';
   syncDuckOption();
   syncLobbyRules();
+  renderLobbyRoleControls(Boolean(latestState?.isHost));
 });
-els.duckCount.addEventListener('change', syncLobbyRules);
-els.toggleSpecial.addEventListener('change', syncLobbyRules);
+els.duckCount.addEventListener('change', () => {
+  syncLobbyRules();
+  renderLobbyRoleControls(Boolean(latestState?.isHost));
+});
+els.lobbyPresets?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-preset-id]');
+  if (!btn || !latestState?.isHost) return;
+  const preset = LOBBY_PRESETS.find((p) => p.id === btn.dataset.presetId);
+  if (!preset) return;
+  els.totalPlayers.value = String(preset.totalPlayers);
+  els.duckCount.value = String(preset.duckCount);
+  syncDuckOption();
+  lobbyEnabledRoles = { ...preset.enabledRoles };
+  syncLobbyRules();
+  renderLobbyRoleControls(true);
+});
+els.rolePoolChips?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-role-id]');
+  if (!btn || !latestState?.isHost) return;
+  const roleId = btn.dataset.roleId;
+  if (!SPECIAL_ROLE_IDS.includes(roleId)) return;
+  lobbyEnabledRoles[roleId] = !lobbyEnabledRoles[roleId];
+  syncLobbyRules();
+  renderLobbyRoleControls(true);
+});
+els.toggleSpectator?.addEventListener('change', () => {
+  mySpectator = Boolean(els.toggleSpectator.checked);
+  syncHuman();
+});
+els.humansOnline?.addEventListener('click', (e) => {
+  const kickBtn = e.target.closest('.chip-kick-btn');
+  if (!kickBtn || !latestState?.isHost) return;
+  const targetId = kickBtn.dataset.kickId;
+  if (targetId) send({ type: 'kick_human', targetId });
+});
 els.toggleRoomPublic?.addEventListener('change', syncLobbyRules);
 els.toggleShareHostLlm.addEventListener('change', syncLobbyRules);
 
@@ -1890,7 +2017,18 @@ els.btnMute.addEventListener('click', () => {
   els.btnMute.textContent = audio.muted ? '🔇' : '🔊';
 });
 
-// Coach 1-Time Whisper Submit (Both Roam & Meeting)
+// Coach 1-Time Whisper Submit (Both Roam & Meeting) + 1-Tap Mobile Quick Chips
+for (const row of document.querySelectorAll('.whisper-quick-row')) {
+  row.addEventListener('click', (e) => {
+    const btn = e.target.closest('.quick-chip');
+    if (!btn) return;
+    const phrase = btn.dataset.whisper || '';
+    const input = row.dataset.target === 'meet' ? els.meetWhisperInput : els.roamWhisperInput;
+    if (!input || input.disabled || !phrase) return;
+    input.value = phrase;
+    input.focus();
+  });
+}
 els.roamWhisperForm.addEventListener('submit', (e) => {
   e.preventDefault();
   submitCoachWhisper(els.roamWhisperInput);

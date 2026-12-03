@@ -74,6 +74,53 @@ export const QUICK_SHOUTS = [
   { id: 'help', key: '4', text: '停电了快去修电闸！', intent: 'power' }
 ];
 
+export const SPECIAL_ROLE_IDS = [
+  'sheriff',
+  'detective',
+  'canadian',
+  'morphling',
+  'demolitionist',
+  'pelican',
+  'dodo'
+];
+
+export function createDefaultEnabledRoles(enabled = true) {
+  const out = {};
+  for (const id of SPECIAL_ROLE_IDS) out[id] = Boolean(enabled);
+  return out;
+}
+
+export const LOBBY_PRESETS = [
+  {
+    id: 'classic',
+    label: '⚖️ 经典平衡',
+    totalPlayers: 6,
+    duckCount: 1,
+    enabledRoles: { sheriff: true, detective: true, canadian: true, morphling: true, demolitionist: true, pelican: true, dodo: true }
+  },
+  {
+    id: 'logic',
+    label: '🔍 纯逻辑',
+    totalPlayers: 6,
+    duckCount: 1,
+    enabledRoles: { sheriff: true, detective: true, canadian: true, morphling: true, demolitionist: false, pelican: false, dodo: false }
+  },
+  {
+    id: 'chaos',
+    label: '🔥 8人大乱斗',
+    totalPlayers: 8,
+    duckCount: 2,
+    enabledRoles: { sheriff: true, detective: true, canadian: true, morphling: true, demolitionist: true, pelican: true, dodo: true }
+  },
+  {
+    id: 'pure',
+    label: '🥚 极简原味',
+    totalPlayers: 6,
+    duckCount: 1,
+    enabledRoles: { sheriff: false, detective: false, canadian: false, morphling: false, demolitionist: false, pelican: false, dodo: false }
+  }
+];
+
 export const ROLES = {
   goose: {
     id: 'goose',

@@ -4275,4 +4275,106 @@ test('Security: F12 seat-ID hijack is blocked by private authToken and baseUrl s
   );
 });
 
+test('Spectator mode, mid-match spectator join, and host-only lobby kick work cleanly', () => {
+  const rm = new RoomManager({ silent: true });
+  const r = rm.createRoom({ isPublic: true, now: 1000 });
+  const mkSock = () => ({ readyState: 1, closed: false, sent: [], send(m) { this.sent.push(m); }, close() { this.closed = true; this.readyState = 3; } });
+
+  const sHost = mkSock();
+  const sGuest = mkSock();
+  const sIdle = mkSock();
+  assert.equal(rm.joinRoom(r.code, 'host1', sHost, { now: 1100 }).ok, true);
+  assert.equal(rm.joinRoom(r.code, 'guest1', sGuest, { now: 1150 }).ok, true);
+  assert.equal(rm.joinRoom(r.code, 'idle1', sIdle, { now: 1180 }).ok, true);
+
+  // Non-host cannot kick anyone
+  assert.equal(rm.handleMessage('guest1', { type: 'kick_human', targetId: 'idle1' }, 1200), false);
+  assert.equal(r.room.engine.humans.has('idle1'), true);
+
+  // Host kicks idle1 in lobby
+  assert.equal(rm.handleMessage('host1', { type: 'kick_human', targetId: 'idle1' }, 1250), true);
+  assert.equal(r.room.engine.humans.has('idle1'), false);
+  assert.equal(sIdle.closed, true);
+  assert.ok(sIdle.sent.some((m) => m.includes('"code":"kicked"')));
+
+  // Host switches to pure spectator mode and starts a 5-player match
+  rm.handleMessage('host1', { type: 'update_human', config: { spectator: true } }, 1300);
+  rm.handleMessage('host1', { type: 'update_lobby', settings: { totalPlayers: 5 } }, 1350);
+  rm.handleMessage('host1', { type: 'start_match' }, 1400);
+
+  const e = r.room.engine;
+  assert.equal(e.phase, 'roam');
+  assert.equal(e.players.length, 5);
+  assert.equal(e.players.some((p) => p.id === 'host1'), false, 'Spectating host does not take a fighter seat');
+  assert.equal(e.players.some((p) => p.id === 'guest1'), true, 'Seated guest owns a fighter');
+
+  const hostSnap = e.getSnapshotFor('host1', 1500);
+  assert.equal(hostSnap.omniscient, true);
+  assert.equal(hostSnap.me, null);
+
+  // Mid-match latecomer joins cleanly into omniscient spectator view
+  const sLate = mkSock();
+  assert.equal(rm.joinRoom(r.code, 'late1', sLate, { now: 1600 }).ok, true);
+  const lateSnap = e.getSnapshotFor('late1', 1650);
+  assert.equal(lateSnap.omniscient, true);
+  assert.equal(lateSnap.me, null);
+});
+
+test('Custom per-role toggles and lobby presets control exact dealt roles', () => {
+  const g = new ManorGameEngine();
+  g.registerHuman('host', { name: '房主' });
+
+  // 1) Pure logic preset: only sheriff, detective, canadian, morphling enabled (no dodo/pelican/bomber)
+  g.updateLobbySettings(
+    {
+      totalPlayers: 6,
+      duckCount: 1,
+      enabledRoles: {
+        sheriff: true,
+        detective: true,
+        canadian: true,
+        morphling: true,
+        demolitionist: false,
+        pelican: false,
+        dodo: false
+      }
+    },
+    'host'
+  );
+  assert.equal(g.enableSpecialRoles, true);
+  g.startMatch('host', 2000);
+  const roles1 = g.players.map((p) => p.role);
+  assert.ok(roles1.includes('morphling'), 'Explicitly chosen single special duck must be dealt');
+  assert.ok(roles1.includes('sheriff') && roles1.includes('detective') && roles1.includes('canadian'));
+  assert.equal(roles1.includes('dodo'), false, 'Disabled dodo must not be dealt');
+  assert.equal(roles1.includes('pelican'), false, 'Disabled pelican must not be dealt');
+  assert.equal(roles1.includes('demolitionist'), false, 'Disabled demolitionist must not be dealt');
+
+  // 2) Pure preset (all specials off) -> only duck + goose
+  g.returnToLobby('host');
+  g.updateLobbySettings(
+    {
+      totalPlayers: 6,
+      duckCount: 1,
+      enabledRoles: {
+        sheriff: false,
+        detective: false,
+        canadian: false,
+        morphling: false,
+        demolitionist: false,
+        pelican: false,
+        dodo: false
+      }
+    },
+    'host'
+  );
+  assert.equal(g.enableSpecialRoles, false);
+  g.startMatch('host', 4000);
+  const roles2 = g.players.map((p) => p.role);
+  assert.ok(roles2.every((r) => r === 'duck' || r === 'goose'), `Expected pure duck/goose, got: ${roles2.join(',')}`);
+  assert.equal(roles2.filter((r) => r === 'duck').length, 1);
+});
+
+
+
 

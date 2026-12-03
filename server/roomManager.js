@@ -11,6 +11,7 @@ const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LEN = 6;
 const MAX_ROOMS = 60;
 const MAX_HUMANS_PER_ROOM = 8;
+const MAX_ROOM_CONNECTIONS = 16; // Up to 8 seated coaches + 8 spectators
 const EMPTY_LOBBY_TTL_MS = 3 * 60 * 1000;
 const EMPTY_ACTIVE_TTL_MS = 15 * 60 * 1000;
 
@@ -161,9 +162,14 @@ export class RoomManager {
 
     const e = room.engine;
     const isReturning = e.humans.has(clientId);
-    const connectedCount = [...e.humans.values()].filter((h) => h.connected && h.id !== clientId).length;
-    if (!isReturning && connectedCount >= MAX_HUMANS_PER_ROOM) {
-      return { ok: false, error: `房间 ${room.code} 真人教练席位已满（最多 ${MAX_HUMANS_PER_ROOM} 人）。` };
+    const connectedHumans = [...e.humans.values()].filter((h) => h.connected && h.id !== clientId);
+    const seatedCount = connectedHumans.filter((h) => !h.spectator).length;
+    if (!isReturning && connectedHumans.length >= MAX_ROOM_CONNECTIONS) {
+      return { ok: false, error: `房间 ${room.code} 在线人数已达上限（${MAX_ROOM_CONNECTIONS} 人）。` };
+    }
+    if (!isReturning && e.phase === 'lobby' && seatedCount >= MAX_HUMANS_PER_ROOM) {
+      // Room seats are full -> let latecomers still join directly into spectator mode!
+      // Registering with spectator: true happens right below.
     }
 
     const issuedToken = existingToken || crypto.randomBytes(24).toString('hex');
@@ -177,7 +183,8 @@ export class RoomManager {
     room.clients.set(clientId, ws);
     room.emptySince = 0;
     this.clientRoom.set(clientId, room.code);
-    const human = e.registerHuman(clientId, {});
+    const autoSpectator = !isReturning && e.phase === 'lobby' && seatedCount >= MAX_HUMANS_PER_ROOM;
+    const human = e.registerHuman(clientId, autoSpectator ? { spectator: true } : {});
     return { ok: true, room, human, authToken: issuedToken };
   }
 
@@ -199,11 +206,43 @@ export class RoomManager {
     }
   }
 
+  kickHuman(hostId, targetId, now = Date.now()) {
+    const code = this.clientRoom.get(hostId);
+    if (!code) return { ok: false, error: '当前不在房间内' };
+    const room = this.rooms.get(code);
+    if (!room) return { ok: false, error: '房间不存在' };
+    const e = room.engine;
+    if (e.hostId !== hostId) return { ok: false, error: '只有房主可以移出玩家' };
+    if (e.phase !== 'lobby') return { ok: false, error: '仅在大厅阶段可移出玩家' };
+    if (!targetId || targetId === hostId || !e.humans.has(targetId)) {
+      return { ok: false, error: '目标玩家不存在' };
+    }
+
+    const targetSock = room.clients.get(targetId);
+    room.clients.delete(targetId);
+    this.clientRoom.delete(targetId);
+    this.clientTokens.delete(targetId);
+    e.removeHuman(targetId);
+    if (room.clients.size === 0) room.emptySince = now;
+    if (targetSock && targetSock.readyState === 1) {
+      try {
+        targetSock.send(JSON.stringify({ type: 'room_error', code: 'kicked', error: '你已被房主移出该房间。' }));
+        targetSock.close(4009, 'kicked');
+      } catch {
+        // ignore
+      }
+    }
+    return { ok: true };
+  }
+
   handleMessage(clientId, msg, now = Date.now()) {
     const code = this.clientRoom.get(clientId);
     if (!code) return false;
     const room = this.rooms.get(code);
     if (!room) return false;
+    if (msg?.type === 'kick_human') {
+      return this.kickHuman(clientId, String(msg.targetId || ''), now).ok;
+    }
     return room.engine.handleClientMessage(clientId, msg, now);
   }
 
