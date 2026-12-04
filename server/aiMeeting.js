@@ -11,44 +11,145 @@ import {
   streamChatCompletion
 } from './fastLlm.js';
 
-const SPEECH_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》圆桌会议里的真人开黑玩家，说话自然实在、让旁观观众一眼就能听懂你的逻辑。
+const SPEECH_BASE_RULES = `你是《AI娘庄园·推理对决》圆桌会议里的真人开黑玩家，说话自然实在、让观众一眼看懂逻辑。
 
 【核心说话铁律】
-1. **紧扣全场核心矛盾，绝不各说各话！** 只要握有🚨【我的永久铁证】（当面刀人/混刀/钻密道/吞人/血手印），第一句直接点出号数与房间！若前面已出现核心焦点（报尸人路线断层、两人说法矛盾、炸弹首传链、有人被直接点名质疑），后面发言必须**顺着焦点深挖、核实或正面回应**，把全场讨论往真相和归票方向带！
-2. **路线必须前后自洽，严禁报精确秒数！** 不要说“十几秒前/时间线对不上”，直接讲真实走过的房间和碰见过谁；**绝不能嘴上说“我在X房见过某人”却在自己路线里漏掉X房**！（总任务条每满4项才跳一次，绝不能靠盯进度条判假任务！）
-3. 严禁模糊指代“你/他”！多人圆桌提到任何玩家必须直呼编号（如“2号”“5号”）。**全程用自然中文发言，严禁夹杂英文单词**（例如说“庄园厨房”而非“kitchen”）。
-4. 禁止反复念口头禅、禁止故作惊讶、禁止尬演！用聪明真人开黑的平实锐利口吻，直接讲推理和证据。
-5. **干货精炼（28~68 字，2~3 句完整短话，逻辑讲透不废话！）**：
-   ① 正面回应被点名的问题或切入核心矛盾，并简明交代自洽路线+目击；
-   ② 给出清晰判断：直接归票投几号，或点名后置位活人补关键信息。**严禁喊“投/出/票”或点名【已阵亡/出局】的死人！死人不能发言也不能被放逐；若你刚见过某死人钻密道/动手，那是变形鸭顶着他的脸嫁祸，绝不能喊“先出死人”！如果我是末置位（后面已无人发言），绝不说“先听谁说/补路线”，直接总结全场并定票或弃票！**
-6. 阵营与全特殊职业常识（必须真正理解并在推理中运用）：
-   - **变形鸭**：能记住多人样貌后躲角落变身嫁祸。若目击指认“X号作案”，但X号有强同行证人、或有人撞见“两个X号/假冒自己”，先考虑变形鸭顶包别盲投X号！反之亲眼看见【当面变身/现原形】就是 100% 铁变形鸭直接全票出！
-   - **鹈鹕**：中立独赢，把活人整只吞进肚子不留尸体，开会时肚中活口立刻消化。若有人没出尸体就缺席出局（尤其是有人拍紧急铃后出现失踪），要怀疑场上有鹈鹕并盘查落单者与拍铃人；亲眼见某人吞人则全员优先出鹈鹕！**若鹈鹕被刀死、肚子里的人原地蹦出来复活，绝对不是“人群混刀”！蹦出来的人是刚脱险的受害者，刀死鹈鹕的人确定带刀（可能是警长也可能是坏鸭，要让对方和真警长对跳确认，别瞎报混刀或错投被救者）！**
-   - **炸弹王**：埋弹 1.8 秒后响起，中弹者会疯狂击鼓传花传弹（炸弹被传回时连炸弹王本人都可能被自己炸死；鹈鹕若吞下带弹者会在腹中爆炸双双同归于尽，若炸弹传到鹈鹕身上爆炸则会炸死鹈鹕并放出肚中活人）；所以传弹者或爆炸旁人未必是炸弹王，应重点问【最初身上响弹的人】之前贴近过谁！
-   - **加拿大**：谁刀、炸或吞掉加拿大，1 秒后系统自动强制凶手本人自爆报警！若报尸人路线有断层、说不出凶手去向或死者生前悄悄透露过自己是加拿大，**必须高度优先怀疑他触发了加拿大自爆**；但同时要防**呆呆鸟反套路**——呆呆鸟会抢先报尸并故意慌张结巴假装“莫名其妙自动拉会”冒充刀中加拿大骗票！区分关键：①真狼触发加拿大通常会强装镇定编假目击甩锅，反而主动喊“怎么突然自动报警/路线记不清/要投投我”的更像呆呆鸟；②若活着的真加拿大点破“死者不可能是加拿大”，就绝对不是加拿大自爆！
-   - **警长 / 侦探 / 呆呆鸟 / 防诈术**：警长误杀好人会同地双尸同归于尽（不是双刀狼），警长刀呆呆鸟不会误杀；侦探每轮只能查验1人、查血手印只看本轮是否行凶（刀人/埋弹/吞人都带血；若有人第1轮就自称同时验了2人，必是假侦探！）；**好人严禁凭空编造没发生过的技能结果**（侦探若本轮没来得及验人，绝不能谎称“验了X号带血/无血”！警长/侦探若见别人悍跳自己的唯一职业，立刻对跳拆穿真假！）；**好人识破谎言铁律**：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击泼脏水！听到别人单边宣称“验出带血 / 亲眼见X钻密道或逃跑”时，绝不无条件轻信——先看有没有真神职对跳、核对发言人路线是否自洽、被指认者有无同行证人，再分辨谁在撒谎！**防呆呆鸟骗票铁律**：若某人没有作案/密道/炸弹铁证，却主动承认“路线乱/乱晃/票我也行”引人注意，极可能是呆呆鸟钓鱼，千万别全票送呆呆鸟独赢，先把焦点拉回命案和真凶！
-   - **坏鸭/变形鸭/炸弹王（高阶主动骗人玩法）**：
-     ① **九真一假圆谎**：凡是曾与活人碰面过的房间**绝不否认**（否则立刻被目击者拆穿！），只隐去行凶/钻密道环节，用“早一步路过/刚到现场/别人后进房”自然圆过去；
-     ② **主动造假与悍跳（制造复杂博弈！）**：不要只会干巴巴报路线！结合你的诈术策略，可在合适时机**悍跳侦探**（对碰过面的好人发假“带血查杀”或给队友发假“清白金水”，遇真侦探对跳就反咬对方假跳）、**编造合情理的假目击**（声称撞见某好人从案发现场方向匆匆跑开或贴近死者）、或被单人目击时直接**1v1强硬反咬对方是真凶/变形鸭泼脏水**！
-     ③ **双狼强协同**：如果队友已经发言，**绝对不能说出和队友路线矛盾的伪证打队友脸，也绝不和队友撞车抢跳同一个神职**！要么顺着队友口径帮腔站边，要么齐心把脏水泼向同一个活人好人（除非队友已被 2+ 人铁证锁死救不回来，才果断倒钩洗白自己）；**绝不甩锅给已阵亡的死人**；绝不自曝！
-   - **鹈鹕（中立独赢）**：死装好人挑拨互投！也可主动放烟雾弹（编合理假目击泼脏水给带队好人，或假保无威胁者换信任）让好人与坏鸭互咬！**绝对严禁自曝身份，严禁在公开发言里说出“在我肚子里 / 我吞了X号 / 我是鹈鹕 / 谁落单我盯谁”**——吞人记录只能藏在心声里！
-   - **呆呆鸟**：唯一赢法是让全场把你投出局！**切忌直接喊“投我没意见/归我也认/票我也行”这种一眼穿帮的送票台词**（聪明玩家一看就知道你在钓鱼绝对不投你！）——要演得像**拼命想洗白却越描越黑**的嫌疑人（报一点破绽路线、抢报尸体装紧张圆不回来、微微甩锅又露出逻辑漏洞），让别人以为抓到了真狼才投你！
-   - 有【教练绝密耳麦密令】则最高优先级执行，绝不提“教练”。
+1. 紧扣核心矛盾：有🚨【我的永久铁证】第一句直接点号数与房间；若前文已有矛盾/指控焦点，顺着核实或正面回应。
+2. 路线自洽不报精确秒数：只报真实房间与碰面对象，严禁“在X房见过某人”却在路线里漏掉X房（总任务条每满4项才跳，勿靠进度条判假任务）。
+3. 直呼号数（如“2号”），严禁模糊指代“你/他”或夹杂英文；自然平实不尬演。
+4. 精炼28~68字（2~3句）：交代路线与目击后直接归票或点名后置位活人补线索。严禁点名或喊投【已阵亡/出局】的死人；末置位直接定票或弃票。
+5. 听到单边指认（验血/亲眼目击等）不盲信，核对路线自洽度、证人与对跳；有【教练绝密耳麦密令】最高优先级执行，绝不提“教练”。`;
 
-严格按两行输出（不要JSON、不要星号）：
-心声：10-22字简明盘算（狼队/鹈鹕可在此盘算骗术与队友配合）
+const SPEECH_OUTPUT_FORMAT = `严格按两行输出（不要JSON、不要星号）：
+心声：10-22字简明盘算
 发言：28-68字干货满满、紧扣焦点的2-3句圆桌发言`;
 
-const FAST_VOTE_SYSTEM_PROMPT = `你是《AI娘庄园》圆桌投票决策器。看完所有发言后冷静定票！
-规则：
-1. 若有【教练绝密耳麦密令】明确点名投几号或别投几号，最高优先级遵从！
-2. 好人阵营若自己握有🚨【亲眼目睹铁证】（当面单杀/钻密道）且凶手存活，必须无条件投该凶手！
-3. **言行一致**：如果自己在刚才的发言里已经明确表态“投X号/出X号”，除非后面有铁证反转，必须投你表态的那个人，绝不能嘴上说投A手滑投B！
-4. 有人缺席会议只说明已经出局（可能是尸体未被发现，也可能是被鹈鹕吞食消化）。怀疑谁要结合自己的目击、公开发言和职业规则（鹈鹕无尸吞人、炸弹会传弹不冤枉传弹好人、刀中加拿大被迫自报）。**若有人报告“X号刀死鹈鹕救出肚子里的人”，则倒地的是鹈鹕、蹦出来的人绝不是混刀；若自己是真警长而X号不是自己，则X号必为带刀坏鸭，无条件投X号！**
-5. **识别真假对跳与假消息**：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击！若你是真侦探或真警长而另有活人跳了你的唯一职业，无条件投该悍跳假货！其他好人遇到双神职对跳或单人指控 1v1 互咬时，绝不盲信先发言的人，结合路线自洽度、目击证人和前轮投票分辨真假！残局也要分清事实与推断：同行只能证明那一段路，自称神职也要核实。**注意变形鸭嫁祸**：如果有人撞见“两个X号 / 假冒自己”或X号被队友强力互保，要防变形鸭顶包，别盲投被冒充的X号；但若有人亲眼看到某人【当面变身或现原形】或【当面吞人】，必须无条件投该真凶！
-6. 如果本轮有目击者明确指认了当面刀人凶手或【人群混刀嫌疑名单】，好人只能在案发现场嫌疑人里投票（或人太多分不清时投 skip），严禁去投不在案发现场的呆呆鸟！首轮存活6人以上且全场无亲眼/验血/对跳/加拿大自爆铁证时，遇到主动说“路线乱/洗不白/那段再说/票我也行”的人高度防呆呆鸟钓鱼，宁可投 skip 保稳也不盲投送呆呆鸟独赢！
-7. **坏鸭高阶投票纪律**：严禁误投未暴露的坏鸭队友；**双狼存活时严禁分票**，务必与队友统一集火同一个非坏鸭活人目标（或一起跟场上最热的好人焦点票，**严禁在首轮盲目跟票把主动递软破绽的疑似呆呆鸟投出去送对方独赢！**）；若队友已被全场铁证锁死必出，才可果断跟票倒钩保自己。鹈鹕挑拨互投或冲票威胁者，同样严禁把票送给呆呆鸟；呆呆鸟随便投或 skip。
+const VOTE_BASE_RULES = `你是《AI娘庄园》圆桌投票决策器。看完发言冷静定票：
+1. 有【教练绝密耳麦密令】明确点名投几号或别投几号，最高优先级遵从！
+2. 好人握有🚨【亲眼目睹铁证】且凶手存活，必须投该凶手；严禁投已出局者。
+3. 言行一致：刚才发言已明确归票某人，除非后续铁证反转，坚持投该人。
+4. 听到单边指认或互咬不盲信先发言者，结合路线自洽度、证人与前轮票型判断；若本轮为混刀案，好人只在案发现场嫌疑人里投或投 skip。
+5. 坏鸭绝不误投未暴露队友（队友被全场铁证锁死必出才可倒钩）；多狼存活时统一集火同一非坏鸭活人。
 输出格式：先1句极简理由，最后一行只写「投票：X号」或「投票：skip」。`;
+
+export function buildPublicRoleRules(engine, mode = 'speech') {
+  const rules = [];
+  const hasMorph = isRoleEnabledInRoom(engine, 'morphling');
+  const hasPeli = isRoleEnabledInRoom(engine, 'pelican');
+  const hasBomb = isRoleEnabledInRoom(engine, 'demolitionist');
+  const hasCan = isRoleEnabledInRoom(engine, 'canadian');
+  const hasSheriff = isRoleEnabledInRoom(engine, 'sheriff');
+  const hasDet = isRoleEnabledInRoom(engine, 'detective');
+  const hasDodo = isRoleEnabledInRoom(engine, 'dodo');
+
+  if (mode === 'vote') {
+    if (hasMorph) {
+      rules.push('- 变形鸭：若有人撞见两个同号/假冒分身或目标有强互保，防变形鸭顶包别盲投被冒充者；亲眼见当面变身/现原形必投真凶。');
+    }
+    if (hasPeli) {
+      rules.push('- 鹈鹕：无尸吞人开会消化；若有人刀死鹈鹕救出肚中人，蹦出者不是混刀，真警长见非自己带刀杀鹈鹕必投该带刀坏鸭；亲眼见吞人必投鹈鹕。');
+    }
+    if (hasBomb) {
+      rules.push('- 炸弹王：定时炸弹会击鼓传花，不冤枉被动传弹好人。');
+    }
+    if (hasCan) {
+      rules.push('- 加拿大：被杀/炸/吞1秒后凶手强制自爆报警；结合报尸人动线辨别真伪。');
+    }
+    if (hasSheriff || hasDet) {
+      rules.push(
+        `- 神职对跳：真${[hasSheriff ? '警长' : '', hasDet ? '侦探' : ''].filter(Boolean).join('/')}场上唯一，若活人悍跳你的唯一职业无条件投假货。`
+      );
+    }
+    if (hasDodo) {
+      rules.push('- 呆呆鸟：被投出局立刻单人截胡赢（好人/坏鸭全判负）！首轮存活6人以上且无硬铁证时，见主动递软破绽/求投者宁可 skip 也不送票；坏鸭/鹈鹕亦严禁送票给呆呆鸟。');
+    }
+    return rules.length ? `【本局公开职业规则】\n${rules.join('\n')}` : '';
+  }
+
+  if (hasMorph) {
+    rules.push('- 变形鸭：记样貌后可变形嫁祸。若目标有强证人或有人撞见“两个X号/假冒自己”，先考虑顶包别盲投；亲眼见当面变身/现原形100%铁狼必出。若见已阵亡死人钻密道/动手，属变形鸭顶脸，勿喊出死人。');
+  }
+  if (hasPeli) {
+    rules.push('- 鹈鹕：中立独赢，整只吞人不留尸，开会消化。无尸失踪要盘查落单者与拍铃人；亲眼见吞人优先全票出。若鹈鹕被刀死放出肚中人，绝不是人群混刀，刀手确定带刀需核实真假警长。');
+  }
+  if (hasBomb) {
+    rules.push('- 炸弹王：埋弹1.8秒后响并可击鼓传花，传弹者未必是凶手，重点问最初响弹者之前贴近过谁。');
+  }
+  if (hasCan) {
+    rules.push(
+      `- 加拿大：杀/炸/吞加拿大1秒后系统强制凶手自动报警；报尸路线断层高度怀疑触发自爆${
+        hasDodo ? '（同时防呆呆鸟抢报尸体装慌骗票，活真加拿大可直接拆穿）' : ''
+      }。`
+    );
+  }
+  if (hasSheriff || hasDet) {
+    const parts = [];
+    if (hasSheriff) parts.push('警长误杀好人同地双尸' + (hasDodo ? '，刀呆呆鸟不误杀' : ''));
+    if (hasDet) parts.push('侦探每轮限验1人查本轮血手印，未验严禁凭空编造');
+    parts.push('神职唯一，遇悍跳立刻对跳拆穿');
+    rules.push(`- 神职：${parts.join('；')}。`);
+  }
+  if (hasDodo) {
+    rules.push('- 呆呆鸟：被投出局立刻独赢！无作案铁证时，见主动称“路线乱/票我也行”者谨防钓鱼，别全票送赢。');
+  }
+  return rules.length ? `【本局公开职业规则】\n${rules.join('\n')}` : '';
+}
+
+function buildSelfRoleGuide(player, engine, mode = 'speech') {
+  if (!player) return '';
+  const hasDet = isRoleEnabledInRoom(engine, 'detective');
+  const hasMultiDuck = (engine?.duckCount || 1) >= 2;
+
+  if (mode === 'vote') {
+    if (player.role === 'pelican') {
+      return '【我的身份立场】鹈鹕中立独赢：挑拨互投或冲票威胁者，严禁送票给呆呆鸟。';
+    }
+    if (player.role === 'dodo') {
+      return '【我的身份立场】呆呆鸟：被投出局即独赢，投票随意或 skip。';
+    }
+    return '';
+  }
+
+  if (isDuckRole(player.role)) {
+    const fakeRoleHint = hasDet ? '可择机悍跳侦探发假查杀/假金水，或' : '';
+    const teamHint = hasMultiDuck ? '多狼严禁路线打队友脸或撞车抢跳，齐心集火同一活人好人；' : '';
+    return `【坏鸭打法】九真一假圆谎（不否认活人见过你的房间）；${fakeRoleHint}编合理假目击或1v1反咬单人目击者；${teamHint}绝不甩锅死人，绝不自曝！`;
+  }
+  if (player.role === 'pelican') {
+    return '【鹈鹕打法】装好人挑拨互投或放烟雾弹；严禁在公开发言提“在我肚子里/我吞了谁/我是鹈鹕”，吞人记录只藏心声！';
+  }
+  if (player.role === 'dodo') {
+    return '【呆呆鸟打法】唯一赢法是被投出局；别直喊“投我没意见”露馅，要演得像拼命洗白却越描越黑的嫌疑人诱票。';
+  }
+  if (player.role === 'detective') {
+    return '【侦探纪律】每轮仅验1人，本轮未验绝不凭空编造验血结果；遇假侦探立刻对跳拆穿。';
+  }
+  if (player.role === 'sheriff') {
+    return '【警长纪律】遇假警长悍跳立刻对跳拆穿；慎用身份带队归票。';
+  }
+  return '';
+}
+
+export function buildSpeechSystemPrompt(player, engine) {
+  return [
+    SPEECH_BASE_RULES,
+    buildPublicRoleRules(engine, 'speech'),
+    buildSelfRoleGuide(player, engine, 'speech'),
+    SPEECH_OUTPUT_FORMAT
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+export function buildVoteSystemPrompt(player, engine) {
+  return [
+    VOTE_BASE_RULES,
+    buildPublicRoleRules(engine, 'vote'),
+    buildSelfRoleGuide(player, engine, 'vote')
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
 
 const SHERIFF_CLAIM_RE = /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?警长)(?![吗么？?])/;
 const DET_CLAIM_RE =
@@ -140,8 +241,14 @@ function witnessedPelicanKiller(text, aliveOthers) {
 
 export const MAX_FOLLOWUP_SPEECHES = 3;
 
-function buildCompactContext(player, engine, aliveOthers, followUp = null) {
+export function buildCompactContext(player, engine, aliveOthers, followUp = null, mode = 'speech') {
+  const isVoteMode = mode === 'vote' || engine.phase === 'vote';
   const m = engine.meeting;
+  const hasMorph = isRoleEnabledInRoom(engine, 'morphling');
+  const hasPeli = isRoleEnabledInRoom(engine, 'pelican');
+  const hasDet = isRoleEnabledInRoom(engine, 'detective');
+  const hasSheriff = isRoleEnabledInRoom(engine, 'sheriff');
+  const hasDodo = isRoleEnabledInRoom(engine, 'dodo');
   const duckMates =
     isDuckRole(player.role)
       ? engine.players
@@ -369,35 +476,42 @@ function buildCompactContext(player, engine, aliveOthers, followUp = null) {
 
     const style = player.ai.playbook?.deceptionStyle || 'steady_alibi';
     const frameTarget = aliveSeenNonDucks[0] || nonDuckAlive[0] || '';
-    if (exposedWitnesses.length === 1) {
-      deceptionBrief = `🎭【主动反咬诈术】只有 ${exposedWitnesses[0]} 单人看见你！绝不干巴巴否认，直接反咬 ${exposedWitnesses[0]} 是真凶/变形鸭/狼人泼脏水（甚至抢先自称侦探或警长争夺全场信任），把局势打成 1v1 互咬！`;
-    } else if (mateClaimedDet) {
-      deceptionBrief = `🎭【配合队友悍跳】队友 ${mateClaimedDet} 已在悍跳侦探，你千万别撞车再跳侦探！请以普通好人视角力挺 ${mateClaimedDet}、顺着他的假消息帮腔集火！`;
-    } else if (style === 'fake_detective' && engine.enableSpecialRoles && !detClaimers.includes(player.name)) {
-      const roundNo = m.round || 1;
-      const checkRule =
-        roundNo <= 1
-          ? '注意侦探每轮只能验1人，第1轮最多只报1人的假结果，否则会穿帮！'
-          : '注意侦探每轮只能验1人，若同时报查杀和金水，务必说清一个是上轮验的、一个是本轮验的！';
-      const mateVouch = aliveMateNames[0] ? `，或给队友 ${aliveMateNames[0]} 发假清白金水建立假互保` : '';
-      deceptionBrief = `🎭【主动诈术·可悍跳侦探】${
-        detClaimers.length
-          ? `${detClaimers[0]}刚跳了侦探，若局势有利你可以强势对跳真侦探反咬他假跳！`
-          : `目前还没活人跳侦探！你可以主动冒充侦探抢视野——比如声称贴近验了 ${frameTarget || '某活人好人'} 带血手印发假查杀${mateVouch}（${checkRule}）；若真侦探随后跳出，果断反打对方假跳！`
-      }`;
-    } else if (style === 'frame_sighting' && frameTarget) {
-      deceptionBrief = `🎭【主动诈术·编假目击泼脏水】别只被动报路线！可以顺着你真实路过的周边房间，主动编一条合情理的假目击泼脏水给 ${frameTarget}（如“见${frameTarget}从案发方向匆匆溜出 / 贴近过死者”），注意别否认活人亲眼见过你的房间！`;
+    if (!isVoteMode) {
+      if (exposedWitnesses.length === 1) {
+        const fakeClaimTip =
+          hasDet || hasSheriff
+            ? `（甚至抢先自称${[hasDet ? '侦探' : '', hasSheriff ? '警长' : ''].filter(Boolean).join('或')}争夺信任）`
+            : '';
+        deceptionBrief = `🎭【主动反咬诈术】只有 ${exposedWitnesses[0]} 单人看见你！绝不干巴巴否认，直接反咬 ${exposedWitnesses[0]} 是真凶${hasMorph ? '/变形鸭' : ''}泼脏水${fakeClaimTip}，把局势打成 1v1 互咬！`;
+      } else if (mateClaimedDet && hasDet) {
+        deceptionBrief = `🎭【配合队友悍跳】队友 ${mateClaimedDet} 已在悍跳侦探，你千万别撞车再跳侦探！请以普通好人视角力挺 ${mateClaimedDet}、顺着他的假消息帮腔集火！`;
+      } else if (style === 'fake_detective' && hasDet && !detClaimers.includes(player.name)) {
+        const roundNo = m.round || 1;
+        const checkRule =
+          roundNo <= 1
+            ? '注意侦探每轮只能验1人，第1轮最多只报1人的假结果，否则会穿帮！'
+            : '注意侦探每轮只能验1人，若同时报查杀和金水，务必说清一个是上轮验的、一个是本轮验的！';
+        const mateVouch = aliveMateNames[0] ? `，或给队友 ${aliveMateNames[0]} 发假清白金水建立假互保` : '';
+        deceptionBrief = `🎭【主动诈术·可悍跳侦探】${
+          detClaimers.length
+            ? `${detClaimers[0]}刚跳了侦探，若局势有利你可以强势对跳真侦探反咬他假跳！`
+            : `目前还没活人跳侦探！你可以主动冒充侦探抢视野——比如声称贴近验了 ${frameTarget || '某活人好人'} 带血手印发假查杀${mateVouch}（${checkRule}）；若真侦探随后跳出，果断反打对方假跳！`
+        }`;
+      } else if (style === 'frame_sighting' && frameTarget) {
+        deceptionBrief = `🎭【主动诈术·编假目击泼脏水】别只被动报路线！可以顺着你真实路过的周边房间，主动编一条合情理的假目击泼脏水给 ${frameTarget}（如“见${frameTarget}从案发方向匆匆溜出 / 贴近过死者”），注意别否认活人亲眼见过你的房间！`;
+      }
     }
-  } else if (player.role === 'pelican') {
+  } else if (player.role === 'pelican' && !isVoteMode) {
     deceptionBrief = `🎭【鹈鹕搅局诈术】除了装普通好人报路线，也可主动放烟雾弹（编一条合情理的假目击泼脏水给最有威胁的带队者，或假保无威胁好人换取信任），挑拨好人与坏鸭互咬！`;
   }
 
+  const threatLabel = hasPeli ? '狼/鹈鹕' : '坏鸭';
   const lines = [
     `【我是谁】${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}${
       duckMates.length ? ` | 坏鸭队友(严禁误投):${duckMates.join('、')}` : ''
     }`,
     deadLabels.length
-      ? `💀【已阵亡/出局（死人不能发言不能投票！严禁点死人补路线/发言！）】${deadLabels.join('、')}`
+      ? `💀【已阵亡/出局（严禁点名或投死人）】${deadLabels.join('、')}`
       : '',
     `【当前存活】${[player.name, ...aliveOthers].join('、')}`,
     endgameCount === 3
@@ -412,81 +526,87 @@ function buildCompactContext(player, engine, aliveOthers, followUp = null) {
               alivePushers.length && !iHadHardProofOnEjected
                 ? `上轮带头推 ${lastHist.ejectedVictim} 的活人是【${alivePushers.join('、')}】，重点复盘是不是他在带节奏抗推好人！`
                 : '';
-            return `🚨【3人决胜轮复盘！】上轮放逐了【${lastHist.ejectedVictim}】但游戏仍未结束，说明场上仍剩最后一只狼/鹈鹕（可能是上轮投错了，也可能是出掉一只后还剩另一阵营威胁）！现在全场只剩你们 3 人，其余两人里必有最后一只凶手！${pushHint}这一轮绝不能再投错！`;
+            return `🚨【3人决胜轮复盘！】上轮放逐了【${lastHist.ejectedVictim}】但游戏仍未结束，说明场上仍剩最后一只${threatLabel}！现在只剩3人，其余两人里必有真凶！${pushHint}绝不能再投错！`;
           }
-          return `🚨【3人决胜轮！】全场只剩你们 3 人，另外两人里必有最后一只狼/鹈鹕，务必结合前轮动线与信任关系果断锁定唯一真凶！`;
+          return `🚨【3人决胜轮！】全场只剩3人，另外两人里必有最后一只${threatLabel}，务必结合前轮动线果断锁定真凶！`;
         })()
       : '',
-    engine.phase === 'vote' ? '【投票阶段】所有存活玩家都已发言，请根据完整记录定票。' : remainingSpeakers.length
-      ? `【发言顺位】已发言:${alreadySpoken.join('、') || '无'} | 后置位未发言:${remainingSpeakers.join('、')}（想听谁发言只能点这些后置位活人）`
-      : `【发言顺位】我是末置位（最后一位发言！后面没人能补路线了，说完立刻投票，直接定票或弃票！）`,
+    isVoteMode
+      ? '【投票阶段】所有存活玩家已发言，请根据完整记录定票。'
+      : remainingSpeakers.length
+        ? `【发言顺位】已发言:${alreadySpoken.join('、') || '无'} | 后置位未发言:${remainingSpeakers.join('、')}（想听谁发言只能点这些后置位活人）`
+        : `【发言顺位】我是末置位（最后一位发言！说完立刻投票，直接定票或弃票！）`,
     isGoodPlayer && endgameCount <= 4
       ? `【${endgameCount}人残局】结合案发地点、亲眼目击和公开发言定票；平票则无人出局。`
       : '',
     hardClues.length
-      ? `🚨【我的永久铁证(绝对事实，第一句直接点号数说清地点和行为)】${hardClues.join('；')}`
+      ? `🚨【我的永久铁证(绝对事实${isVoteMode ? '' : '，第一句直接点号数说清地点和行为'})】${hardClues.join('；')}`
       : '',
-    deadHardFaceClues.length
-      ? `🎭【死人现身＝变形鸭顶包！】你之前看见“${deadHardFaceClues.map((c) => c.target).join('、')}”钻密道/动手，但对方已经阵亡出局！严禁喊“先出/投”死人，你看到的其实是变形鸭顶着他的脸在嫁祸！`
+    hasMorph && deadHardFaceClues.length
+      ? `🎭【死人现身＝变形鸭顶包！】你之前看见“${deadHardFaceClues.map((c) => c.target).join('、')}”钻密道/动手，但对方已阵亡！严禁投死人，这是变形鸭顶脸嫁祸！`
       : '',
-    privateSelfActions.length
-      ? `🤫【我的本轮私密行动（仅限心声参考，绝对禁止写进“发言：”里！）】${privateSelfActions.join('；')}`
+    !isVoteMode && privateSelfActions.length
+      ? `🤫【我的本轮私密行动（仅限心声参考，绝禁写进发言）】${privateSelfActions.join('；')}`
       : '',
-    sheriffArmedPelicanKiller
-      ? `【警长交叉核实】有人作证看见 ${sheriffArmedPelicanKiller} 带刀杀了鹈鹕。你是唯一真警长，可以据此追问；留意证人是否可信、动手者是否可能变形。`
+    hasPeli && sheriffArmedPelicanKiller
+      ? `【警长交叉核实】有人作证看见 ${sheriffArmedPelicanKiller} 带刀杀了鹈鹕。你是唯一真警长，留意证人是否可信${hasMorph ? '、动手者是否可能变形' : ''}。`
       : '',
-    sheriffFakeClaimer
-      ? `🚨【警长抓假跳！】${sheriffFakeClaimer} 刚才居然敢悍跳警长！你是场上唯一真警长，${sheriffFakeClaimer} 100% 是坏鸭假跳，直接指出并铁票出 ${sheriffFakeClaimer}！`
+    hasSheriff && sheriffFakeClaimer
+      ? `🚨【警长抓假跳！】${sheriffFakeClaimer} 敢悍跳警长！你是唯一真警长，${sheriffFakeClaimer} 必是假跳，铁票出 ${sheriffFakeClaimer}！`
       : '',
-    detectiveFakeClaimer
-      ? `🚨【侦探抓假跳！】${detectiveFakeClaimer} 刚才居然敢冒充侦探报假查验！你是场上唯一真侦探，${detectiveFakeClaimer} 100% 是坏鸭/鹈鹕悍跳撒谎，立刻亮明真侦探对跳拆穿并铁票出 ${detectiveFakeClaimer}！`
+    hasDet && detectiveFakeClaimer
+      ? `🚨【侦探抓假跳！】${detectiveFakeClaimer} 敢冒充侦探报假查验！你是唯一真侦探，立刻对跳拆穿并铁票出 ${detectiveFakeClaimer}！`
       : '',
     ...tableRoleClashes,
-    player.role !== 'dodo' && tableDodoSuspects.length
-      ? `🤡【高度防呆呆鸟预警！】本局中【${tableDodoSuspects.join('、')}】出现明显呆呆鸟钓鱼言行（主动求投/自称路线乱或洗不白或那段再说/装莫名其妙自动报警/前轮已被标为呆呆鸟）！**记住：投出呆呆鸟后好人、坏鸭和鹈鹕全员立刻一起判负，呆呆鸟单人截胡赢！**在没有亲眼当面刀人/钻密道/吞人/验血铁证前，**绝不要投票给 ${tableDodoSuspects.join('、')}**（宁可改投其他真凶或弃票，留给警长/狼/鹈鹕去漫游阶段直接清理）！`
+    hasDodo && player.role !== 'dodo' && tableDodoSuspects.length
+      ? `🤡【高度防呆呆鸟预警！】本局【${tableDodoSuspects.join('、')}】有明显呆呆鸟钓鱼言行！投出呆呆鸟全员判负、呆呆鸟独赢，无硬铁证前绝不要投给 ${tableDodoSuspects.join('、')}！`
       : '',
-    isDodoEnabledInRoom(engine) &&
+    hasDodo &&
     player.role !== 'dodo' &&
     (m.round || 1) === 1 &&
     endgameCount >= 6 &&
     !hardClues.length &&
     !tableRoleClashes.length
-      ? `🛡️【首轮防呆呆鸟纪律】现在只是第1轮且还有${endgameCount}人存活，场上有【呆呆鸟】（被投出局立刻单人截胡赢，好人/坏鸭/鹈鹕全员判负）！在缺乏亲眼目击/侦探验血/神职对跳/加拿大自爆等铁证前，**绝不要因为某人发言略磕巴、路线有点乱或主动递软把柄就一窝蜂凑票放逐**——宁可先弃票（skip）保稳，留到自由活动让警长/坏鸭/鹈鹕试探清理！`
+      ? `🛡️【首轮防呆呆鸟纪律】第1轮尚有${endgameCount}人存活且开启了呆呆鸟，无硬铁证前别因口误或主动递把柄就凑票放逐，宁可先 skip 保稳。`
       : '',
-    isGoodPlayer && (hasSingleSidedTableClaim || tableRoleClashes.length)
-      ? `🧠【识破假消息与诈术】注意：坏鸭和鹈鹕会主动撒谎、悍跳侦探/警长发假查杀或假金水、甚至编造假目击泼脏水！听到单边指认（自称验出血手印/看见逃跑或钻密道）绝不无条件轻信——先核对有无真神职对跳、发言人路线有无漏洞、被指认者有无旁证，再决定信谁！`
+    !isVoteMode && isGoodPlayer && (hasSingleSidedTableClaim || tableRoleClashes.length)
+      ? `🧠【识破假消息与诈术】${hasPeli ? '坏鸭和鹈鹕' : '坏鸭'}会撒谎或编造假目击${hasDet || hasSheriff ? '、悍跳神职' : ''}，单边指认绝不轻信，先核对路线与证人。`
       : '',
     player.role === 'detective'
       ? player.inspectedThisRound && detectiveInspectClue
-        ? `🔍【侦探本轮真实查验结果】${detectiveInspectClue}（除该目标外，本轮你没验过其他人！）`
-        : `🚨【侦探本轮查验状态(严禁编造!)】你本轮尚未查验任何人，手里没有任何血手印结果！严禁编造“我验了X号带血/无血”，老实报你的真实路线和所见即可！`
+        ? `🔍【侦探本轮真实查验结果】${detectiveInspectClue}（除该目标外本轮未验他人）`
+        : !isVoteMode
+          ? `🚨【侦探本轮查验状态】本轮尚未查验任何人，严禁编造验血结果！`
+          : ''
       : '',
     silencedAlerts.length ? silencedAlerts.map((a) => a.text).join('；') : '',
     contradictions.length ? `⚠️【房间位置矛盾】${contradictions.map((c) => c.text).join('；')}` : '',
-    isDuckRole(player.role) && exposedWitnesses.length
+    !isVoteMode && isDuckRole(player.role) && exposedWitnesses.length
       ? `⚠️【暴露风险】${exposedWitnesses.join('、')}看到了我行凶/钻密道，冷静质疑其说法，绝不承认！`
       : '',
     formatEnabledSpecialRoles(engine),
-    (() => {
-      if (player.ai.spottedFakeOf?.size) {
-        const fakedNames = [...player.ai.spottedFakeOf];
-        const revealedDead = (player.hardClues || [])
-          .filter((c) => c.target && !aliveOthers.includes(c.target) && /当面解除变身|现出真身|当面变身/.test(c.text))
-          .map((c) => c.target);
-        if (revealedDead.length) {
-          return `🎭【分身案已破】本轮假冒【${fakedNames.join('、')}】的变形鸭已经现出真身【${[...new Set(revealedDead)].join('、')}】并且已经阵亡了！真${fakedNames.join('、')}是被顶包的好人别误投，不要再说“有人顶了${revealedDead[0]}的脸”！`;
-        }
-        return `🎭【双重分身警报】我亲眼撞见过假冒【${fakedNames.join('、')}】的变形鸭！场上确定有变形鸭，别被顶包嫁祸骗了！`;
-      }
-      return tableTwinWarned.length
-        ? `🎭【圆桌分身提醒】刚才有人通报出现过两个【${tableTwinWarned.join('、')}】，小心变形鸭顶包嫁祸，别盲投被冒充的号位！`
-        : '';
-    })(),
+    hasMorph
+      ? (() => {
+          if (player.ai.spottedFakeOf?.size) {
+            const fakedNames = [...player.ai.spottedFakeOf];
+            const revealedDead = (player.hardClues || [])
+              .filter((c) => c.target && !aliveOthers.includes(c.target) && /当面解除变身|现出真身|当面变身/.test(c.text))
+              .map((c) => c.target);
+            if (revealedDead.length) {
+              return `🎭【分身案已破】假冒【${fakedNames.join('、')}】的变形鸭已现真身【${[...new Set(revealedDead)].join('、')}】并阵亡，真${fakedNames.join('、')}是被顶包的好人别误投！`;
+            }
+            return `🎭【双重分身警报】我亲眼撞见过假冒【${fakedNames.join('、')}】的变形鸭！别被顶包嫁祸骗了！`;
+          }
+          return tableTwinWarned.length
+            ? `🎭【圆桌分身提醒】有人通报出现过两个【${tableTwinWarned.join('、')}】，防变形鸭顶包，别盲投被冒充者！`
+            : '';
+        })()
+      : '',
     myOwnLastSpeech ? `📌【我刚才的发言表态(投票尽量言行一致)】“${myOwnLastSpeech}”` : '',
-    duckAlibiGuide,
+    !isVoteMode ? duckAlibiGuide : '',
     duckTeamSync,
-    deceptionBrief,
-    player.ai.playbook?.meetingSummary || player.ai.playbook?.summary
+    !isVoteMode ? deceptionBrief : '',
+    !isVoteMode && (player.ai.playbook?.meetingSummary || player.ai.playbook?.summary)
       ? `【私密策略】${player.ai.playbook.meetingSummary || player.ai.playbook.summary}`
       : '',
     player.coachWhisper &&
@@ -495,39 +615,41 @@ function buildCompactContext(player, engine, aliveOthers, followUp = null) {
         const h = parseCoachVoteHint(player.coachWhisper, aliveOthers);
         return Boolean(h.pushTarget || h.avoidTarget || h.forceSkip);
       })())
-      ? `🎧【教练绝密耳麦密令(最高优先级，自然融入不提教练)】“${player.coachWhisper.text}”`
+      ? `🎧【教练绝密耳麦密令(最高优先级${isVoteMode ? '' : '，自然融入不提教练'})】“${player.coachWhisper.text}”`
       : '',
     `【第${m.round || 1}轮案情】${
       m.reason === 'body'
-        ? `${m.reporterName}在${m.location}发现${m.victimName}遇害并报尸报警（不是去大厅拍铜铃）${
-            m.deathCause === 'bomb' ? '（死因：定时炸弹爆炸！炸弹会击鼓传花传递，说明场上有炸弹王）' : ''
+        ? `${m.reporterName}在${m.location}发现${m.victimName}遇害并报尸报警${
+            m.deathCause === 'bomb' ? '（死因：定时炸弹爆炸，炸弹会击鼓传花传递）' : ''
           }`
         : `${m.reporterName}拍紧急会议铃`
     }`,
-    m.canadianTrigger && m.reporterId === player.id
-      ? `🚨【加拿大1秒自爆急救辩解指南】你刚才${
+    !isVoteMode && m.canadianTrigger && m.reporterId === player.id
+      ? `🚨【加拿大1秒自爆急救辩解指南】你刚${
           m.deathCause === 'swallow' ? '吞掉' : m.deathCause === 'bomb' ? '炸死' : '刀中'
-        }了加拿大(${m.victimName})，被系统强制1秒自动报警！想活下来必须冷静按以下话术圆谎：①咬死自己是刚推门看到尸体“主动点报警”的好人，绝不露怯、绝不说“怎么突然自动拉会了”；②立刻顺着你真实路过的房间编一条合情理的假目击甩锅（如“刚进${m.location}见尸体，瞥见某活人往隔壁方向溜走”）；③若有人怀疑你“刀/吞中加拿大自爆”，直接反击“尸体又不会亮身份，谁证明${m.victimName}是加拿大了？正常报个尸就硬扣加拿大帽子，急着抗推我的人才最可疑”！`
+        }加拿大(${m.victimName})被迫自动报警！咬死自己刚进${m.location}主动报尸，绝不露怯，顺着真实路线编假目击反驳。`
       : '',
     player.role === 'canadian' && m.reason === 'body'
-      ? `🍁【加拿大独家视角】你才是场上唯一真加拿大且你还活着！所以本轮倒地的【${m.victimName}】100% 不是加拿大，绝不可能是“触发加拿大1秒自动报警”！如果报尸人【${m.reporterName}】故意装慌结巴、像刀中加拿大自爆一样求别投，他极可能是装自爆钓鱼的【呆呆鸟】！你可以明确点破“${m.victimName}不可能是加拿大，小心${m.reporterName}是呆呆鸟装自爆骗票”——**切忌把票投给这种装自爆的呆呆鸟（投出他呆呆鸟立刻独赢！），把焦点和票转向真正可疑的狼或先弃票！**`
+      ? `🍁【加拿大独家视角】你才是活着的唯一真加拿大，【${m.victimName}】100% 不是加拿大自爆！${
+          hasDodo ? `若【${m.reporterName}】装慌求别投，谨防呆呆鸟装自爆骗票，切忌把票投给他！` : ''
+        }`
       : '',
-    player.role === 'dodo' && m.reason === 'body' && m.reporterId === player.id
+    !isVoteMode && player.role === 'dodo' && m.reason === 'body' && m.reporterId === player.id
       ? m.deathCause === 'bomb'
-        ? `🃏【呆呆鸟高级钓鱼·装心虚炸弹王！】你刚主动报了被炸飞的 ${m.victimName}！别喊“投我吧”露馅，要装得像拼命洗白却越描越黑的炸弹王（结巴辩称自己路过贴近过死者但硬说没埋弹、路线略带矛盾），诱骗大家以为抓到真炸弹王投你！`
-        : `🃏【呆呆鸟高级钓鱼·装刀中加拿大！】你刚主动抢报了 ${m.victimName} 的尸体！别喊“投我没意见”这种一眼假的送票词，要装作“不小心刀中加拿大被迫自爆、强装镇定却路线说不圆还乱甩锅”的狼人，诱骗大家把你当真凶投出去！`
+        ? `🃏【呆呆鸟高级钓鱼·装心虚炸弹王】你刚主动报了被炸死的 ${m.victimName}，装得像越描越黑的炸弹王诱票，别直白求投！`
+        : `🃏【呆呆鸟高级钓鱼·装刀中加拿大】你刚主动抢报了 ${m.victimName}，装作不小心触发加拿大自爆强装镇定却圆不回来的嫌疑人诱票，别直白求投！`
       : '',
     `【我本轮走过的房间】${player.ai.roomHistory.slice(-8).join(' → ') || '红毯宴会厅'}`,
     recentSightings.length ? `【我刚才见过的玩家】${recentSightings.join('，')}` : '',
     formattedClues.length ? `【我的重点见闻】${formattedClues.join('；')}` : '',
-    coTravelNames.length ? `【曾经同行一段】${coTravelNames.join('、')}。多人可以同时同行；只为自己看见的路段作证。` : '',
-    trustedNames.length ? `【个人信任倾向】${trustedNames.join('、')}。这项分数不能证明案发时的位置。` : '',
-    priorRoundsText ? `📜【前轮会议完整记录(全员听过，严禁失忆)】\n${priorRoundsText}` : '',
+    coTravelNames.length ? `【曾经同行一段】${coTravelNames.join('、')}（只为自己看见的路段作证）。` : '',
+    trustedNames.length ? `【个人信任倾向】${trustedNames.join('、')}（不能证明案发位置）。` : '',
+    priorRoundsText ? `📜【前轮会议记录】\n${priorRoundsText}` : '',
     player.ai.roundMemory?.length ? `【我的跨轮账本】${player.ai.roundMemory.slice(-3).join('；')}` : '',
-    `【本轮已听发言（直呼号数回应，严禁报秒数、严禁模糊用“你”）】\n${
+    `【本轮${isVoteMode ? '完整发言记录' : '已听发言（直呼号数回应）'}】\n${
       m.transcript.slice(-12).map((t) => `${t.speakerName}: ${t.text}`).join('\n') || '（我是首位发言，请简明报出案情/走过的房间和所见）'
     }`,
-    followUp
+    !isVoteMode && followUp
       ? `🔥【自由追问/回应轮（第${(m.followUpCount || 0) + 1}/${MAX_FOLLOWUP_SPEECHES}句 · 20~48字直击焦点！）】${
           followUp.kind === 'add_clue'
             ? `你掌握针对 ${followUp.fromName} 的新线索（${followUp.clueText || followUp.reason}）。请直接补出这条关键事实，别重复首轮套话！`
@@ -969,11 +1091,42 @@ export function selectNextFollowUpSpeaker(meeting, engine) {
 export class ManorMeetingBrain {
   constructor() {
     this.prefetchCache = new Map();
+    this.activeStreamAbort = null;
   }
 
   clearPrefetch(playerId = null) {
-    if (playerId) this.prefetchCache.delete(playerId);
-    else this.prefetchCache.clear();
+    if (playerId) {
+      const entry = this.prefetchCache.get(playerId);
+      if (entry) {
+        entry.aborted = true;
+        entry.onPartial = null;
+        try {
+          entry.abortController?.abort();
+        } catch {
+          // ignore
+        }
+        this.prefetchCache.delete(playerId);
+      }
+      return;
+    }
+    if (this.activeStreamAbort) {
+      try {
+        this.activeStreamAbort.abort();
+      } catch {
+        // ignore
+      }
+      this.activeStreamAbort = null;
+    }
+    for (const entry of this.prefetchCache.values()) {
+      entry.aborted = true;
+      entry.onPartial = null;
+      try {
+        entry.abortController?.abort();
+      } catch {
+        // ignore
+      }
+    }
+    this.prefetchCache.clear();
   }
 
   prefetchSpeaker(player, engine) {
@@ -981,23 +1134,70 @@ export class ManorMeetingBrain {
     const cfg = engine.getPlayerLlmConfig ? engine.getPlayerLlmConfig(player) : null;
     if (!hasValidLlmConfig(cfg)) return;
 
+    const sessionToken = engine.meeting.sessionToken || `${engine.matchSeq || 0}:${engine.meetingSeq || 0}`;
     const tLen = engine.meeting.transcript.length;
     const whisperAt = player.coachWhisper?.at || 0;
+
+    // Reuse identical in-flight/ready prefetch; otherwise enforce at most ONE prefetched speaker at a time.
+    const existing = this.prefetchCache.get(player.id);
+    if (
+      existing &&
+      !existing.aborted &&
+      existing.sessionToken === sessionToken &&
+      existing.transcriptLen === tLen &&
+      existing.whisperAt === whisperAt
+    ) {
+      return;
+    }
+    this.clearPrefetch();
+
     const aliveOthers = engine.players
       .filter((p) => p.alive && p.id !== player.id)
       .map((p) => p.name);
-    const ctx = buildCompactContext(player, engine, aliveOthers);
+    const ctx = buildCompactContext(player, engine, aliveOthers, null, 'speech');
+    const sysPrompt = buildSpeechSystemPrompt(player, engine);
     const fallback = this.runLocalDebate(player, engine, aliveOthers);
+    const abortController = new AbortController();
 
-    const promise = streamChatCompletion(
+    const entry = {
+      playerId: player.id,
+      sessionToken,
+      transcriptLen: tLen,
+      whisperAt,
+      latestPreview: '',
+      onPartial: null,
+      aborted: false,
+      abortController,
+      promise: null
+    };
+
+    entry.promise = streamChatCompletion(
       cfg,
       [
-        { role: 'system', content: SPEECH_SYSTEM_PROMPT },
+        { role: 'system', content: sysPrompt },
         { role: 'user', content: ctx }
       ],
-      { maxTokens: 320, temperature: 0.45, timeoutMs: MEETING_SPEECH_TIMEOUT_MS }
+      {
+        maxTokens: 320,
+        temperature: 0.45,
+        timeoutMs: MEETING_SPEECH_TIMEOUT_MS,
+        signal: abortController.signal,
+        onDelta: (_delta, full) => {
+          if (entry.aborted) return;
+          const preview = extractSafeLiveSpeechPreview(full, player, engine);
+          if (preview && preview !== entry.latestPreview) {
+            entry.latestPreview = preview;
+            if (typeof entry.onPartial === 'function') {
+              entry.onPartial(preview);
+            }
+          }
+        }
+      }
     )
       .then(({ content, firstTokenMs, totalMs }) => {
+        if (entry.aborted) {
+          return { ...fallback, latencyMs: 1, source: 'local', aborted: true };
+        }
         if (!String(content || '').trim()) {
           console.warn(`[LLM-PREFETCH-EMPTY] ${player.name} (${totalMs || 0}ms)`);
           return { ...fallback, latencyMs: totalMs || 1, source: 'local' };
@@ -1005,11 +1205,14 @@ export class ManorMeetingBrain {
         return finalizeLlmSpeech(content, player, engine, fallback, firstTokenMs || totalMs);
       })
       .catch((err) => {
+        if (entry.aborted) {
+          return { ...fallback, latencyMs: 1, source: 'local', aborted: true };
+        }
         console.warn(`[LLM-PREFETCH-ERR] ${player.name}: ${String(err?.message || err || 'unknown').slice(0, 120)}`);
         return { ...fallback, latencyMs: 1, source: 'local' };
       });
 
-    this.prefetchCache.set(player.id, { promise, transcriptLen: tLen, whisperAt });
+    this.prefetchCache.set(player.id, entry);
   }
 
   async generateSpeechStream(player, engine, onPartial = () => {}, options = {}) {
@@ -1020,18 +1223,40 @@ export class ManorMeetingBrain {
     const fallback = followUp
       ? this.runLocalFollowUp(player, engine, aliveOthers, followUp)
       : this.runLocalDebate(player, engine, aliveOthers);
+    const sessionToken = engine.meeting?.sessionToken || `${engine.matchSeq || 0}:${engine.meetingSeq || 0}`;
 
     if (!followUp) {
       const cached = this.prefetchCache.get(player.id);
       this.prefetchCache.delete(player.id);
       if (
         cached &&
+        !cached.aborted &&
+        cached.sessionToken === sessionToken &&
         cached.transcriptLen === engine.meeting.transcript.length &&
         cached.whisperAt === (player.coachWhisper?.at || 0)
       ) {
+        // Hand off live stream callback: push any already-safe sentence immediately, then continue streaming!
+        cached.onPartial = onPartial;
+        this.activeStreamAbort = cached.abortController || null;
+        if (cached.latestPreview) {
+          onPartial(cached.latestPreview);
+        }
         const res = await cached.promise;
-        onPartial(res.speech);
+        cached.onPartial = null;
+        if (this.activeStreamAbort === cached.abortController) this.activeStreamAbort = null;
+        if (!cached.aborted && res?.speech && res.speech !== cached.latestPreview) {
+          onPartial(res.speech);
+        }
         return res;
+      }
+      if (cached && !cached.aborted) {
+        cached.aborted = true;
+        cached.onPartial = null;
+        try {
+          cached.abortController?.abort();
+        } catch {
+          // ignore
+        }
       }
     }
 
@@ -1041,20 +1266,25 @@ export class ManorMeetingBrain {
       return { ...fallback, latencyMs: 1, source: 'local' };
     }
 
-    const ctx = buildCompactContext(player, engine, aliveOthers, followUp);
+    const ctx = buildCompactContext(player, engine, aliveOthers, followUp, 'speech');
+    const sysPrompt = buildSpeechSystemPrompt(player, engine);
+    const streamAbort = new AbortController();
+    this.activeStreamAbort = streamAbort;
     let lastPublishedPreview = '';
     try {
       const { content, firstTokenMs, totalMs } = await streamChatCompletion(
         cfg,
         [
-          { role: 'system', content: SPEECH_SYSTEM_PROMPT },
+          { role: 'system', content: sysPrompt },
           { role: 'user', content: ctx }
         ],
         {
           maxTokens: followUp ? 220 : 320,
           temperature: 0.45,
           timeoutMs: MEETING_SPEECH_TIMEOUT_MS,
+          signal: streamAbort.signal,
           onDelta: (_delta, full) => {
+            if (streamAbort.signal.aborted) return;
             const preview = extractSafeLiveSpeechPreview(full, player, engine);
             if (preview && preview !== lastPublishedPreview) {
               lastPublishedPreview = preview;
@@ -1063,6 +1293,10 @@ export class ManorMeetingBrain {
           }
         }
       );
+      if (this.activeStreamAbort === streamAbort) this.activeStreamAbort = null;
+      if (streamAbort.signal.aborted) {
+        return { ...fallback, latencyMs: 1, source: 'local', aborted: true };
+      }
       if (!String(content || '').trim()) {
         console.warn(`[LLM-SPEECH-EMPTY] ${player.name} (${totalMs || 0}ms)`);
         onPartial(fallback.speech);
@@ -1104,12 +1338,13 @@ export class ManorMeetingBrain {
         });
       }
 
-      const ctx = buildCompactContext(player, engine, aliveOthers);
+      const ctx = buildCompactContext(player, engine, aliveOthers, null, 'vote');
+      const voteSysPrompt = buildVoteSystemPrompt(player, engine);
       try {
         const { content, latencyMs } = await fastSingleCompletion(
           cfg,
           [
-            { role: 'system', content: FAST_VOTE_SYSTEM_PROMPT },
+            { role: 'system', content: voteSysPrompt },
             { role: 'user', content: ctx }
           ],
           { maxTokens: 100, temperature: 0.15, timeoutMs: FAST_VOTE_TIMEOUT_MS }

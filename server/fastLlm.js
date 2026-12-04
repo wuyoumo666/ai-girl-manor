@@ -415,13 +415,18 @@ export async function fastSingleCompletion(
 export async function streamChatCompletion(
   cfg,
   messages,
-  { maxTokens = 130, temperature = 0.8, timeoutMs = 4800, onDelta = () => {}, _retried = false } = {}
+  { maxTokens = 130, temperature = 0.8, timeoutMs = 4800, onDelta = () => {}, signal = null, _retried = false } = {}
 ) {
   const startedAt = Date.now();
   let firstTokenMs = 0;
   const controller = new AbortController();
   const totalTimeout = timeoutMs + getTimeoutBonus(cfg);
   const timer = setTimeout(() => controller.abort(), totalTimeout);
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   try {
     const res = await requestCompletion(cfg, messages, { maxTokens, temperature, stream: true, signal: controller.signal });
@@ -457,29 +462,61 @@ export async function streamChatCompletion(
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
     let full = '';
+    let sawDone = false;
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const parsed = JSON.parse(payload);
-          const delta = parsed?.choices?.[0]?.delta?.content || '';
-          if (delta) {
-            if (!firstTokenMs) firstTokenMs = Date.now() - startedAt;
-            full += delta;
-            onDelta(delta, full);
-          }
-        } catch {
-          // ignore malformed SSE chunk
+    const processLine = (rawLine) => {
+      if (sawDone) return;
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload) return;
+      if (payload === '[DONE]') {
+        sawDone = true;
+        return;
+      }
+      try {
+        const parsed = JSON.parse(payload);
+        const delta = parsed?.choices?.[0]?.delta?.content || '';
+        if (delta) {
+          if (!firstTokenMs) firstTokenMs = Date.now() - startedAt;
+          full += delta;
+          onDelta(delta, full);
         }
+      } catch {
+        // ignore malformed SSE chunk
+      }
+    };
+
+    try {
+      while (!sawDone) {
+        const { value, done } = await reader.read();
+        if (done) {
+          buffer += decoder.decode();
+          if (buffer.trim()) processLine(buffer);
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        for (const rawLine of lines) {
+          processLine(rawLine);
+          if (sawDone) break;
+        }
+        // Handle a complete `data: [DONE]` arriving without a trailing newline while the socket stays open.
+        if (!sawDone && /^data:\s*\[DONE\]\s*$/.test(buffer.trim())) {
+          sawDone = true;
+          buffer = '';
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      if (sawDone) {
+        void reader.cancel().catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
       }
     }
 
@@ -495,6 +532,7 @@ export async function streamChatCompletion(
           temperature,
           timeoutMs: Math.min(timeoutMs, 10000),
           onDelta,
+          signal,
           _retried: true
         }
       );
@@ -505,6 +543,7 @@ export async function streamChatCompletion(
     return { content: full, firstTokenMs: firstTokenMs || totalMs, totalMs };
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
   }
 }
 

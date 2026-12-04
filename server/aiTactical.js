@@ -543,7 +543,74 @@ export function interpretWhisperOrder(player, engine, whisperText) {
   return null;
 }
 
-function applyChosenOrder(player, chosen, reason, now, latencyMs, source, optionsCount, isWhisper = false) {
+const OPEN_WHISPER_NUANCE_RE = /怀疑|观察|留意|试探|看看|视情况|如果|是否|顺便|先看/;
+
+const KNOWN_DIRECT_BUTTON_PHRASES = new Set([
+  '专心做任务',
+  '去拍铃开会',
+  '去配电房修灯恢复供电',
+  '现在拉闸停电',
+  '锁门困住落单的人',
+  '变形成别人去嫁祸',
+  '去验最可疑的人',
+  '找落单的人吞掉',
+  '找机会刀落单的人',
+  '给落单的人埋炸弹'
+]);
+
+function isDirectWhisperActionReady(player, engine, direct, whisperText, now) {
+  if (!direct?.action) return false;
+  const text = String(whisperText || '').trim();
+  const isKnownButton = KNOWN_DIRECT_BUTTON_PHRASES.has(text);
+  // Free-form tactical guidance with open judgment ("我怀疑3号，找机会观察") goes to the LLM.
+  if (!isKnownButton && OPEN_WHISPER_NUANCE_RE.test(text)) return false;
+
+  switch (direct.action) {
+    case 'do_task':
+      return (
+        ROLES[player.role].faction === 'goose'
+          ? (player.tasks || []).some((tId) => !player.completedTasks?.has(tId))
+          : true
+      );
+    case 'call_bell':
+      return !engine.lightsOut && Boolean(engine.canRingEmergencyBell?.(player, now));
+    case 'fix_power':
+      return Boolean(engine.lightsOut);
+    case 'lights_out':
+      return isDuckRole(player.role) && Boolean(engine.canSabotage?.(now));
+    case 'door_lock':
+      return isDuckRole(player.role) && Boolean(engine.canDoorLock?.(now));
+    case 'vent':
+      return isDuckRole(player.role);
+    case 'morph':
+      return player.role === 'morphling' && Boolean(engine.canMorph?.(player, now));
+    case 'inspect':
+      return player.role === 'detective' && Boolean(engine.canInspect?.(player, now)) && Boolean(direct.targetId);
+    case 'pelican_eat':
+      return player.role === 'pelican' && Boolean(engine.canPelicanEat?.(player, now)) && Boolean(direct.targetId);
+    case 'strike':
+      return Boolean(ROLES[player.role].canKill && engine.canPlayerKill?.(player, now) && direct.targetId);
+    case 'follow':
+    case 'avoid':
+      return Boolean(direct.targetId);
+    case 'goto':
+      return Boolean(direct.roomName);
+    default:
+      return false;
+  }
+}
+
+function applyChosenOrder(
+  player,
+  chosen,
+  reason,
+  now,
+  latencyMs,
+  source,
+  optionsCount,
+  isWhisper = false,
+  reqSeqOverride = null
+) {
   const durationMs = isWhisper
     ? 14000
     : chosen.action === 'strike' || chosen.action === 'ambush_kill'
@@ -551,6 +618,7 @@ function applyChosenOrder(player, chosen, reason, now, latencyMs, source, option
       : chosen.action === 'do_task' || chosen.action === 'goto' || chosen.action === 'fix_power'
         ? 15000
         : 10000;
+  const nextSeq = reqSeqOverride ?? ((player.ai.tactical?.reqSeq || 0) + 1);
   player.ai.tactical = {
     action: chosen.action,
     targetId: chosen.targetId || null,
@@ -560,7 +628,8 @@ function applyChosenOrder(player, chosen, reason, now, latencyMs, source, option
     lastAskedAt: now,
     latencyMs,
     source,
-    fromWhisper: isWhisper
+    fromWhisper: isWhisper,
+    reqSeq: nextSeq
   };
   player.ai.pauseUntil = 0;
   const tag = source === 'llm' ? `${(latencyMs / 1000).toFixed(1)}s` : '瞬算';
@@ -583,14 +652,15 @@ export function detectTacticalTrigger(player, engine, now) {
   if (player.swallowedBy || (player.bomb && now >= player.bomb.armedAt)) return null;
   if (player.ai.fleeBombUntil && now < player.ai.fleeBombUntil) return null;
   const tac = player.ai.tactical;
-  if (tac.busy) return null;
 
-  // 1. Absolute top priority: Coach per-round secret whisper (instant!)
+  // 1. Absolute top priority: Coach per-round secret whisper PREEMPTS any in-flight patrol request!
   if (player.ai.pendingWhisper) {
     const whisper = player.ai.pendingWhisper;
     player.ai.pendingWhisper = null;
     return { kind: 'coach_whisper', whisper };
   }
+
+  if (tac.busy) return null;
 
   const cfg = engine.getPlayerLlmConfig ? engine.getPlayerLlmConfig(player) : null;
   const hasRealLlm = hasValidLlmConfig(cfg);
@@ -687,9 +757,11 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
   const cfg = engine.getPlayerLlmConfig ? engine.getPlayerLlmConfig(player) : null;
 
   const options = buildTacticalOptions(player, engine, radar, now);
+  let directWhisper = null;
   if (isWhisper) {
     const direct = interpretWhisperOrder(player, engine, trigger.whisper.text);
     if (direct) {
+      directWhisper = direct;
       // The coach's order must be option #1 even when the menu already offered the same move further down.
       const dupIdx = options.findIndex(
         (o) => o.action === direct.action && o.targetId === direct.targetId && o.roomName === direct.roomName
@@ -703,6 +775,14 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
   }
   if (!options.length) return;
 
+  // Unambiguous executable coach button orders execute immediately without an extra LLM round-trip,
+  // and supersede any still-in-flight routine patrol request via reqSeq.
+  if (isWhisper && directWhisper && isDirectWhisperActionReady(player, engine, directWhisper, trigger.whisper.text, now)) {
+    const best = options[0];
+    applyChosenOrder(player, best, best.reason || best.label, now, 1, 'local', options.length, true);
+    return;
+  }
+
   // Built-in instant brain (or concurrency fallback): picks option #1 (already priority-ranked!)
   if (!hasValidLlmConfig(cfg) || (!isWhisper && globalInflight >= GLOBAL_MAX_INFLIGHT)) {
     if (trigger.kind === 'strategic_plan' || trigger.kind === 'room_encounter') return;
@@ -711,9 +791,27 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
     return;
   }
 
+  const myReqSeq = (player.ai.tactical.reqSeq || 0) + 1;
+  const startMatchSeq = engine.matchSeq || 0;
+  const startRound = engine.roundNumber || 0;
+  player.ai.tactical.reqSeq = myReqSeq;
   player.ai.tactical.busy = true;
   player.ai.tactical.lastAskedAt = now;
   globalInflight++;
+
+  const isStale = () => {
+    const t = Date.now();
+    return (
+      engine.phase !== 'roam' ||
+      !player.alive ||
+      Boolean(player.swallowedBy) ||
+      Boolean(player.bomb && t >= player.bomb.armedAt) ||
+      Boolean(player.ai?.fleeBombUntil && t < player.ai.fleeBombUntil) ||
+      (engine.matchSeq || 0) !== startMatchSeq ||
+      (engine.roundNumber || 0) !== startRound ||
+      (player.ai?.tactical?.reqSeq || 0) !== myReqSeq
+    );
+  };
 
   const visibleSummary = radar.visibleOthers.length
     ? radar.visibleOthers
@@ -768,18 +866,20 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
     }
   )
     .then(({ content, latencyMs }) => {
-      if (engine.phase !== 'roam' || !player.alive) return;
+      if (isStale()) return;
       const { chosen, reason } = parseChoiceReply(content, options);
-      applyChosenOrder(player, chosen, reason, Date.now(), latencyMs, 'llm', options.length, isWhisper);
+      applyChosenOrder(player, chosen, reason, Date.now(), latencyMs, 'llm', options.length, isWhisper, myReqSeq);
     })
     .catch(() => {
-      if (engine.phase !== 'roam' || !player.alive) return;
+      if (isStale()) return;
       if (trigger.kind === 'strategic_plan' || trigger.kind === 'room_encounter') return;
       const best = options[0];
-      applyChosenOrder(player, best, best.reason || best.label, Date.now(), 1, 'local', options.length, isWhisper);
+      applyChosenOrder(player, best, best.reason || best.label, Date.now(), 1, 'local', options.length, isWhisper, myReqSeq);
     })
     .finally(() => {
-      player.ai.tactical.busy = false;
+      if ((player.ai?.tactical?.reqSeq || 0) === myReqSeq) {
+        player.ai.tactical.busy = false;
+      }
       globalInflight = Math.max(0, globalInflight - 1);
     });
 }

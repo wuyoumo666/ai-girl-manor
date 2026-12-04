@@ -1098,6 +1098,9 @@ function updateUI(state) {
   );
   els.elimChoiceModal?.classList.toggle('hidden', !showElimChoice);
 
+  if (state.phase !== 'discuss' && state.phase !== 'vote') {
+    syncCoachReplay(null, '');
+  }
   if (state.phase === 'lobby') {
     if (suspectNotes.size) suspectNotes.clear();
     if (els.roamWhisperInput) els.roamWhisperInput.value = '';
@@ -1539,23 +1542,34 @@ function renderCoachReplayFrame() {
   }
 }
 
-function syncCoachReplay(frames) {
-  const hasFrames = Array.isArray(frames) && frames.length > 0;
+function syncCoachReplay(replayPayload, replayKey = '') {
+  if (replayPayload && typeof replayPayload === 'object' && !Array.isArray(replayPayload) && replayPayload.unchanged) {
+    if (replayPayload.key && replayPayload.key === lastCoachReplayKey && coachReplayFrames.length > 0) {
+      els.btnCoachReplay?.classList.remove('hidden');
+      return;
+    }
+    replayPayload = null;
+  }
+  const hasFrames = Array.isArray(replayPayload) && replayPayload.length > 0;
   els.btnCoachReplay?.classList.toggle('hidden', !hasFrames);
   if (!hasFrames) {
     coachReplayFrames = [];
+    lastCoachReplayKey = '';
+    coachReplayIdx = 0;
     coachReplayOpen = false;
     stopCoachReplayPlay();
     els.coachReplayDrawer?.classList.add('hidden');
+    if (els.replayFramesList) els.replayFramesList.innerHTML = '';
     return;
   }
-  const key = frames.map((f) => `${f.sec}:${f.highlight}`).join('|');
+  const key = replayKey || replayPayload.map((f) => `${f.sec}:${f.highlight}`).join('|');
   if (key !== lastCoachReplayKey) {
     lastCoachReplayKey = key;
-    coachReplayFrames = frames;
-    coachReplayIdx = Math.min(coachReplayIdx, frames.length - 1);
+    coachReplayFrames = replayPayload;
+    coachReplayIdx = 0;
+    stopCoachReplayPlay();
     if (els.replayFramesList) {
-      els.replayFramesList.innerHTML = frames
+      els.replayFramesList.innerHTML = replayPayload
         .map(
           (f, idx) =>
             `<button type="button" class="replay-frame-btn ${idx === coachReplayIdx ? 'active' : ''}" data-ridx="${idx}"><strong>${esc(
@@ -1570,7 +1584,7 @@ function syncCoachReplay(frames) {
 
 function updateMeetingUI(state) {
   const m = state.meeting;
-  syncCoachReplay(state.coachReplay);
+  syncCoachReplay(state.coachReplay, state.coachReplayKey || '');
   const isVote = state.phase === 'vote';
   els.meetTitle.textContent = m.reason === 'body' ? '⚡ 断电倒地案 · 圆桌对质' : '🔔 庄园紧急会议';
   els.meetSub.textContent =

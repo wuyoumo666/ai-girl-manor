@@ -32,6 +32,10 @@ import {
 } from '../server/physics.js';
 import { findPath2D, stepAIRoam, updateWitnessLog } from '../server/aiMotion.js';
 import {
+  buildCompactContext,
+  buildPublicRoleRules,
+  buildSpeechSystemPrompt,
+  buildVoteSystemPrompt,
   extractAccusedTargets,
   extractDeclaredVote,
   extractLiveSpeechPreview,
@@ -5288,6 +5292,587 @@ test('Audit2 Fix 4: vote-swing recap never falsely blames unrelated accuser or "
     return c.name;
   }
 });
+
+test('Opt 1: Round-table prefetch streams safe sentences on handoff, prepares next speaker during read window, invalidates on whisper & lobby reset', async (t) => {
+  const enc = new TextEncoder();
+  const makeManualSse = () => {
+    let ctrl;
+    const stream = new ReadableStream({
+      start(c) {
+        ctrl = c;
+      }
+    });
+    return {
+      response: new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      pushDelta(text) {
+        ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`));
+      },
+      pushDone() {
+        ctrl.enqueue(enc.encode('data: [DONE]\n\n'));
+      },
+      close() {
+        try {
+          ctrl.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  };
+
+  const requests = [];
+  const timeline = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    const userPrompt = body.messages?.[1]?.content || '';
+    const who = userPrompt.match(/【我是谁】(\d+号)/)?.[1] || 'unknown';
+    const handle = makeManualSse();
+    requests.push({ who, userPrompt, signal: options.signal, handle });
+    timeline.push(`req:${who}`);
+    return handle.response;
+  });
+
+  const events = [];
+  const g = new ManorGameEngine((ev) => {
+    events.push(ev);
+    if (ev.type === 'meeting_speech') timeline.push(`archived:${ev.speakerName}`);
+  }, { shareHostLlmForBots: true });
+  g.registerHuman('h1', {
+    name: '教练1',
+    llmConfig: { enabled: true, apiKey: 'sk-opt1', baseUrl: 'http://fixture.invalid', model: 'm-opt1' }
+  });
+  g.registerHuman('h2', {
+    name: '教练2',
+    llmConfig: { enabled: true, apiKey: 'sk-opt1', baseUrl: 'http://fixture.invalid', model: 'm-opt1' }
+  });
+  g.startMatch('h1', 1000);
+  const [p1, p2, p3, p4] = g.players;
+  p1.role = 'duck';
+  p2.role = 'goose';
+  p3.role = 'goose';
+  p4.role = 'goose';
+
+  g.startMeeting(p1, 'bell', '', '红毯宴会厅', 20000);
+  assert.equal(requests.length, 1, 'Alert phase prefetches only 1st speaker');
+  assert.equal(requests[0].who, p1.name);
+
+  // Feed private thought + safe public sentence + self-confession BEFORE speaker slot opens
+  requests[0].handle.pushDelta('心声：我是坏鸭先编红毯路线\n');
+  requests[0].handle.pushDelta('发言：我在红毯宴会厅做任务。');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(g.meeting.liveSpeech, null, 'Safe sentence must NOT leak before speaker slot opens');
+
+  // Open discussion slot: safe sentence appears IMMEDIATELY before [DONE]!
+  g.phase = 'discuss';
+  g.stepDiscussion(23000);
+  assert.equal(g.meeting.liveSpeech?.speakerId, p1.id);
+  assert.equal(g.meeting.liveSpeech?.text, '我在红毯宴会厅做任务。', 'Pre-fetched safe sentence shows before [DONE]');
+  assert.ok(!g.meeting.liveSpeech.text.includes('心声'), 'Private thought never appears on viewer live subtitle');
+
+  // Self-confession appended later must stay filtered out
+  requests[0].handle.pushDelta('其实我是坏鸭。');
+  requests[0].handle.pushDone();
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(g.meeting.transcript.length, 1, '1st speaker archived cleanly');
+  assert.equal(g.meeting.transcript[0].text, '我在红毯宴会厅做任务。', 'Filtered self-confession never enters archive');
+  assert.ok(g.meeting.nextSpeakAt > Date.now() - 500, 'Reading window preserved after 1st speech');
+
+  // Verify strict event order: prev archived -> next requested (containing prev final speech) -> reading window ends
+  assert.equal(requests.length, 2, '2nd speaker started preparing during reading window');
+  assert.equal(requests[1].who, p2.name);
+  assert.ok(requests[1].userPrompt.includes('我在红毯宴会厅做任务。'), 'Next speaker prompt includes previous final speech');
+  const idxArch1 = timeline.indexOf(`archived:${p1.name}`);
+  const idxReq2 = timeline.indexOf(`req:${p2.name}`);
+  assert.ok(idxArch1 >= 0 && idxReq2 > idxArch1, 'Next request fires right after previous speech is archived');
+
+  // Send a new coach whisper to p2 during reading window -> old prefetch aborts & invalidates, new one includes whisper!
+  const oldReq2Signal = requests[1].signal;
+  assert.equal(g.sendCoachWhisper(p2.id, '重点盯防1号路线', 24000).ok, true);
+  assert.equal(oldReq2Signal.aborted, true, 'Old prefetch aborted when new whisper arrives');
+  assert.equal(requests.length, 3, 'New prefetch issued with coach whisper');
+  assert.equal(requests[2].who, p2.name);
+  assert.ok(requests[2].userPrompt.includes('重点盯防1号路线'), 'New prefetch carries updated coach whisper');
+
+  // End reading window -> p2 speaks using the single new whisper request (no extra 4th request)
+  timeline.push('read_window_ended');
+  const readEndIdx = timeline.indexOf('read_window_ended');
+  assert.ok(idxReq2 < readEndIdx, 'Prefetch occurred strictly before reading window ended');
+  g.stepDiscussion(g.meeting.nextSpeakAt + 50);
+  assert.equal(requests.length, 3, 'Handoff reuses valid prefetch without issuing duplicate request');
+  requests[2].handle.pushDelta('心声：按密令核对1号\n发言：我走图书馆，建议重点核实1号在红毯宴会厅的动向。');
+  requests[2].handle.pushDone();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(g.meeting.transcript.length, 2);
+  assert.ok(g.meeting.transcript[1].text.includes('1号'));
+
+  // Mid-speech returnToLobby + rematch: late stale stream from old match must NEVER mutate new match!
+  assert.equal(requests.length, 4, '3rd speaker prefetched during p2 reading window');
+  const staleReq3 = requests[3];
+  g.stepDiscussion(g.meeting.nextSpeakAt + 50);
+  g.returnToLobby('h1');
+  assert.equal(staleReq3.signal.aborted, true, 'returnToLobby aborts in-flight prefetch');
+  g.startMatch('h1', 50000);
+  g.startMeeting(g.players[0], 'bell', '', '红毯宴会厅', 60000);
+  g.phase = 'discuss';
+  staleReq3.handle.pushDelta('发言：这是旧局幽灵字幕。');
+  staleReq3.handle.pushDone();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(g.meeting.transcript.length, 0, 'Late old-match reply must NEVER pollute new match transcript');
+  assert.equal(g.meeting.liveSpeech, null, 'Late old-match reply must NEVER pollute new match liveSpeech');
+  for (const r of requests) r.handle.close();
+});
+
+test('Opt 2: Coach whisper preempts hung patrol request, executes explicit button locally without LLM, routes nuanced text to LLM & drops stale replies', async (t) => {
+  const deferreds = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    return new Promise((resolve) => {
+      deferreds.push({
+        prompt: body.messages?.[1]?.content || '',
+        resolve: (text) => resolve(Response.json({ choices: [{ message: { content: text } }] }))
+      });
+    });
+  });
+
+  // Part A: Hang routine patrol request -> click explicit button "专心做任务" -> executes immediately with 0 extra LLM calls
+  const g1 = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+  g1.registerHuman('c1', {
+    name: '教练A',
+    llmConfig: { enabled: true, apiKey: 'sk-opt2', baseUrl: 'http://fixture.invalid', model: 'm-opt2' }
+  });
+  g1.startMatch('c1', 1000);
+  const p = g1.players[0];
+  p.role = 'goose';
+  p.ai.tactical.lastAskedAt = 0;
+  // Keep other AIs in another room so roam chat does not trigger unrelated LLM calls during patrol test
+  const farRoom = ROOM_ANCHORS['配电室'];
+  for (let i = 1; i < g1.players.length; i++) {
+    g1.players[i].x = farRoom.x;
+    g1.players[i].y = farRoom.y;
+  }
+
+  // Trigger hung routine patrol LLM
+  stepAIRoam(p, g1, 0.05, 25000);
+  assert.equal(deferreds.length, 1, 'Routine patrol request started and is currently hung');
+  assert.equal(p.ai.tactical.busy, true);
+
+  // Send explicit button whisper while patrol is STILL hung!
+  const wRes = g1.sendCoachWhisper(p.id, '专心做任务', 25100);
+  assert.equal(wRes.ok, true);
+  assert.equal(p.whispersLeft, 0, 'Whisper quota deducted exactly once');
+  stepAIRoam(p, g1, 0.05, 25150);
+  assert.equal(deferreds.length, 1, 'Explicit "专心做任务" button must NOT fire an extra LLM call');
+  assert.equal(p.ai.tactical.action, 'do_task', 'AI immediately enters do_task on next roam tick');
+  assert.equal(p.ai.tactical.fromWhisper, true);
+  assert.ok(p.coachWhisper.ack.includes('专心做任务'), 'Whisper receipt matches actual action');
+
+  // Releasing the old hung patrol later must NOT overwrite the whisper order
+  deferreds[0].resolve('选 2：随便逛逛');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(p.ai.tactical.action, 'do_task', 'Late patrol reply cannot overwrite whisper action');
+
+  // Part B: Nuanced free-text whisper "我怀疑 3 号，找机会观察" preempts hung patrol & sends to LLM; both arrival orders apply ONLY new decision
+  for (const oldArrivesFirst of [true, false]) {
+    deferreds.length = 0;
+    const g2 = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+    g2.registerHuman('c2', {
+      name: '教练B',
+      llmConfig: { enabled: true, apiKey: 'sk-opt2', baseUrl: 'http://fixture.invalid', model: 'm-opt2' }
+    });
+    g2.startMatch('c2', 1000);
+    const p2 = g2.players[0];
+    p2.role = 'goose';
+    p2.ai.tactical.lastAskedAt = 0;
+    for (let i = 1; i < g2.players.length; i++) {
+      g2.players[i].x = farRoom.x;
+      g2.players[i].y = farRoom.y;
+    }
+
+    stepAIRoam(p2, g2, 0.05, 25000);
+    assert.equal(deferreds.length, 1, 'Old patrol request hung');
+
+    assert.equal(g2.sendCoachWhisper(p2.id, '我怀疑 3 号，找机会观察', 25100).ok, true);
+    stepAIRoam(p2, g2, 0.05, 25150);
+    assert.equal(deferreds.length, 2, 'Nuanced whisper preempts hung patrol and calls LLM');
+    assert.ok(deferreds[1].prompt.includes('我怀疑 3 号，找机会观察'));
+
+    if (oldArrivesFirst) {
+      deferreds[0].resolve('选 2：旧巡逻乱逛');
+      await new Promise((r) => setTimeout(r, 15));
+      assert.notEqual(p2.lastDecision?.reason, '旧巡逻乱逛', 'Old patrol arriving first must be ignored');
+      deferreds[1].resolve('选 1：盯住3号动向');
+      await new Promise((r) => setTimeout(r, 15));
+    } else {
+      deferreds[1].resolve('选 1：盯住3号动向');
+      await new Promise((r) => setTimeout(r, 15));
+      deferreds[0].resolve('选 2：旧巡逻乱逛');
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(p2.lastDecision?.reason, '盯住3号动向', `Order oldFirst=${oldArrivesFirst}: only whisper decision applies`);
+    assert.ok(p2.coachWhisper.ack.includes('盯住3号动向'), 'Receipt matches final applied whisper decision');
+  }
+
+  // Part C: State changes (death, swallowed, meeting) must reject in-flight replies!
+  for (const stateChange of ['death', 'swallowed', 'meeting']) {
+    deferreds.length = 0;
+    const g3 = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+    g3.registerHuman('c3', {
+      name: '教练C',
+      llmConfig: { enabled: true, apiKey: 'sk-opt2', baseUrl: 'http://fixture.invalid', model: 'm-opt2' }
+    });
+    g3.startMatch('c3', 1000);
+    const p3 = g3.players[0];
+    p3.role = 'goose';
+    p3.ai.tactical.lastAskedAt = 0;
+    for (let i = 1; i < g3.players.length; i++) {
+      g3.players[i].x = farRoom.x;
+      g3.players[i].y = farRoom.y;
+    }
+    assert.equal(g3.sendCoachWhisper(p3.id, '我怀疑 3 号，找机会观察', 25000).ok, true);
+    stepAIRoam(p3, g3, 0.05, 25050);
+    assert.equal(deferreds.length, 1);
+
+    const prevAction = p3.ai.tactical.action;
+    if (stateChange === 'death') p3.alive = false;
+    else if (stateChange === 'swallowed') p3.swallowedBy = g3.players[1].id;
+    else g3.startMeeting(g3.players[1], 'bell', '', '红毯宴会厅', 26000);
+
+    deferreds[0].resolve('选 1：过期回复不应生效');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(p3.ai.tactical.action, prevAction, `Stale reply after ${stateChange} must NOT trigger action`);
+    assert.notEqual(p3.lastDecision?.reason, '过期回复不应生效');
+  }
+});
+
+test('Opt 3: streamChatCompletion returns immediately on [DONE] with open socket, handles split [DONE], split UTF-8, clean EOF, timeout & ignores post-[DONE] noise', async (t) => {
+  const enc = new TextEncoder();
+  const cfg = { enabled: true, apiKey: 'sk-opt3', baseUrl: 'http://fixture.invalid', model: 'm-opt3' };
+  let nextStreamFactory = null;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => nextStreamFactory(options.signal));
+
+  // 1. Two chunks + [DONE] while keeping socket OPEN + trailing noise & old timeout timer after [DONE]
+  let openCtrl;
+  nextStreamFactory = () => {
+    const stream = new ReadableStream({
+      start(c) {
+        openCtrl = c;
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '第一句正文。' } }] })}\n\n`));
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '第二句正文。' } }] })}\n\n`));
+        c.enqueue(enc.encode('data: [DONE]\n\n'));
+      }
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const deltas = [];
+  const res1 = await streamChatCompletion(cfg, [{ role: 'user', content: 'hi' }], {
+    timeoutMs: 120,
+    onDelta: (d) => deltas.push(d)
+  });
+  assert.equal(res1.content, '第一句正文。第二句正文。', 'Returns immediately upon [DONE] while stream stays open');
+  assert.deepEqual(deltas, ['第一句正文。', '第二句正文。']);
+  // Push extra data after [DONE] and wait past old timeoutMs: must NOT call onDelta again or throw!
+  try {
+    openCtrl.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '迟到杂音' } }] })}\n\n`));
+  } catch {
+    // stream already canceled by reader.cancel() — even better
+  }
+  await new Promise((r) => setTimeout(r, 180));
+  assert.deepEqual(deltas, ['第一句正文。', '第二句正文。'], 'No duplicate delta after [DONE]');
+  try {
+    openCtrl.close();
+  } catch {
+    // ignore
+  }
+
+  // 2. [DONE] split across two network chunks (even without trailing newline)
+  let splitCtrl;
+  nextStreamFactory = () => {
+    const stream = new ReadableStream({
+      start(c) {
+        splitCtrl = c;
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '分块测试' } }] })}\n`));
+        c.enqueue(enc.encode('data: [DO'));
+        setTimeout(() => c.enqueue(enc.encode('NE]')), 10);
+      }
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const res2 = await streamChatCompletion(cfg, [{ role: 'user', content: 'hi' }], { timeoutMs: 800 });
+  assert.equal(res2.content, '分块测试', 'Split [DONE] across chunks finishes cleanly');
+  try {
+    splitCtrl.close();
+  } catch {
+    // ignore
+  }
+
+  // 3. Multi-byte Chinese UTF-8 split mid-character across chunks
+  nextStreamFactory = () => {
+    const payload = enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '红毯宴会厅' } }] })}\n\ndata: [DONE]\n\n`);
+    const cut = payload.indexOf(0xe7) + 1; // split right inside UTF-8 bytes of '红'
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(payload.slice(0, cut));
+        c.enqueue(payload.slice(cut));
+        c.close();
+      }
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const res3 = await streamChatCompletion(cfg, [{ role: 'user', content: 'hi' }], { timeoutMs: 800 });
+  assert.equal(res3.content, '红毯宴会厅', 'Multi-byte Chinese split across chunks decodes cleanly');
+
+  // 4. Clean EOF without [DONE] still succeeds
+  nextStreamFactory = () => {
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '无结束符正常关闭' } }] })}`));
+        c.close();
+      }
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const res4 = await streamChatCompletion(cfg, [{ role: 'user', content: 'hi' }], { timeoutMs: 800 });
+  assert.equal(res4.content, '无结束符正常关闭', 'Clean close without [DONE] stays supported');
+
+  // 5. Real timeout still aborts as before
+  nextStreamFactory = (signal) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
+    });
+  await assert.rejects(
+    () => streamChatCompletion(cfg, [{ role: 'user', content: 'hi' }], { timeoutMs: 60 }),
+    /AbortError|aborted/i,
+    'Genuine timeout still aborts cleanly'
+  );
+});
+
+test('Opt 4: Room-scoped prompts drop disabled special-role guides, keep public rules byte-identical across hidden-role swaps, and preserve core deduction/vote rules', async (t) => {
+  const buildGame = (enableSpecial) => {
+    const g = new ManorGameEngine(() => {}, { shareHostLlmForBots: false });
+    g.registerHuman('c1', {
+      name: '测提示词',
+      llmConfig: { enabled: true, apiKey: 'sk-opt4', baseUrl: 'http://fixture.invalid', model: 'm-opt4' }
+    });
+    g.enableSpecialRoles = enableSpecial;
+    g.enabledRoles = enableSpecial
+      ? { sheriff: true, detective: true, canadian: true, morphling: true, demolitionist: true, dodo: true, pelican: true }
+      : { sheriff: false, detective: false, canadian: false, morphling: false, demolitionist: false, dodo: false, pelican: false };
+    g.startMatch('c1', 1000);
+    const [p1, p2, p3, p4, p5, p6] = g.players;
+    p1.role = 'goose';
+    p2.role = enableSpecial ? 'morphling' : 'duck';
+    p3.role = enableSpecial ? 'pelican' : 'goose';
+    p4.role = enableSpecial ? 'dodo' : 'goose';
+    p5.role = enableSpecial ? 'detective' : 'goose';
+    p6.role = enableSpecial ? 'sheriff' : 'goose';
+    g.startMeeting(p1, 'bell', '', '红毯宴会厅', 20000);
+    g.phase = 'discuss';
+    return g;
+  };
+
+  // 1. Compare character counts between Minimal (all special roles OFF) vs Full Special preset
+  const captured = {};
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    captured.last = { sys: body.messages[0].content, user: body.messages[1].content };
+    return Response.json({
+      choices: [{ message: { content: body.messages[0].content.includes('投票决策器') ? '看路线定票\n投票：2号' : '心声：报路线\n发言：我在红毯宴会厅做任务，先听大家路线。' } }]
+    });
+  });
+
+  const gMin = buildGame(false);
+  const gFull = buildGame(true);
+  gMin.meetingBrain.clearPrefetch();
+  gFull.meetingBrain.clearPrefetch();
+
+  await gMin.meetingBrain.generateSpeechStream(gMin.players[0], gMin);
+  const minSpeech = { ...captured.last };
+  await gFull.meetingBrain.generateSpeechStream(gFull.players[0], gFull);
+  const fullSpeech = { ...captured.last };
+
+  gMin.phase = 'vote';
+  await gMin.meetingBrain.decideAllVotesParallel([gMin.players[0]], gMin);
+  const minVote = { ...captured.last };
+  gFull.phase = 'vote';
+  await gFull.meetingBrain.decideAllVotesParallel([gFull.players[0]], gFull);
+  const fullVote = { ...captured.last };
+
+  // Minimal preset must drastically shrink vs old 2747 / 1027 baseline and exclude all disabled special-role guides
+  assert.ok(minSpeech.sys.length < 700, `Minimal speech system prompt shrunk sharply (got ${minSpeech.sys.length})`);
+  assert.ok(minVote.sys.length < 400, `Minimal vote system prompt shrunk sharply (got ${minVote.sys.length})`);
+  assert.ok(minSpeech.sys.length < fullSpeech.sys.length, 'Minimal speech prompt shorter than full special-role prompt');
+  assert.ok(minVote.sys.length < fullVote.sys.length, 'Minimal vote prompt shorter than full special-role prompt');
+  for (const forbidden of ['鹈鹕', '炸弹王', '变形鸭', '呆呆鸟', '加拿大', '侦探', '警长']) {
+    assert.ok(!minSpeech.sys.includes(forbidden), `Minimal speech sys must NOT contain disabled role "${forbidden}"`);
+    assert.ok(!minVote.sys.includes(forbidden), `Minimal vote sys must NOT contain disabled role "${forbidden}"`);
+  }
+
+  // 2. Public rule section & full system prompt MUST be byte-identical when ONLY other players' hidden roles change!
+  const pubBefore = buildPublicRoleRules(gFull, 'speech');
+  const sysBefore = buildSpeechSystemPrompt(gFull.players[0], gFull);
+  const voteSysBefore = buildVoteSystemPrompt(gFull.players[0], gFull);
+  // Swap hidden roles of seats 2..6 without changing public room config or seat 1's own role
+  gFull.players[1].role = 'duck';
+  gFull.players[2].role = 'goose';
+  gFull.players[3].role = 'goose';
+  gFull.players[4].role = 'goose';
+  gFull.players[5].role = 'goose';
+  assert.equal(buildPublicRoleRules(gFull, 'speech'), pubBefore, 'Public rules must NEVER leak other seats hidden roles');
+  assert.equal(buildSpeechSystemPrompt(gFull.players[0], gFull), sysBefore, 'Speech system prompt byte-identical across hidden-role swaps');
+  assert.equal(buildVoteSystemPrompt(gFull.players[0], gFull), voteSysBefore, 'Vote system prompt byte-identical across hidden-role swaps');
+
+  // 3. Functional checks on fixed positions: eyewitness, morphling framing guard, dead-player ban, "别投2号" negative whisper & vote attribution
+  const gFun = buildGame(true);
+  const [g1, m2, g3, dead4] = gFun.players;
+  g1.role = 'goose';
+  m2.role = 'morphling';
+  g3.role = 'goose';
+  dead4.alive = false;
+  // 3a: Eyewitness kill proof -> local/LLM votes killer
+  g1.addClue(`当面亲眼看见 ${m2.name} 在「庄园厨房」一刀杀了 ${dead4.name}`, m2.name, 100, 15000, true);
+  assert.equal(gFun.meetingBrain.decideLocalVote(g1, gFun, [m2.name, g3.name]), m2.name, 'Eyewitness votes killer');
+  // 3b: Morphling twin spotted on g3 -> LLM accidentally voting g3 is still guarded away from framed innocent
+  g3.ai.spottedFakeOf = new Set([m2.name]);
+  g3.llmConfig = { enabled: true, apiKey: 'sk-opt4', baseUrl: 'http://fixture.invalid', model: 'm-opt4' };
+  gFun.phase = 'vote';
+  const [vMorphGuard] = await gFun.meetingBrain.decideAllVotesParallel([g3], gFun);
+  assert.notEqual(vMorphGuard.targetName, m2.name, 'Morphling twin guard still blocks blind vote onto mimicked innocent');
+  // 3c: Dead player mention sanitized out of public speech
+  const cleanedDead = sanitizeDeadRouteRequests(`大家先投${dead4.name}，再听${dead4.name}补路线！我怀疑${m2.name}。`, gFun);
+  assert.ok(!cleanedDead.includes(`投${dead4.name}`) && cleanedDead.includes(m2.name), 'Dead seat vote/route prompt stripped');
+  // 3d: Negative whisper "别投2号" redirects vote away from 2号 and records coach_whisper_avoid provenance
+  g1.coachWhisper = { text: '别投2号', at: 21000, scope: 'meeting' };
+  const [vAvoid] = await gFun.meetingBrain.decideAllVotesParallel([g1], gFun);
+  assert.notEqual(vAvoid.targetName, m2.name, 'Negative whisper "别投2号" prevents voting 2号');
+  assert.equal(vAvoid.reasonMeta?.kind, 'coach_whisper_avoid', 'Negative whisper records coach_whisper_avoid attribution');
+});
+
+test('Opt 5: Coach replay is sent full once per room/match/round/coach, reused across updates, resent only on reconnect, and cleared across rounds/rematch/guess', () => {
+  const rm = new RoomManager({ silent: true });
+  const { code, room } = rm.createRoom({ now: 1000 });
+  const sent1 = [];
+  const sent2 = [];
+  const mkSock = (bucket) => ({
+    readyState: 1,
+    send(raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed.type === 'state') bucket.push({ raw, state: parsed.state });
+    },
+    close() {}
+  });
+  const j1 = rm.joinRoom(code, 'coachA', mkSock(sent1), { now: 1000 });
+  rm.joinRoom(code, 'coachB', mkSock(sent2), { now: 1000 });
+
+  const g = room.engine;
+  g.startMatch('coachA', 2000);
+  const [pA, pB, p3, p4] = g.players;
+  pA.role = 'goose';
+  pB.role = 'goose';
+  p3.role = 'duck';
+  p4.role = 'goose';
+  // Put coachA in Library with p3, coachB in Kitchen with p4 so their POV replays differ!
+  const lib = ROOM_ANCHORS['古典图书馆'];
+  const kit = ROOM_ANCHORS['庄园厨房'];
+  pA.x = lib.x; pA.y = lib.y; p3.x = lib.x + 30; p3.y = lib.y;
+  pB.x = kit.x; pB.y = kit.y; p4.x = kit.x + 30; p4.y = kit.y;
+  for (let i = 0; i < 12; i++) {
+    g.recordActionFrame(3000 + i * 1500, i === 6 ? 'kill' : '');
+  }
+  g.startMeeting(pA, 'bell', '', '红毯宴会厅', 25000);
+  g.phase = 'discuss';
+  sent1.length = 0;
+  sent2.length = 0;
+
+  // Push 10 consecutive meeting updates with evolving subtitles & vote counts
+  for (let i = 0; i < 10; i++) {
+    g.meeting.liveSpeech = { speakerId: pA.id, speakerName: pA.name, color: pA.color, text: `实时字幕第${i + 1}段` };
+    if (i >= 5) {
+      g.phase = 'vote';
+      g.phaseEndsAt = 99999;
+      g.meeting.votes.set(pA.id, 'skip');
+    }
+    room.dirty = true;
+    rm.stepAll(0.03, 26000 + i * 100);
+  }
+
+  assert.equal(sent1.length, 10);
+  const full1 = sent1.filter((x) => Array.isArray(x.state.coachReplay));
+  const reused1 = sent1.filter((x) => x.state.coachReplay?.unchanged === true);
+  assert.equal(full1.length, 1, 'Coach A receives full 12-frame replay exactly ONCE');
+  assert.equal(reused1.length, 9, 'Subsequent 9 updates reuse cached replay');
+  assert.equal(full1[0].state.coachReplay.length, 12);
+  assert.equal(sent1[4].state.meeting.liveSpeech.text, '实时字幕第5段', 'Live subtitles keep updating normally');
+  assert.ok(sent1[9].state.meeting.votedIds.includes(pA.id), 'Vote status keeps updating normally');
+
+  // Measure actual bytes saved vs naive 10x full replay
+  const optimizedBytes = sent1.reduce((acc, x) => acc + Buffer.byteLength(x.raw), 0);
+  const singleReplayBytes = Buffer.byteLength(JSON.stringify(full1[0].state.coachReplay));
+  const reusedStubBytes = Buffer.byteLength(JSON.stringify(reused1[0].state.coachReplay));
+  const naiveBytes = optimizedBytes + singleReplayBytes * 9 - reusedStubBytes * 9;
+  const replaySavedRatio = 1 - (singleReplayBytes + reusedStubBytes * 9) / (singleReplayBytes * 10);
+  assert.ok(replaySavedRatio > 0.85, `Replay payload itself drops >85% (got ${(replaySavedRatio * 100).toFixed(1)}%)`);
+  assert.ok(optimizedBytes < naiveBytes * 0.65, `Total 10-packet traffic (${optimizedBytes}) drops significantly vs naive (${naiveBytes})`);
+
+  // Distinct POV isolation between coachA and coachB (last frames recorded in Library vs Kitchen)
+  const full2 = sent2.filter((x) => Array.isArray(x.state.coachReplay));
+  assert.equal(full2.length, 1);
+  assert.equal(full1[0].state.coachReplay.at(-1).myRoom, '古典图书馆');
+  assert.equal(full2[0].state.coachReplay.at(-1).myRoom, '庄园厨房');
+  assert.deepEqual(
+    full1[0].state.coachReplay.at(-1).visiblePlayers.map((vp) => vp.name).sort(),
+    [pA.name, p3.name].sort()
+  );
+  assert.deepEqual(
+    full2[0].state.coachReplay.at(-1).visiblePlayers.map((vp) => vp.name).sort(),
+    [pB.name, p4.name].sort()
+  );
+
+  // Reconnect coachA -> ONLY coachA gets full replay again; coachB stays unchanged!
+  sent1.length = 0;
+  sent2.length = 0;
+  rm.leaveRoom('coachA', null, 28000);
+  assert.equal(rm.joinRoom(code, 'coachA', mkSock(sent1), { now: 28100, authToken: j1.authToken }).ok, true);
+  room.dirty = true;
+  rm.stepAll(0.03, 28200);
+  assert.ok(Array.isArray(sent1[0]?.state.coachReplay), 'Reconnected coachA receives full replay again');
+  assert.equal(sent2[0]?.state.coachReplay?.unchanged, true, 'Connected coachB does NOT receive duplicate full replay');
+
+  // Next round -> new key triggers fresh replay, never stale round-1 replay
+  pA.x = kit.x; pA.y = kit.y;
+  g.phase = 'roam';
+  room.dirty = true;
+  rm.stepAll(0.03, 29000);
+  pA.x = kit.x; pA.y = kit.y;
+  g.recordActionFrame(30000, 'round2');
+  g.startMeeting(pA, 'bell', '', '红毯宴会厅', 31000);
+  g.phase = 'discuss';
+  sent1.length = 0;
+  room.dirty = true;
+  rm.stepAll(0.03, 31100);
+  assert.ok(Array.isArray(sent1[0].state.coachReplay), 'Round 2 sends fresh full replay');
+  assert.equal(sent1[0].state.coachReplay.at(-1).myRoom, '庄园厨房', 'Round 2 replay reflects round 2 room, not round 1');
+
+  // Eliminated -> guess mode must clear replay to null (no stale replay leak)
+  pA.alive = false;
+  sent1.length = 0;
+  room.dirty = true;
+  rm.stepAll(0.03, 31500);
+  assert.equal(sent1[0].state.viewerMode, 'guess');
+  assert.equal(sent1[0].state.coachReplay, null, 'Guess mode clears coachReplay to null');
+
+  // Rematch -> new matchSeq produces a brand-new key
+  assert.equal(g.startMatch(g.hostId, 40000).ok, true);
+  g.recordActionFrame(41000, 'rematch');
+  g.startMeeting(g.players[0], 'bell', '', '红毯宴会厅', 42000);
+  g.phase = 'discuss';
+  sent1.length = 0;
+  room.dirty = true;
+  rm.stepAll(0.03, 42100);
+  assert.ok(Array.isArray(sent1[0].state.coachReplay), 'Rematch sends fresh full replay');
+  assert.ok(sent1[0].state.coachReplayKey.includes(`|${g.matchSeq}|`), 'Replay key tracks matchSeq to prevent cross-match bleed');
+});
+
 
 
 

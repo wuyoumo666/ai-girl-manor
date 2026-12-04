@@ -93,6 +93,7 @@ export class RoomManager {
       lastBroadcastPhase: '',
       dirty: true,
       sentSummaryAt: new Map(),
+      sentReplayKey: new Map(),
       engine: null
     };
     room.engine = new ManorGameEngine(
@@ -187,6 +188,7 @@ export class RoomManager {
 
     room.clients.set(clientId, ws);
     room.sentSummaryAt.delete(clientId);
+    room.sentReplayKey.delete(clientId);
     room.dirty = true;
     room.emptySince = 0;
     this.clientRoom.set(clientId, room.code);
@@ -207,6 +209,7 @@ export class RoomManager {
     if (ws && cur && cur !== ws) return; // stale socket close event after fast reconnect
     room.clients.delete(clientId);
     room.sentSummaryAt.delete(clientId);
+    room.sentReplayKey.delete(clientId);
     room.dirty = true;
     this.clientRoom.delete(clientId);
     room.engine.markHumanDisconnected(clientId, now);
@@ -230,6 +233,7 @@ export class RoomManager {
     const targetSock = room.clients.get(targetId);
     room.clients.delete(targetId);
     room.sentSummaryAt.delete(targetId);
+    room.sentReplayKey.delete(targetId);
     room.dirty = true;
     this.clientRoom.delete(targetId);
     this.clientTokens.delete(targetId);
@@ -283,6 +287,9 @@ export class RoomManager {
       if (phaseChanged && phase !== 'ended') {
         room.sentSummaryAt.clear();
       }
+      if (phaseChanged && phase !== 'discuss' && phase !== 'vote') {
+        room.sentReplayKey.clear();
+      }
       room.dirty = false;
       room.lastBroadcastAt = now;
       room.lastBroadcastPhase = phase;
@@ -296,6 +303,15 @@ export class RoomManager {
           } else {
             room.sentSummaryAt.set(clientId, snap.summary.endedAt);
           }
+        }
+        if (Array.isArray(snap.coachReplay) && snap.coachReplay.length > 0 && snap.coachReplayKey) {
+          if (room.sentReplayKey.get(clientId) === snap.coachReplayKey) {
+            snap.coachReplay = { key: snap.coachReplayKey, unchanged: true };
+          } else {
+            room.sentReplayKey.set(clientId, snap.coachReplayKey);
+          }
+        } else {
+          room.sentReplayKey.delete(clientId);
         }
         ws.send(JSON.stringify({ type: 'state', state: snap }));
       }

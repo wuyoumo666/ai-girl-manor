@@ -117,6 +117,8 @@ export class ManorGameEngine {
     this.meeting = null;
     this.meetingHistory = [];
     this.roundNumber = 0;
+    this.matchSeq = 0;
+    this.meetingSeq = 0;
     this.ejectResult = null;
     this.phaseEndsAt = 0;
     this.summary = null;
@@ -791,9 +793,19 @@ export class ManorGameEngine {
       ack: isRoam ? '🎧 收到教练密令，正在贯彻执行…' : '🎧 圆桌密令已收到，发言与投票优先服从！'
     };
     p.lastThought = `🎧 收到教练绝密指示：“${clean}”`;
+    const hadPrefetchForSeat = this.meetingBrain.prefetchCache?.has(p.id);
     this.meetingBrain.clearPrefetch(p.id);
     if (this.phase === 'roam') {
       p.ai.pendingWhisper = { text: clean, at: now };
+      // Immediately invalidate any in-flight routine patrol decision so it can never overwrite this whisper.
+      if (p.ai.tactical) {
+        p.ai.tactical.reqSeq = (p.ai.tactical.reqSeq || 0) + 1;
+      }
+    } else if (
+      (this.phase === 'alert' || (this.phase === 'discuss' && this.meeting && !this.meeting.aiSpeakingBusy)) &&
+      hadPrefetchForSeat
+    ) {
+      this.prefetchNextRegularSpeaker();
     }
     this.onEvent({ type: 'coach_whisper_sent', playerId: p.id });
     return { ok: true };
@@ -994,6 +1006,8 @@ export class ManorGameEngine {
     this.meeting = null;
     this.meetingHistory = [];
     this.roundNumber = 0;
+    this.matchSeq = (this.matchSeq || 0) + 1;
+    this.meetingSeq = 0;
     this.ejectResult = null;
     this.summary = null;
     this.allQuotes = [];
@@ -1270,6 +1284,8 @@ export class ManorGameEngine {
     if (clientId && this.hostId && clientId !== this.hostId) return false;
     this.clearVoteRevealTimers();
     this.meetingBrain.clearPrefetch();
+    this.matchSeq = (this.matchSeq || 0) + 1;
+    this.meetingSeq = 0;
     this.phase = 'lobby';
     this.players = [];
     this.bodies = [];
@@ -2820,7 +2836,9 @@ export class ManorGameEngine {
 
     this.meetingBrain.clearPrefetch();
     this.roundNumber = (this.roundNumber || 0) + 1;
+    this.meetingSeq = (this.meetingSeq || 0) + 1;
     this.meeting = {
+      sessionToken: `${this.matchSeq || 0}:${this.meetingSeq}`,
       round: this.roundNumber,
       reason,
       reporterId: reporter.id,
@@ -2862,10 +2880,7 @@ export class ManorGameEngine {
     }
 
     // Speculative alert-phase prefetch: AI #1 starts generating while the 2.6s alarm plays!
-    const firstSpeaker = this.players.find((p) => p.id === speakerQueue[0] && p.alive);
-    if (firstSpeaker?.isAI) {
-      this.meetingBrain.prefetchSpeaker(firstSpeaker, this);
-    }
+    this.prefetchNextRegularSpeaker();
 
     this.onEvent({
       type: 'meeting_alert',
@@ -2874,6 +2889,26 @@ export class ManorGameEngine {
       victimName,
       location
     });
+  }
+
+  /**
+   * Speculatively prefetches at most ONE next confirmed regular AI speaker during alarm/reading windows.
+   * Free-debate follow-ups are intentionally NOT prefetched here because speaker & target depend on full transcript.
+   */
+  prefetchNextRegularSpeaker() {
+    const m = this.meeting;
+    if (!m || (this.phase !== 'alert' && this.phase !== 'discuss')) return null;
+    if (m.aiSpeakingBusy || m.inFollowUp) return null;
+    const idx = m.speakerIndex || 0;
+    if (idx >= m.speakerQueue.length) return null;
+    for (let i = idx; i < m.speakerQueue.length; i++) {
+      const cand = this.players.find((p) => p.id === m.speakerQueue[i] && p.alive);
+      if (!cand) continue;
+      if (!cand.isAI) return null;
+      this.meetingBrain.prefetchSpeaker(cand, this);
+      return cand;
+    }
+    return null;
   }
 
   handleHumanMeetingSpeech(clientId, text, now = Date.now()) {
@@ -3403,7 +3438,8 @@ export class ManorGameEngine {
 
   stepDiscussion(now) {
     const m = this.meeting;
-    if (m.aiSpeakingBusy || now < m.nextSpeakAt) return;
+    if (!m || m.aiSpeakingBusy || now < m.nextSpeakAt) return;
+    const sessionToken = m.sessionToken || '';
 
     if (m.speakerIndex >= m.speakerQueue.length) {
       // Opening statements complete -> bounded free debate (max 3 follow-ups total, max 1 per player)
@@ -3437,17 +3473,22 @@ export class ManorGameEngine {
           speaker,
           this,
           (partial) => {
-            if (this.phase === 'discuss' && this.meeting?.liveSpeech?.speakerId === speaker.id) {
-              this.meeting.liveSpeech.text = partial;
+            if (
+              this.phase === 'discuss' &&
+              this.meeting === m &&
+              m.sessionToken === sessionToken &&
+              m.liveSpeech?.speakerId === speaker.id
+            ) {
+              m.liveSpeech.text = partial;
             }
           },
           { followUp: nextFollowUp }
         )
         .then((res) => {
+          if (this.phase !== 'discuss' || this.meeting !== m || m.sessionToken !== sessionToken) return;
           m.aiSpeakingBusy = false;
           m.liveSpeech = null;
           m.activeFollowUp = null;
-          if (this.phase !== 'discuss' || !this.meeting) return;
           speaker.lastThought = res.thought;
           const entry = {
             id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -3478,6 +3519,7 @@ export class ManorGameEngine {
           m.nextSpeakAt = Date.now() + readMs;
         })
         .catch(() => {
+          if (this.meeting !== m || m.sessionToken !== sessionToken) return;
           m.aiSpeakingBusy = false;
           m.liveSpeech = null;
           m.activeFollowUp = null;
@@ -3502,6 +3544,7 @@ export class ManorGameEngine {
         m.humanTurnDeadline = 0;
         m.speakerIndex++;
         m.nextSpeakAt = now + 600;
+        this.prefetchNextRegularSpeaker();
       }
       return;
     }
@@ -3516,14 +3559,19 @@ export class ManorGameEngine {
     };
     this.meetingBrain
       .generateSpeechStream(speaker, this, (partial) => {
-        if (this.phase === 'discuss' && this.meeting?.liveSpeech?.speakerId === speaker.id) {
-          this.meeting.liveSpeech.text = partial;
+        if (
+          this.phase === 'discuss' &&
+          this.meeting === m &&
+          m.sessionToken === sessionToken &&
+          m.liveSpeech?.speakerId === speaker.id
+        ) {
+          m.liveSpeech.text = partial;
         }
       })
       .then((res) => {
+        if (this.phase !== 'discuss' || this.meeting !== m || m.sessionToken !== sessionToken) return;
         m.aiSpeakingBusy = false;
         m.liveSpeech = null;
-        if (this.phase !== 'discuss' || !this.meeting) return;
         speaker.lastThought = res.thought;
         const entry = {
           id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -3550,12 +3598,16 @@ export class ManorGameEngine {
         // Snappy cadence matched to concise 18~42 char speeches!
         const readMs = Math.max(3200, Math.min(5400, entry.text.length * 95));
         m.nextSpeakAt = Date.now() + readMs;
+        // Start preparing the NEXT confirmed regular AI speaker while viewers read this testimony!
+        this.prefetchNextRegularSpeaker();
       })
       .catch(() => {
+        if (this.meeting !== m || m.sessionToken !== sessionToken) return;
         m.aiSpeakingBusy = false;
         m.liveSpeech = null;
         m.speakerIndex++;
         m.nextSpeakAt = Date.now() + 1200;
+        this.prefetchNextRegularSpeaker();
       });
   }
 
@@ -4102,6 +4154,10 @@ export class ManorGameEngine {
         viewerMode === 'coach' && (this.phase === 'discuss' || this.phase === 'vote')
           ? this.getCoachReplayFor(clientId)
           : null,
+      coachReplayKey:
+        viewerMode === 'coach' && (this.phase === 'discuss' || this.phase === 'vote')
+          ? `${this.roomCode}|${this.matchSeq || 0}|${this.roundNumber || 1}|${clientId}|${this.actionFrames.length}`
+          : '',
       lightsOut: this.lightsOut,
       finalDuel,
       closedDoors,
