@@ -198,6 +198,16 @@ export const ROOMS = [
     "h": 340,
     "floor": "metal",
     "accent": "#facc15"
+  },
+  {
+    "id": "tea_room",
+    "name": "古董茶室",
+    "x": 80,
+    "y": 560,
+    "w": 460,
+    "h": 360,
+    "floor": "wood_warm",
+    "accent": "#f4a261"
   }
 ];
 
@@ -250,6 +260,10 @@ export const ROOM_ANCHORS = {
   "配电室": {
     "x": 2160,
     "y": 1640
+  },
+  "古董茶室": {
+    "x": 310,
+    "y": 740
   }
 };
 
@@ -326,11 +340,25 @@ export const WALLS = [
     "h": 24
   },
   {
-    "id": "ext_h_28_4",
+    "id": "in_obs_tea_0",
     "x": 68,
     "y": 548,
-    "w": 484,
+    "w": 172,
     "h": 24
+  },
+  {
+    "id": "in_obs_tea_end",
+    "x": 380,
+    "y": 548,
+    "w": 172,
+    "h": 24
+  },
+  {
+    "id": "ext_v_4_28",
+    "x": 68,
+    "y": 548,
+    "w": 24,
+    "h": 384
   },
   {
     "id": "ext_h_31_46",
@@ -354,10 +382,17 @@ export const WALLS = [
     "h": 24
   },
   {
-    "id": "ext_h_46_3",
+    "id": "in_tea_stu_0",
     "x": 48,
     "y": 908,
-    "w": 504,
+    "w": 192,
+    "h": 24
+  },
+  {
+    "id": "in_tea_stu_end",
+    "x": 380,
+    "y": 908,
+    "w": 172,
     "h": 24
   },
   {
@@ -452,11 +487,18 @@ export const WALLS = [
     "h": 244
   },
   {
-    "id": "ext_v_27_28",
+    "id": "in_tea_gal_0",
     "x": 528,
     "y": 548,
     "w": 24,
-    "h": 384
+    "h": 112
+  },
+  {
+    "id": "in_tea_gal_end",
+    "x": 528,
+    "y": 800,
+    "w": 24,
+    "h": 132
   },
   {
     "id": "ext_v_27_77",
@@ -1104,6 +1146,26 @@ export const TASKS = [
     "x": 2030,
     "y": 1730,
     "icon": "🔋"
+  },
+  {
+    "id": "t_tea_1",
+    "roomId": "tea_room",
+    "roomName": "古董茶室",
+    "label": "冲泡英式红茶",
+    "minigame": "potion",
+    "x": 165,
+    "y": 650,
+    "icon": "🫖"
+  },
+  {
+    "id": "t_tea_2",
+    "roomId": "tea_room",
+    "roomName": "古董茶室",
+    "label": "核对宾客名录",
+    "minigame": "books",
+    "x": 165,
+    "y": 830,
+    "icon": "📖"
   }
 ];
 
@@ -1114,6 +1176,28 @@ export const POWER_BOX = {
   "roomName": "配电室",
   "radius": 90
 };
+
+// Dual-valve Fire / Toxic Mist Crisis repair points (West Study + East Kitchen)
+export const CRISIS_VALVES = [
+  {
+    "id": "valve_west",
+    "roomId": "study",
+    "roomName": "壁炉书房",
+    "label": "西翼消防阀",
+    "x": 165,
+    "y": 1020,
+    "radius": 95
+  },
+  {
+    "id": "valve_east",
+    "roomId": "kitchen",
+    "roomName": "庄园厨房",
+    "label": "东翼消防阀",
+    "x": 2350,
+    "y": 310,
+    "radius": 95
+  }
+];
 
 // Retro CCTV Security Console in Study
 export const SECURITY_DESK = {
@@ -1210,9 +1294,43 @@ export const DOORS = [
   {
     "id": "door_ele",
     "roomId": "electric",
+    "roomName": "配电室",
     "name": "配电室铁闸",
     "x": 2170,
     "y": 1468,
+    "w": 140,
+    "h": 24,
+    "vertical": false
+  },
+  {
+    "id": "door_tea_n",
+    "roomId": "tea_room",
+    "roomName": "古董茶室",
+    "name": "茶室北门",
+    "x": 240,
+    "y": 548,
+    "w": 140,
+    "h": 24,
+    "vertical": false
+  },
+  {
+    "id": "door_tea_e",
+    "roomId": "tea_room",
+    "roomName": "古董茶室",
+    "name": "茶室东门",
+    "x": 528,
+    "y": 660,
+    "w": 24,
+    "h": 140,
+    "vertical": true
+  },
+  {
+    "id": "door_cel",
+    "roomId": "cellar",
+    "roomName": "幽暗地窖",
+    "name": "地窖石门",
+    "x": 1440,
+    "y": 1188,
     "w": 140,
     "h": 24,
     "vertical": false
@@ -1268,6 +1386,14 @@ export const CANDLES = [
   {
     "x": 2365,
     "y": 1545
+  },
+  {
+    "x": 135,
+    "y": 605
+  },
+  {
+    "x": 485,
+    "y": 875
   }
 ];
 
@@ -1524,7 +1650,18 @@ export const WAYPOINTS = [
     "neighbors": [
       "obs_ne",
       "d_obs_gal",
+      "obs_s",
       "obs_sw"
+    ]
+  },
+  {
+    "id": "obs_s",
+    "x": 310,
+    "y": 440,
+    "neighbors": [
+      "obs_e",
+      "obs_sw",
+      "d_obs_tea"
     ]
   },
   {
@@ -1533,6 +1670,7 @@ export const WAYPOINTS = [
     "y": 440,
     "neighbors": [
       "obs_nw",
+      "obs_s",
       "obs_e"
     ]
   },
@@ -1722,7 +1860,8 @@ export const WAYPOINTS = [
     "y": 710,
     "neighbors": [
       "gal_nw",
-      "gal_midl"
+      "gal_midl",
+      "d_tea_gal"
     ]
   },
   {
@@ -1960,8 +2099,19 @@ export const WAYPOINTS = [
     "x": 150,
     "y": 1040,
     "neighbors": [
+      "stu_n",
       "stu_ne",
       "stu_w"
+    ]
+  },
+  {
+    "id": "stu_n",
+    "x": 310,
+    "y": 1040,
+    "neighbors": [
+      "stu_nw",
+      "stu_ne",
+      "d_tea_stu"
     ]
   },
   {
@@ -1969,6 +2119,7 @@ export const WAYPOINTS = [
     "x": 430,
     "y": 1040,
     "neighbors": [
+      "stu_n",
       "stu_nw",
       "stu_e"
     ]
@@ -2167,6 +2318,52 @@ export const WAYPOINTS = [
     "neighbors": [
       "ele_w",
       "ele_n"
+    ]
+  },
+  {
+    "id": "d_obs_tea",
+    "x": 310,
+    "y": 560,
+    "neighbors": [
+      "obs_s",
+      "tea_c"
+    ]
+  },
+  {
+    "id": "d_tea_gal",
+    "x": 540,
+    "y": 730,
+    "neighbors": [
+      "tea_c",
+      "gal_wl"
+    ]
+  },
+  {
+    "id": "d_tea_stu",
+    "x": 310,
+    "y": 920,
+    "neighbors": [
+      "tea_c",
+      "stu_n"
+    ]
+  },
+  {
+    "id": "tea_c",
+    "x": 310,
+    "y": 730,
+    "neighbors": [
+      "d_obs_tea",
+      "d_tea_gal",
+      "d_tea_stu",
+      "tea_w"
+    ]
+  },
+  {
+    "id": "tea_w",
+    "x": 180,
+    "y": 730,
+    "neighbors": [
+      "tea_c"
     ]
   }
 ];

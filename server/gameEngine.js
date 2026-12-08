@@ -1,6 +1,7 @@
 import {
   BELL_POINT,
   CCTV_CAMERAS,
+  CRISIS_VALVES,
   DOORS,
   getRoomAt,
   POWER_BOX,
@@ -15,10 +16,13 @@ import {
   BOMB_FUSE_SEC,
   COACH_WHISPERS_PER_ROUND,
   BOMB_PASS_COOLDOWN_MS,
+  CRISIS_DURATION_SEC,
+  CRISIS_VALVE_HOLD_SEC,
   DOOR_LOCK_COOLDOWN_SEC,
   DOOR_LOCK_DURATION_SEC,
   EJECT_DURATION_MS,
   EMERGENCY_COOLDOWN_SEC,
+  HIDDEN_BODY_STEP_RANGE,
   HUMAN_TURN_SEC,
   INSPECT_COOLDOWN_SEC,
   isDuckRole,
@@ -59,7 +63,9 @@ import {
 import { initRoundPlaybook, recordRoundMemory } from './aiMemory.js';
 import { stepAIRoam } from './aiMotion.js';
 import {
+  canPlayerSeeBody,
   canPlayerSeePoint,
+  canReachBody,
   dist2D,
   isSegmentClear,
   resolveBodyCollisions,
@@ -107,6 +113,7 @@ export class ManorGameEngine {
     this.lightsOut = false;
     this.lightsOutAt = 0;
     this.powerFixProgress = 0;
+    this.fireCrisis = null; // { startedAt, expiresAt, valves: { [valveId]: { fixed, progress, by } } }
     this.lastSabotageAt = 0;
     this.doorLocks = new Map(); // doorId -> expiresAt
     this.lastDoorLockAt = 0;
@@ -171,6 +178,7 @@ export class ManorGameEngine {
       }),
       bodies: this.bodies.map((b) => ({
         id: b.id,
+        hiddenFromGood: Boolean(b.hiddenFromGood),
         victimName: b.victimName,
         x: Math.round(b.x),
         y: Math.round(b.y),
@@ -250,7 +258,7 @@ export class ManorGameEngine {
         nameCounts.set(vp.name, (nameCounts.get(vp.name) || 0) + 1);
       }
       const twinNames = [...nameCounts.entries()].filter(([, cnt]) => cnt >= 2).map(([n]) => n);
-      const visBodies = f.bodies.filter((b) => canPlayerSeePoint(observer, b.x, b.y, f.lightsOut, f.closedDoors));
+      const visBodies = f.bodies.filter((b) => canPlayerSeeBody(observer, b, f.lightsOut, f.closedDoors));
       const heardSounds = (f.sounds || []).filter((s) => dist2D(meAt.x, meAt.y, s.x, s.y) <= KILL_SOUND_RANGE);
 
       const tags = [];
@@ -811,6 +819,22 @@ export class ManorGameEngine {
     return { ok: true };
   }
 
+  recordStrategyNote(player, thought, round = 1) {
+    if (!player?.ai || !thought) return;
+    const clean = String(thought).replace(/\s+/g, ' ').trim().slice(0, 52);
+    if (!clean || clean === '梳理路线再定票') return;
+    if (!Array.isArray(player.ai.strategyNotes)) player.ai.strategyNotes = [];
+    const tag = `[第${round}轮] ${clean}`;
+    const prefix = `[第${round}轮] `;
+    const prevIdx = player.ai.strategyNotes.findIndex((n) => n.startsWith(prefix));
+    if (prevIdx >= 0) {
+      player.ai.strategyNotes[prevIdx] = tag;
+    } else {
+      player.ai.strategyNotes.push(tag);
+      if (player.ai.strategyNotes.length > 2) player.ai.strategyNotes.shift();
+    }
+  }
+
   getViewerMode(clientId) {
     if (this.phase === 'ended') return 'spectator';
     const me = this.players.find((p) => p.id === clientId) || null;
@@ -945,9 +969,13 @@ export class ManorGameEngine {
     if (cfg.totalPlayers >= 5 && cfg.totalPlayers <= 8) this.totalPlayers = Math.floor(cfg.totalPlayers);
     if (cfg.duckCount === 1 || cfg.duckCount === 2) this.duckCount = cfg.duckCount;
     if (cfg.enabledRoles && typeof cfg.enabledRoles === 'object') {
+      const providedKeys = Object.keys(cfg.enabledRoles);
+      const isFullPresetMap = providedKeys.length >= 4;
       for (const id of SPECIAL_ROLE_IDS) {
         if (typeof cfg.enabledRoles[id] === 'boolean') {
           this.enabledRoles[id] = cfg.enabledRoles[id];
+        } else if (isFullPresetMap) {
+          this.enabledRoles[id] = false;
         }
       }
       this.enableSpecialRoles = SPECIAL_ROLE_IDS.some((id) => this.enabledRoles[id]);
@@ -998,6 +1026,7 @@ export class ManorGameEngine {
     this.lightsOut = false;
     this.lightsOutAt = 0;
     this.powerFixProgress = 0;
+    this.fireCrisis = null;
     this.lastSabotageAt = now;
     this.doorLocks = new Map();
     this.lastDoorLockAt = now - DOOR_LOCK_COOLDOWN_SEC * 1000;
@@ -1074,7 +1103,7 @@ export class ManorGameEngine {
 
     const useSpecial = Boolean(this.enableSpecialRoles);
     const roleOn = (id) => Boolean(useSpecial && this.enabledRoles?.[id]);
-    const enabledDuckSpecials = ['morphling', 'demolitionist'].filter((id) => roleOn(id));
+    const enabledDuckSpecials = ['morphling', 'demolitionist', 'professional'].filter((id) => roleOn(id));
     let duckPool;
     if (!enabledDuckSpecials.length) {
       duckPool = ['duck', 'duck'];
@@ -1087,15 +1116,23 @@ export class ManorGameEngine {
     for (let i = 0; i < actualDucks; i++) {
       shuffled[cursor++].role = duckPool[i % duckPool.length];
     }
-    if (roleOn('sheriff') && cursor < shuffled.length) shuffled[cursor++].role = 'sheriff';
-    if (roleOn('detective') && cursor < shuffled.length) shuffled[cursor++].role = 'detective';
-    if (roleOn('canadian') && cursor < shuffled.length) shuffled[cursor++].role = 'canadian';
     const enabledNeutrals = shuffleArray(['pelican', 'dodo'].filter((id) => roleOn(id)));
-    if (enabledNeutrals.length && cursor < shuffled.length && this.players.length >= 5) {
-      shuffled[cursor++].role = enabledNeutrals[0];
-      if (this.players.length >= 7 && enabledNeutrals.length >= 2 && cursor < shuffled.length) {
-        shuffled[cursor++].role = enabledNeutrals[1];
-      }
+    const neutralSlots =
+      enabledNeutrals.length && this.players.length >= 5
+        ? this.players.length >= 7 && enabledNeutrals.length >= 2
+          ? 2
+          : 1
+        : 0;
+    const goodSlots = Math.max(0, shuffled.length - cursor - neutralSlots);
+    const goodSpecialCap = goodSlots >= 4 ? goodSlots - 1 : goodSlots;
+    const coreGoodSpecials = ['sheriff', 'detective'].filter((id) => roleOn(id));
+    const flexGoodSpecials = shuffleArray(['canadian', 'celebrity', 'birdwatcher'].filter((id) => roleOn(id)));
+    const goodSpecialQueue = [...coreGoodSpecials, ...flexGoodSpecials].slice(0, goodSpecialCap);
+    for (const roleId of goodSpecialQueue) {
+      if (cursor < shuffled.length) shuffled[cursor++].role = roleId;
+    }
+    for (let i = 0; i < neutralSlots && cursor < shuffled.length; i++) {
+      shuffled[cursor++].role = enabledNeutrals[i];
     }
     while (cursor < shuffled.length) shuffled[cursor++].role = 'goose';
 
@@ -1176,6 +1213,7 @@ export class ManorGameEngine {
       coachWhisper: null,
       bubbleText: '',
       bubbleUntil: 0,
+      bubbleSecretDuck: false,
       ai: {
         seed: seed + 1,
         path: [],
@@ -1313,20 +1351,26 @@ export class ManorGameEngine {
     return true;
   }
 
-  setPlayerBubble(player, text, now = Date.now(), durationMs = 5400) {
+  setPlayerBubble(player, text, now = Date.now(), durationMs = 5400, options = {}) {
     player.bubbleText = String(text || '').trim().slice(0, 48);
     player.bubbleUntil = player.bubbleText ? now + durationMs : 0;
+    player.bubbleSecretDuck = Boolean(player.bubbleText && options?.secretDuck);
   }
 
-  postRoamChat(speaker, target, text, intent = 'chat', now = Date.now(), isReply = false, replyToId = null) {
+  postRoamChat(speaker, target, text, intent = 'chat', now = Date.now(), isReply = false, replyToId = null, options = {}) {
     if (this.phase !== 'roam' || !speaker?.alive || speaker.swallowedBy) return false;
     const clean = String(text || '').trim().slice(0, 48);
     if (!clean) return false;
+    const secretDuck = Boolean(options?.secretDuck && isDuckRole(speaker.role) && (!target || isDuckRole(target.role)));
 
-    this.setPlayerBubble(speaker, clean, now, 5400);
+    this.setPlayerBubble(speaker, clean, now, secretDuck ? 6000 : 5400, { secretDuck });
     const roomName = getRoomAt(speaker.x, speaker.y).name;
-    const speakerDisp = this.getDisplayedIdentity(speaker, now);
-    const targetDisp = target ? this.getDisplayedIdentity(target, now) : null;
+    const speakerDisp = secretDuck ? { name: speaker.name, color: speaker.color } : this.getDisplayedIdentity(speaker, now);
+    const targetDisp = target
+      ? secretDuck
+        ? { name: target.name, color: target.color }
+        : this.getDisplayedIdentity(target, now)
+      : null;
     const entry = {
       id: `rc_${now}_${Math.random().toString(36).slice(2, 5)}`,
       speakerId: speaker.id,
@@ -1342,23 +1386,32 @@ export class ManorGameEngine {
       y: Math.round(speaker.y),
       text: clean,
       intent,
+      secretDuck,
       time: now
     };
     this.roamChatLog.push(entry);
     if (this.roamChatLog.length > 24) this.roamChatLog.shift();
 
     const closedDoors = this.getClosedDoors(now);
-    const lineForMemory = `[在${roomName}] ${speakerDisp.name}对${targetDisp?.name || '周围'}说：“${clean}”`;
+    const lineForMemory = secretDuck
+      ? `[秘密密谋@${roomName}] ${speakerDisp.name}低声对${targetDisp?.name || '队友'}说：“${clean}”`
+      : `[在${roomName}] ${speakerDisp.name}对${targetDisp?.name || '周围'}说：“${clean}”`;
     for (const other of this.players) {
       if (!other.alive || other.swallowedBy) continue;
+      if (secretDuck && !isDuckRole(other.role)) continue;
       const canHear =
         other.id === speaker.id ||
+        (secretDuck && other.id === target?.id) ||
         (dist2D(speaker.x, speaker.y, other.x, other.y) <= ROAM_CHAT_RANGE + 110 &&
           canPlayerSeePoint(other, speaker.x, speaker.y, this.lightsOut, closedDoors));
       if (!canHear) continue;
       if (!other.ai.roamChats) other.ai.roamChats = [];
       other.ai.roamChats.push({ text: lineForMemory, at: now });
       if (other.ai.roamChats.length > 5) other.ai.roamChats.shift();
+    }
+
+    if (secretDuck && !isReply) {
+      this.recordTimeline('🤫', 'sabotage', `坏鸭 ${speaker.name} 与 ${target?.name || '队友'} 在${roomName}低声密谋：“${clean}”`, roomName, now);
     }
 
     if (!isReply && target && target.alive && !target.swallowedBy && target.isAI && !target.ai.pendingChat) {
@@ -1369,6 +1422,9 @@ export class ManorGameEngine {
         text: clean,
         intent,
         roomName,
+        secretDuck,
+        planRoom: options?.planRoom || '',
+        planTarget: options?.planTarget || '',
         replyAt: now + 900 + Math.floor(Math.random() * 500)
       };
     }
@@ -1380,7 +1436,8 @@ export class ManorGameEngine {
       x: speaker.x,
       y: speaker.y,
       name: speakerDisp.name,
-      text: clean
+      text: clean,
+      secretDuck
     });
     return true;
   }
@@ -1418,7 +1475,7 @@ export class ManorGameEngine {
   }
 
   canSabotage(now) {
-    return !this.lightsOut && now - this.lastSabotageAt >= SABOTAGE_COOLDOWN_SEC * 1000;
+    return !this.lightsOut && !this.fireCrisis && now - this.lastSabotageAt >= SABOTAGE_COOLDOWN_SEC * 1000;
   }
 
   canDoorLock(now) {
@@ -1449,12 +1506,26 @@ export class ManorGameEngine {
         dist2D(player.x, player.y, a.x + a.w / 2, a.y + a.h / 2) -
         dist2D(player.x, player.y, b.x + b.w / 2, b.y + b.h / 2)
     )[0];
-    this.doorLocks.set(nearest.id, now + DOOR_LOCK_DURATION_SEC * 1000);
+    const expiresAt = now + DOOR_LOCK_DURATION_SEC * 1000;
+    const roomGroup = unlocked.filter((d) => d.roomId === nearest.roomId);
+    for (const d of roomGroup) {
+      this.doorLocks.set(d.id, expiresAt);
+    }
     this.lastDoorLockAt = now;
+    const label = roomGroup.length > 1 ? `${nearest.roomName || '房间'}全门(${roomGroup.length}扇)` : nearest.name;
+    // Human-like reflex: an innocent player trapped inside the newly slammed room reacts out loud!
+    for (const p of this.players) {
+      if (!p.alive || p.swallowedBy || isDuckRole(p.role) || p.bubbleText) continue;
+      if (getRoomAt(p.x, p.y).id === nearest.roomId) {
+        this.setPlayerBubble(p, '🚪 哎门怎么啪地锁了？！屋里谁别过来！！', now, 3400);
+        break;
+      }
+    }
     this.onEvent({
       type: 'door_locked',
       doorId: nearest.id,
-      doorName: nearest.name,
+      doorIds: roomGroup.map((d) => d.id),
+      doorName: label,
       x: nearest.x + nearest.w / 2,
       y: nearest.y + nearest.h / 2
     });
@@ -1497,6 +1568,7 @@ export class ManorGameEngine {
     this.lightsOut = false;
     this.lightsOutAt = 0;
     this.powerFixProgress = 0;
+    this.fireCrisis = null;
     this.lastSabotageAt = now;
     this.onEvent({ type: 'lights_fixed', by: p.name });
     this.checkWinConditions(now);
@@ -1509,11 +1581,117 @@ export class ManorGameEngine {
     this.lightsOutAt = now;
     this.powerFixProgress = 0;
     this.lastSabotageAt = now;
+    this.lastSabotageKind = 'lights';
     for (const pl of this.players) pl.watchingCamIndex = -1;
     this.onEvent({ type: 'lights_out', by: player.name });
     this.recordTimeline('⚡', 'sabotage', `${player.name}（${ROLES[player.role].name}）拉闸切断了庄园供电`, '', now);
     this.recordActionFrame(now, 'lights_out');
     return true;
+  }
+
+  triggerFireCrisis(player, now = Date.now()) {
+    if (this.phase !== 'roam' || !player?.alive || player.swallowedBy || !isDuckRole(player.role) || !this.canSabotage(now)) {
+      return false;
+    }
+    const valves = {};
+    for (const v of CRISIS_VALVES) {
+      valves[v.id] = { fixed: false, progress: 0, by: '' };
+    }
+    this.fireCrisis = {
+      startedAt: now,
+      expiresAt: now + CRISIS_DURATION_SEC * 1000,
+      valves
+    };
+    this.lastSabotageAt = now;
+    this.lastSabotageKind = 'fire';
+    this.onEvent({ type: 'fire_crisis_started', by: player.name, durationSec: CRISIS_DURATION_SEC });
+    this.recordTimeline('🔥', 'sabotage', `${player.name}（${ROLES[player.role].name}）引发了庄园失火危机（双消防阀倒计时 ${CRISIS_DURATION_SEC}s）`, '', now);
+    this.recordActionFrame(now, 'fire_crisis');
+    return true;
+  }
+
+  progressCrisisValve(player, valveId, dt, now = Date.now()) {
+    if (!this.fireCrisis || !player?.alive || player.swallowedBy) return false;
+    const valveMeta = CRISIS_VALVES.find((v) => v.id === valveId);
+    const vState = this.fireCrisis.valves?.[valveId];
+    if (!valveMeta || !vState || vState.fixed) return false;
+    if (dist2D(player.x, player.y, valveMeta.x, valveMeta.y) > valveMeta.radius + 35) return false;
+    vState.progress = Math.min(CRISIS_VALVE_HOLD_SEC, (vState.progress || 0) + dt);
+    if (vState.progress >= CRISIS_VALVE_HOLD_SEC) {
+      vState.fixed = true;
+      vState.by = player.name;
+      this.onEvent({ type: 'fire_valve_closed', valveId, roomName: valveMeta.roomName, by: player.name });
+      this.recordTimeline('🧯', 'fix', `${player.name}（${ROLES[player.role].name}）关闭了${valveMeta.roomName}的${valveMeta.label}`, valveMeta.roomName, now);
+      player.addClue(`我在「${valveMeta.roomName}」亲手关闭了${valveMeta.label}协助救火`, null, 0, now);
+      const allFixed = CRISIS_VALVES.every((v) => this.fireCrisis?.valves?.[v.id]?.fixed);
+      if (allFixed) {
+        this.fireCrisis = null;
+        this.lastSabotageAt = now;
+        this.onEvent({ type: 'fire_crisis_fixed', by: player.name });
+        this.recordTimeline('✅', 'fix', `双消防阀全部关闭，庄园失火危机已解除！`, valveMeta.roomName, now);
+        this.checkWinConditions(now);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  getFireCrisisSnapshot(now = Date.now()) {
+    if (!this.fireCrisis) return null;
+    return {
+      leftSec: Math.max(0, Math.ceil((this.fireCrisis.expiresAt - now) / 1000)),
+      valves: CRISIS_VALVES.map((v) => {
+        const st = this.fireCrisis.valves?.[v.id] || { fixed: false, progress: 0, by: '' };
+        return {
+          id: v.id,
+          roomName: v.roomName,
+          label: v.label,
+          x: v.x,
+          y: v.y,
+          fixed: Boolean(st.fixed),
+          progressPct: Number((Math.min(1, (st.progress || 0) / CRISIS_VALVE_HOLD_SEC)).toFixed(2))
+        };
+      })
+    };
+  }
+
+  notifyCelebrityDeath(victim, now = Date.now()) {
+    if (!victim || victim.role !== 'celebrity') return;
+    const sec = Math.max(0, Math.round((now - (this.matchStartedAt || now)) / 1000));
+    const timeStr = this.formatElapsedSec(sec);
+    const closedDoors = this.getClosedDoors(now);
+    for (const p of this.players) {
+      if (!p.alive || p.swallowedBy || p.id === victim.id) continue;
+      if (ROLES[p.role].faction !== 'goose') continue;
+      const nearby = this.players
+        .filter(
+          (o) =>
+            o.alive &&
+            !o.swallowedBy &&
+            o.id !== p.id &&
+            o.id !== victim.id &&
+            canPlayerSeePoint(p, o.x, o.y, this.lightsOut, closedDoors)
+        )
+        .map((o) => this.getDisplayedIdentity(o, now).name);
+      const witnessNote = nearby.length ? `，当时我视野内与我同场的活人：${nearby.join('、')}` : '，当时我身旁无人';
+      p.addClue(
+        `🌟 网红(${victim.name})在 ${timeStr} 刚刚遇害${witnessNote}（网红遇害瞬间可作黄金时间证人！）`,
+        null,
+        0,
+        now,
+        true
+      );
+      for (const n of nearby) {
+        p.suspectScores.set(n, (p.suspectScores.get(n) || 0) - 10);
+      }
+    }
+    this.recordTimeline('🌟', 'alert', `网红 ${victim.name} 遇害，所有存活好人瞬间收到了死亡时刻广播！`, '', now);
+    this.onEvent({
+      type: 'celebrity_died',
+      victimId: victim.id,
+      victimName: victim.name,
+      timeStr
+    });
   }
 
   progressPowerFix(player, dt, now) {
@@ -1862,13 +2040,17 @@ export class ManorGameEngine {
     const rm = getRoomAt(target.x, target.y).name;
     target.bomb = { ...holder.bomb, armedNotified: true, lastPassAt: now, prevHolderId: holder.id };
     holder.bomb = null;
+    holder.ai.bombSuspectNames = [];
     holder.ai.fleeBombFromId = target.id;
     holder.ai.fleeBombUntil = target.bomb.explodesAt;
+    target.ai.bombSuspectNames = [holder.name];
+    target.ai.lastBombShoutAt = now;
     holder.addClue(`💣 在${rm}把身上的定时炸弹传给了 ${target.name}`, null, 0, now);
     target.addClue(`💣 在${rm}被 ${holder.name} 传了定时炸弹（传弹的人也可能是受害好人，真炸弹王是最初悄悄埋弹的人）`, null, 0, now);
     holder.lastThought = `😅 险！成功把定时炸弹传给了 ${target.name}，快跑远点！`;
     target.lastThought = `💣 糟了！${holder.name} 把定时炸弹传到了我身上，快找人传出去！`;
-    this.setPlayerBubble(target, `💣 糟了！炸弹传到我身上了！`, now, 3200);
+    this.setPlayerBubble(holder, `😅 呼差点炸飞！${target.name}接着，我先溜了！`, now, 2800);
+    this.setPlayerBubble(target, `💣 卧槽${holder.name}把雷甩我干嘛！别跑！！`, now, 2800);
     this.recordTimeline('🏃', 'bomb', `${holder.name} 把身上的定时炸弹传给了 ${target.name}`, rm, now);
     // Anyone in direct sightline of the bomb handoff immediately scatters away from the new carrier!
     const closedDoors = this.getClosedDoors(now);
@@ -1879,7 +2061,7 @@ export class ManorGameEngine {
         w.ai.fleeBombUntil = target.bomb.explodesAt;
         if (!w.ai.lastBombPanicAt || now - w.ai.lastBombPanicAt > 4000) {
           w.ai.lastBombPanicAt = now;
-          this.setPlayerBubble(w, `😱 ${target.name}接了炸弹！快跑！`, now, 3000);
+          this.setPlayerBubble(w, `😱 啊！炸弹传给${target.name}了，快散开！！`, now, 3000);
         }
       }
     }
@@ -1938,8 +2120,18 @@ export class ManorGameEngine {
           } else {
             p.addClue(`💣 在${rmArm}突然发现身上响起了定时炸弹（埋弹的炸弹王刚才就在附近！）`, null, 0, now);
           }
-          p.lastThought = `💣 糟了！身上突然绑着定时炸弹，快找人传出去！`;
-          this.setPlayerBubble(p, `💣 糟了！我身上响炸弹了！`, now, 3200);
+          p.ai.bombSuspectNames = recentNear.slice(-2);
+          p.ai.lastBombShoutAt = now;
+          p.lastThought = recentNear.length
+            ? `💣 卧槽身上响炸弹了！刚贴近过我的是${recentNear.slice(-2).join('、')}，快追上去反手还雷！`
+            : `💣 糟了！身上突然绑着定时炸弹，快找人传出去！`;
+          const armShout =
+            recentNear.length === 1
+              ? `💣 卧槽！${recentNear[0]}刚是不是你给我塞的雷？！别跑！！`
+              : recentNear.length >= 2
+                ? `💣 卧槽身上响炸弹了！${recentNear[0]}、${recentNear[1]}刚谁贴的我？！`
+                : `💣 卧槽谁给我塞的定时炸弹？！救命啊！！`;
+          this.setPlayerBubble(p, armShout, now, 3200);
           this.onEvent({
             type: 'bomb_armed',
             targetId: p.id,
@@ -2005,6 +2197,7 @@ export class ManorGameEngine {
         roomName: rm
       };
       this.bodies.push(body);
+      this.notifyCelebrityDeath(p, now);
 
       // Case B: Pelican swallowed a bomb carrier -> bomb keeps ticking inside belly and blows up BOTH the carrier AND the Pelican!
       // Any other living bystanders inside the Pelican's belly are released alive when the Pelican explodes.
@@ -2563,6 +2756,7 @@ export class ManorGameEngine {
         now
       );
       this.recordInstantWitnesses('sheriff_misfire', killer, target, target.x, target.y, rmT, now);
+      this.notifyCelebrityDeath(target, now);
       this.notifyKillSoundListeners(killer, target, target.x, target.y, rmT, now);
       this.onEvent({
         type: 'sheriff_misfire',
@@ -2615,11 +2809,13 @@ export class ManorGameEngine {
       victimId: target.id,
       victimName: target.name,
       color: target.color,
+      hiddenFromGood: killer.role === 'professional',
       x: target.x,
       y: target.y,
       roomName: rm
     };
     this.bodies.push(body);
+    this.notifyCelebrityDeath(target, now);
     const witnessInfo = this.recordInstantWitnesses(
       killer.role === 'sheriff' ? 'sheriff_kill' : 'duck_kill',
       killer,
@@ -2705,7 +2901,7 @@ export class ManorGameEngine {
           [other, reporter, otherSeesRep]
         ];
         for (const [viewer, peer, visible] of pairs) {
-          if (!visible) continue;
+          if (!visible || !canPlayerSeeBody(viewer, body, this.lightsOut, closedDoors)) continue;
           const alreadyKnowsKill =
             body.killerId === viewer.id ||
             (viewer.hardClues || []).some(
@@ -2734,14 +2930,15 @@ export class ManorGameEngine {
         }
       }
     }
-    this.startMeeting(reporter, 'body', body.victimName, body.roomName, now, isCanadianAuto, body.cause || 'kill');
+    const deathCause = body.hiddenFromGood ? 'professional' : body.cause || 'kill';
+    this.startMeeting(reporter, 'body', body.victimName, body.roomName, now, isCanadianAuto, deathCause);
     return true;
   }
 
   canRingEmergencyBell(player, now = Date.now()) {
     if (this.phase !== 'roam' || !player?.alive || player.swallowedBy) return false;
-    // Official Goose Goose Duck rule: Cannot call Emergency Meeting during active sabotage (Lights Out) or 1v1 Final Duel!
-    if (this.lightsOut || this.isFinalDuel()) return false;
+    // Official Goose Goose Duck rule: Cannot call Emergency Meeting during active sabotage or 1v1 Final Duel!
+    if (this.lightsOut || this.fireCrisis || this.isFinalDuel()) return false;
     if ((player.meetingsLeft ?? 0) <= 0) return false;
     if (now - this.roamStartedAt < EMERGENCY_COOLDOWN_SEC * 1000) return false;
     return true;
@@ -2761,9 +2958,11 @@ export class ManorGameEngine {
     this.lightsOut = false;
     this.lightsOutAt = 0;
     this.powerFixProgress = 0;
+    this.fireCrisis = null;
     this.doorLocks.clear();
     this.bodies = []; // Clear old bodies once meeting starts
     this.pendingCanadianReport = null;
+    const digestedNames = [];
     for (const p of this.players) {
       // Flush each living player's final room into roomHistory before meeting starts so fast reporters never omit the room they just entered!
       if (p.alive && !p.swallowedBy && p.ai?.roomHistory) {
@@ -2784,6 +2983,8 @@ export class ManorGameEngine {
         p.diedRound = (this.roundNumber || 0) + 1;
         p.swallowedBy = null;
         p.deathReason = `被鹈鹕(${peli?.name || ''})吞食消化`;
+        digestedNames.push(p.name);
+        this.notifyCelebrityDeath(p, now);
         if (peli) peli.kills++;
         this.recordTimeline(
           '🦅',
@@ -2801,6 +3002,7 @@ export class ManorGameEngine {
       p.taskProgress = 0;
       p.bubbleText = '';
       p.bubbleUntil = 0;
+      p.bubbleSecretDuck = false;
       p.ai.fleeAfterKillUntil = 0;
       p.ai.pendingChat = null;
       p.ai.heardSound = null;
@@ -2848,6 +3050,7 @@ export class ManorGameEngine {
       location,
       deathCause,
       canadianTrigger,
+      digestedNames,
       speakerQueue,
       speakerIndex: 0,
       nextSpeakAt: 0,
@@ -3306,12 +3509,32 @@ export class ManorGameEngine {
     }
 
     // ROAM PHASE
+    if (this.fireCrisis && now >= this.fireCrisis.expiresAt) {
+      this.fireCrisis = null;
+      this.finishMatch('duck', '庄园失火危机倒计时归零仍未扑灭，坏鸭阵营掌控庄园获胜！', now);
+      return;
+    }
+
     if (this.lightsOut && this.lightsOutAt > 0 && now - this.lightsOutAt >= LIGHTS_AUTO_RESTORE_SEC * 1000) {
       this.lightsOut = false;
       this.lightsOutAt = 0;
       this.powerFixProgress = 0;
       this.lastSabotageAt = now;
       this.onEvent({ type: 'lights_fixed', by: '备用发电机' });
+    }
+
+    // Professional Killer hidden bodies: Good players cannot see them, but stepping directly over one triggers auto-report!
+    const hiddenBodies = this.bodies.filter((b) => b.hiddenFromGood);
+    if (hiddenBodies.length) {
+      const closedDoors = this.getClosedDoors(now);
+      for (const p of this.players) {
+        if (!p.alive || p.swallowedBy || ROLES[p.role].faction !== 'goose') continue;
+        const stepped = hiddenBodies.find((b) => canReachBody(p, b, HIDDEN_BODY_STEP_RANGE, closedDoors));
+        if (stepped) {
+          this.reportBody(p, stepped, now, false);
+          return;
+        }
+      }
     }
 
     if (this.pendingCanadianReport && now >= this.pendingCanadianReport.triggerAt) {
@@ -3490,6 +3713,7 @@ export class ManorGameEngine {
           m.liveSpeech = null;
           m.activeFollowUp = null;
           speaker.lastThought = res.thought;
+          if (res.source === 'llm') this.recordStrategyNote(speaker, res.thought, m.round || 1);
           const entry = {
             id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             speakerId: speaker.id,
@@ -3573,6 +3797,7 @@ export class ManorGameEngine {
         m.aiSpeakingBusy = false;
         m.liveSpeech = null;
         speaker.lastThought = res.thought;
+        if (res.source === 'llm') this.recordStrategyNote(speaker, res.thought, m.round);
         const entry = {
           id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           speakerId: speaker.id,
@@ -3746,7 +3971,7 @@ export class ManorGameEngine {
 
     // 4. Official task win: ONLY when Good Geese are still alive, sabotage is cleared, and 100% of fixed tasks are done!
     const { done, total } = this.getTaskCounts();
-    if (aliveGeese > 0 && !this.lightsOut && total > 0 && done >= total) {
+    if (aliveGeese > 0 && !this.lightsOut && !this.fireCrisis && total > 0 && done >= total) {
       this.finishMatch('goose', '庄园所有任务已 100% 完成，好人阵营获胜！', now);
       return true;
     }
@@ -3844,6 +4069,10 @@ export class ManorGameEngine {
         case 'lights_out':
         case 'lights_fixed':
           return { type: event.type };
+        case 'fire_crisis_started':
+        case 'fire_valve_closed':
+        case 'fire_crisis_fixed':
+          return { type: event.type, roomName: event.roomName || '', durationSec: event.durationSec || 0 };
         default:
           return null;
       }
@@ -3864,6 +4093,13 @@ export class ManorGameEngine {
       case 'lights_out':
       case 'lights_fixed':
         return { type: event.type };
+      case 'fire_crisis_started':
+      case 'fire_valve_closed':
+      case 'fire_crisis_fixed':
+        return { type: event.type, roomName: event.roomName || '', durationSec: event.durationSec || 0 };
+      case 'celebrity_died':
+        // Celebrity death alert is strictly exclusive to Good Geese (Ducks/Neutrals never receive it).
+        return ROLES[me.role]?.faction === 'goose' ? event : null;
       case 'door_locked':
         if (!canHearWithin(event.x, event.y, 650) && !this.canViewerSeeFx(me, event.x, event.y, now)) {
           return null;
@@ -3906,6 +4142,7 @@ export class ManorGameEngine {
       case 'coach_whisper_sent':
         return isMine(event.playerId) ? event : null;
       case 'roam_chat': {
+        if (event.secretDuck && !isDuckRole(me.role)) return null;
         const direct = isMine(event.speakerId, event.targetId);
         const nearbyVisible =
           canHearWithin(event.x, event.y, ROAM_CHAT_RANGE + 110) && this.canViewerSeeFx(me, event.x, event.y, now);
@@ -3914,7 +4151,8 @@ export class ManorGameEngine {
           type: 'roam_chat',
           speakerId: isMine(event.speakerId) ? event.speakerId : event.publicSpeakerId || event.speakerId,
           name: event.name,
-          text: event.text
+          text: event.text,
+          secretDuck: Boolean(event.secretDuck)
         };
       }
       case 'meeting_speech':
@@ -4052,7 +4290,20 @@ export class ManorGameEngine {
         facing: p.facing,
         doingTask: inVision && !isGuessMode ? Boolean(p.doingTaskId) : false,
         roomName: !isGuessMode && (inVision || p.id === clientId) ? getRoomAt(p.x, p.y).name : '',
-        bubbleText: !isGuessMode && inVision && p.bubbleUntil > now ? p.bubbleText : '',
+        bubbleText:
+          !isGuessMode &&
+          inVision &&
+          p.bubbleUntil > now &&
+          (!p.bubbleSecretDuck || omniscient || (me && isDuckRole(me.role)))
+            ? p.bubbleText
+            : '',
+        bubbleSecret: Boolean(
+          !isGuessMode &&
+            inVision &&
+            p.bubbleUntil > now &&
+            p.bubbleSecretDuck &&
+            (omniscient || (me && isDuckRole(me.role)))
+        ),
         thought: omniscient ? p.lastThought : ''
       };
       if (omniscient || isGuessMode || p.id === clientId || !this.isDisguised(p, now)) return [entry];
@@ -4080,12 +4331,16 @@ export class ManorGameEngine {
 
     const visibleBodies = isGuessMode
       ? []
-      : this.bodies.filter(
-          (b) =>
+      : this.bodies.filter((b) => {
+          if (b.hiddenFromGood && !omniscient && me && ROLES[me.role]?.faction === 'goose') {
+            return false;
+          }
+          return (
             omniscient ||
             canPlayerSeePoint(me, b.x, b.y, this.lightsOut, closedDoors) ||
             canSeeViaCam(b.x, b.y)
-        );
+          );
+        });
 
     const meetingSnap = this.meeting
       ? {
@@ -4126,7 +4381,13 @@ export class ManorGameEngine {
     const visibleRoamChats = isGuessMode
       ? []
       : this.roamChatLog
-          .filter((c) => now - c.time <= 18000 && (omniscient || c.speakerId === clientId || c.targetId === clientId))
+          .filter((c) => {
+            if (now - c.time > 18000) return false;
+            if (c.secretDuck) {
+              return omniscient || Boolean(me && isDuckRole(me.role));
+            }
+            return omniscient || c.speakerId === clientId || c.targetId === clientId;
+          })
           .slice(omniscient ? -5 : -3)
           .map(({ publicSpeakerId, publicTargetId, ...c }) =>
             omniscient
@@ -4159,6 +4420,7 @@ export class ManorGameEngine {
           ? `${this.roomCode}|${this.matchSeq || 0}|${this.roundNumber || 1}|${clientId}|${this.actionFrames.length}`
           : '',
       lightsOut: this.lightsOut,
+      fireCrisis: this.getFireCrisisSnapshot(now),
       finalDuel,
       closedDoors,
       camerasActive,
@@ -4255,7 +4517,7 @@ export class ManorGameEngine {
           }
         : null,
       players: visiblePlayers,
-      bodies: visibleBodies,
+      bodies: omniscient ? visibleBodies : visibleBodies.map(({ killerId, ...body }) => body),
       meeting: meetingSnap,
       ejectResult: this.ejectResult,
       summary: this.summary

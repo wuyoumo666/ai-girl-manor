@@ -273,7 +273,7 @@ export class RoomManager {
       // never flood clients with 30 full JSON payloads per second.
       const minIntervalMs =
         phase === 'roam'
-          ? 62 // ~15Hz smooth interpolated roam
+          ? 44 // ~22Hz extra-smooth interpolated roam
           : phase === 'discuss' || phase === 'vote'
             ? room.engine.meeting?.liveSpeech
               ? 85 // brisk live-speech subtitle updates

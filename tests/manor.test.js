@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   BELL_POINT,
   CCTV_CAMERAS,
+  CRISIS_VALVES,
   DOORS,
   getRoomAt,
   POWER_BOX,
@@ -47,11 +48,13 @@ import {
 } from '../server/aiMeeting.js';
 import { getPersonaTraits, initRoundPlaybook } from '../server/aiMemory.js';
 import {
+  buildDuckHuddleOptions,
   buildReplyOptions,
   buildRoamInteractionOptions,
   canChatMutually,
   cleanCompleteRoamLine,
   isAlreadyTogether,
+  isDuckHuddleSafe,
   stepAIRoamChat,
   syncActionWithChat
 } from '../server/aiRoamChat.js';
@@ -63,7 +66,7 @@ import {
   isSafeDuckVent,
   recordRoundMemory
 } from '../server/aiMemory.js';
-import { buildTacticalOptions, buildTacticalSystemPrompt, interpretWhisperOrder, triggerFastTacticalDecision } from '../server/aiTactical.js';
+import { buildTacticalOptions, buildTacticalSystemPrompt, detectTacticalTrigger, interpretWhisperOrder, triggerFastTacticalDecision } from '../server/aiTactical.js';
 import { ManorGameEngine } from '../server/gameEngine.js';
 import { RoomManager } from '../server/roomManager.js';
 import {
@@ -1566,11 +1569,12 @@ test('Strict hidden-info rules: bombs only visible to carrier (after pass/arm), 
   assert.ok(engine.meetingHistory.at(-1).outcome.includes('身份未公布'));
 });
 
-test('12-room Grand Manor has 18 spread tasks, 6 vents, 6 doors, 4 CCTV, 8 ZipZipPipe AI-girl skins, and concise AI speech', () => {
-  assert.equal(ROOMS.length, 12, 'Grand Manor must have 12 rooms');
-  assert.equal(TASKS.length, 18, 'Grand Manor must have 18 spread-out tasks');
+test('13-room Grand Manor has 20 spread tasks, 6 vents, 9 doors, 4 CCTV, 8 ZipZipPipe AI-girl skins, and concise AI speech', () => {
+  assert.equal(ROOMS.length, 13, 'Grand Manor must have 13 rooms including Antique Tea Room');
+  assert.equal(TASKS.length, 20, 'Grand Manor must have 20 spread-out tasks');
   assert.equal(VENTS.length, 6, 'Grand Manor must have 6 vents across 2 loops');
-  assert.equal(DOORS.length, 6, 'Grand Manor must have 6 lockable doors');
+  assert.equal(DOORS.length, 9, 'Grand Manor must have 9 lockable doors');
+  assert.equal(CRISIS_VALVES.length, 2, 'Fire crisis must have 2 dual valves');
   assert.equal(CCTV_CAMERAS.length, 4, 'Grand Manor must have 4 CCTV cameras');
   assert.equal(PLAYER_COLORS.length, 8);
   assert.ok(PLAYER_COLORS.every((c) => c.id && c.name && c.tag), 'All 8 ZipZipPipe AI-girl skins have id, name & tagline');
@@ -2011,6 +2015,9 @@ test('All 9 clickable skill-orb whisper phrases resolve to exact role actions or
     ['pelican', '找落单的人吞掉', 'pelican_eat'],
     ['goose', '去拍铃开会', 'call_bell'],
     ['goose', '专心做任务', 'do_task'],
+    ['goose', '跟紧3号', 'follow'],
+    ['goose', '别跟着3号', 'avoid'],
+    ['goose', '不要贴着3号', 'avoid'],
     ['goose', '现在拉闸停电', 'do_task'] // graceful fallback when civilian gets a duck skill phrase
   ];
   for (const [role, phrase, expected] of cases) {
@@ -3576,7 +3583,7 @@ test('Proactive deception & anti-lie counterplay: Duck fake-Detective bluff + ma
   });
   duck1.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
   await e.meetingBrain.generateSpeechStream(duck1, e);
-  assert.ok(capturedPrompt.includes('可悍跳侦探'), 'Duck with fake_detective playbook receives proactive fake-Detective bluff guide');
+  assert.ok(capturedPrompt.includes('尚未有活人跳侦探'), 'Duck receives objective Detective vacancy fact without scripted bluff railroading');
 
   // 4. After Duck1 fake-claims Detective in transcript:
   //    (a) Duck2 is told NOT to collide on Detective and to back Duck1
@@ -3589,7 +3596,7 @@ test('Proactive deception & anti-lie counterplay: Duck fake-Detective bluff + ma
   });
   duck2.llmConfig = { enabled: true, apiKey: 'k', baseUrl: 'http://fixture.invalid', model: 'm' };
   await e.meetingBrain.generateSpeechStream(duck2, e);
-  assert.ok(capturedPrompt.includes('配合队友悍跳'), 'Duck mate must be guided to support rather than collide on Detective');
+  assert.ok(capturedPrompt.includes('勿与其抢跳撞车'), 'Duck mate is warned not to collide with teammate Detective claim');
 
   const aliveForDet = e.players.filter((p) => p.alive && p.id !== det.id).map((p) => p.name);
   const detDebate = e.meetingBrain.runLocalDebate(det, e, aliveForDet);
@@ -5376,6 +5383,7 @@ test('Opt 1: Round-table prefetch streams safe sentences on handoff, prepares ne
   await new Promise((r) => setTimeout(r, 25));
 
   assert.equal(g.meeting.transcript.length, 1, '1st speaker archived cleanly');
+  assert.ok(p1.ai.strategyNotes?.includes('[第1轮] 我是坏鸭先编红毯路线'));
   assert.equal(g.meeting.transcript[0].text, '我在红毯宴会厅做任务。', 'Filtered self-confession never enters archive');
   assert.ok(g.meeting.nextSpeakAt > Date.now() - 500, 'Reading window preserved after 1st speech');
 
@@ -5704,7 +5712,7 @@ test('Opt 4: Room-scoped prompts drop disabled special-role guides, keep public 
   assert.ok(minVote.sys.length < 400, `Minimal vote system prompt shrunk sharply (got ${minVote.sys.length})`);
   assert.ok(minSpeech.sys.length < fullSpeech.sys.length, 'Minimal speech prompt shorter than full special-role prompt');
   assert.ok(minVote.sys.length < fullVote.sys.length, 'Minimal vote prompt shorter than full special-role prompt');
-  for (const forbidden of ['鹈鹕', '炸弹王', '变形鸭', '呆呆鸟', '加拿大', '侦探', '警长']) {
+  for (const forbidden of ['鹈鹕', '炸弹王', '变形鸭', '呆呆鸟', '加拿大', '侦探', '警长', '网红', '专业杀手', '观鸟者']) {
     assert.ok(!minSpeech.sys.includes(forbidden), `Minimal speech sys must NOT contain disabled role "${forbidden}"`);
     assert.ok(!minVote.sys.includes(forbidden), `Minimal vote sys must NOT contain disabled role "${forbidden}"`);
   }
@@ -6030,6 +6038,457 @@ test('Prompt cleanup removes duplicate role list, avoids Canadian self-destruct 
   });
   assert.equal(probe.ok, true);
   assert.ok(probe.note.includes('短题未展开思维链字段'), `Refined Zhipu flashx probe note, got: ${probe.note}`);
+});
+
+test('Tea Room dual-door synchronized lock + Birdwatcher X-ray vision across 1 wall/locked door (blocked across 2)', () => {
+  const g = new ManorGameEngine();
+  g.registerHuman('h_tea', { name: '房主' });
+  g.startMatch('h_tea', 1000);
+  const [duck, bw, goose] = g.players;
+  duck.role = 'duck';
+  bw.role = 'birdwatcher';
+  goose.role = 'goose';
+
+  // Duck stands in Antique Tea Room and triggers door lock -> BOTH door_tea_n and door_tea_e lock together!
+  duck.x = 310;
+  duck.y = 730;
+  assert.equal(g.triggerDoorLock(duck, 50000), true);
+  const closed = g.getClosedDoors(50100);
+  const lockedIds = new Set(closed.map((d) => d.id));
+  assert.equal(lockedIds.has('door_tea_n') && lockedIds.has('door_tea_e'), true, 'Tea Room locks both north & east doors together');
+
+  // Stand in Gallery (x=615, y=730) looking into Tea Room (x=420, y=730) across locked door_tea_e (x=528..552)
+  bw.x = 615;
+  bw.y = 730;
+  goose.x = 615;
+  goose.y = 730;
+  assert.equal(canPlayerSeePoint(goose, 420, 730, false, closed), false, 'Normal Goose cannot see through locked Tea Room door');
+  assert.equal(canPlayerSeePoint(bw, 420, 730, false, closed), true, 'Birdwatcher peers through 1 locked door within 320px');
+  // Beyond 320px or across 2 walls -> blocked even for Birdwatcher
+  assert.equal(canPlayerSeePoint(bw, 160, 730, false, closed), false, 'Birdwatcher X-ray respects 320px range limit');
+  const body = { id: 'body', victimName: '6号', x: 495, y: 730, roomName: '古董茶室' };
+  g.bodies.push(body);
+  bw.x = 580;
+  stepAIRoam(bw, g, 0.05, 50100);
+  assert.equal(g.phase, 'roam', 'A locked door still blocks reporting even with X-ray vision');
+  bw.x = 470;
+  stepAIRoam(bw, g, 0.05, 50200);
+  assert.equal(g.phase, 'alert', 'Birdwatcher can report from the same side of the door');
+});
+
+test('Dual-valve Fire Crisis: blocks bell, clears when both West & East valves close, and awards Duck win on 40s timeout', () => {
+  const g = new ManorGameEngine();
+  g.registerHuman('h_fire', { name: '救火测试' });
+  g.startMatch('h_fire', 1000);
+  const [duck, g1, g2] = g.players;
+  duck.role = 'duck';
+  g1.role = 'goose';
+  g2.role = 'goose';
+
+  assert.equal(g.triggerFireCrisis(duck, 50000), true);
+  assert.ok(g.fireCrisis, 'Fire crisis is active');
+  assert.equal(g.canRingEmergencyBell(g1, 50100), false, 'Cannot ring bell during active Fire Crisis');
+
+  // Close West valve in Study
+  const [west, east] = CRISIS_VALVES;
+  g1.x = west.x;
+  g1.y = west.y;
+  g.progressCrisisValve(g1, west.id, 1.6, 51000);
+  assert.ok(g.fireCrisis && g.fireCrisis.valves[west.id].fixed, 'West valve closed while crisis still waits for East');
+
+  // Close East valve in Kitchen -> clears crisis
+  g2.x = east.x;
+  g2.y = east.y;
+  g.progressCrisisValve(g2, east.id, 1.6, 52000);
+  assert.equal(g.fireCrisis, null, 'Closing both valves clears Fire Crisis');
+
+  // Timeout check -> Duck wins immediately after 40s!
+  assert.equal(g.triggerFireCrisis(duck, 100000), true);
+  g.step(0.05, 141000);
+  assert.equal(g.phase, 'ended');
+  assert.equal(g.summary?.winner, 'duck', 'Unresolved Fire Crisis timeout grants Duck victory');
+});
+
+test('Celebrity death broadcasts exact timestamp ONLY to Good Geese with co-located witnesses; Ducks & Neutrals receive nothing', () => {
+  const events = [];
+  const g = new ManorGameEngine((ev) => events.push(ev));
+  g.registerHuman('h_cel', { name: '网红测试' });
+  g.startMatch('h_cel', 1000);
+  const [duck, celeb, good1, good2, peli] = g.players;
+  duck.role = 'duck';
+  celeb.role = 'celebrity';
+  good1.role = 'goose';
+  good2.role = 'goose';
+  peli.role = 'pelican';
+
+  // Good1 and Good2 stand together in Dining Hall; Duck kills Celebrity in Kitchen
+  good1.x = 1290; good1.y = 1090;
+  good2.x = 1340; good2.y = 1090;
+  duck.x = 2140; duck.y = 420;
+  celeb.x = 2160; celeb.y = 420;
+
+  assert.equal(g.tryKill(duck, celeb, 30000), true);
+  const celebEv = events.find((e) => e.type === 'celebrity_died');
+  assert.ok(celebEv, 'celebrity_died event emitted');
+  assert.ok(g.filterEventFor(celebEv, good1.id, 30100), 'Good Goose receives celebrity_died alert');
+  assert.equal(g.filterEventFor(celebEv, duck.id, 30100), null, 'Duck NEVER receives celebrity_died alert');
+  assert.equal(g.filterEventFor(celebEv, peli.id, 30100), null, 'Pelican NEVER receives celebrity_died alert');
+  assert.ok(
+    good1.hardClues.some((c) => c.text.includes('网红') && c.text.includes(good2.name)),
+    'Good1 records co-located Good2 as timestamp alibi witness when Celebrity died'
+  );
+  assert.equal(
+    duck.hardClues.some((c) => c.text.includes('网红')),
+    false,
+    'Duck gets no Celebrity death clue'
+  );
+});
+
+test('Professional Killer leaves Good-invisible corpses that auto-report only when a Good Goose steps on them', () => {
+  const g = new ManorGameEngine();
+  g.registerHuman('h_good', { name: '好人教练' });
+  g.registerHuman('h_duck', { name: '坏鸭教练' });
+  g.startMatch('h_good', 1000);
+  const [good, duck2, pro, victim, g5, g6] = g.players;
+  good.role = 'goose';
+  duck2.role = 'duck';
+  pro.role = 'professional';
+  victim.role = 'goose';
+  g5.role = 'goose';
+  g6.role = 'goose';
+
+  pro.x = 2140; pro.y = 420;
+  victim.x = 2160; victim.y = 420;
+  good.x = 2280; good.y = 420; // Same room (~120px away), unobstructed LOS!
+  duck2.x = 2280; duck2.y = 420;
+
+  assert.equal(g.tryKill(pro, victim, 30000), true);
+  assert.equal(g.bodies.length, 1);
+  assert.equal(g.bodies[0].hiddenFromGood, true);
+
+  // Good snapshot hides the body even at 120px in same room; Duck snapshot still sees it
+  const goodSnap = g.getSnapshotFor(good.id, 30100);
+  const duckSnap = g.getSnapshotFor(duck2.id, 30100);
+  assert.equal(goodSnap.bodies.length, 0, 'Good Goose cannot see Professional Killer hidden body');
+  assert.equal(duckSnap.bodies.length, 1, 'Duck faction can still see hidden body');
+  assert.equal(Object.hasOwn(duckSnap.bodies[0], 'killerId'), false);
+
+  // Good Goose steps directly over the hidden body (<= 52px) -> automatic report triggers meeting!
+  good.x = 2170; good.y = 420;
+  g.step(0.05, 30500);
+  assert.equal(g.phase, 'alert', 'Stepping on hidden body auto-triggers meeting alert');
+  assert.equal(g.meeting?.reporterId, good.id);
+  assert.equal(g.meeting?.deathCause, 'professional');
+  g.phase = 'discuss';
+  assert.ok(g.getCoachReplayFor(duck2.id).some((f) => f.visibleBodies.length));
+  assert.ok(g.getCoachReplayFor(good.id).every((f) => !f.visibleBodies.length));
+});
+
+test('Witnesses can only accuse a bystander beside a body visible to them', () => {
+  const g = new ManorGameEngine();
+  g.registerHuman('host', {});
+  g.startMatch('host', 1000);
+  const [observer, bystander] = g.players;
+  observer.role = 'goose';
+  observer.x = 2280; observer.y = 420;
+  bystander.x = 2180; bystander.y = 420;
+  for (const p of g.players.slice(2)) p.alive = false;
+  const body = { id: 'corpse', victimName: '3号', x: 2160, y: 420, roomName: '书房', hiddenFromGood: true };
+  g.bodies.push(body);
+  const sawBody = () => observer.clues.some((c) => c.target === bystander.name && c.text.includes(body.victimName));
+  updateWitnessLog(observer, g, 30000);
+  assert.equal(sawBody(), false);
+  body.hiddenFromGood = false;
+  updateWitnessLog(observer, g, 32000);
+  assert.equal(sawBody(), true);
+});
+
+test('Detective cannot use a hidden body as a signal to inspect early', () => {
+  const g = new ManorGameEngine();
+  g.registerHuman('host', {});
+  g.startMatch('host', 1000);
+  const [detective, other] = g.players;
+  detective.role = 'detective';
+  detective.x = 2280; detective.y = 420;
+  other.x = 2260; other.y = 420;
+  const now = g.roamStartedAt + (OPENING_KILL_LOCK_SEC + 1) * 1000;
+  detective.lastInspectAt = -Infinity;
+  detective.ai.tactical.lastAskedAt = -Infinity;
+  const body = { x: 2160, y: 420, hiddenFromGood: true };
+  g.bodies.push(body);
+  assert.notEqual(detectTacticalTrigger(detective, g, now)?.kind, 'detective_inspect');
+  body.hiddenFromGood = false;
+  assert.equal(detectTacticalTrigger(detective, g, now)?.kind, 'detective_inspect');
+});
+
+test('Two Ducks meeting alone trigger secret Duck Huddle with plan/action sync while hiding completely from Good viewers', () => {
+  const events = [];
+  const g = new ManorGameEngine((ev) => events.push(ev));
+  g.registerHuman('h_duck', { name: '坏鸭教练' });
+  g.registerHuman('h_good', { name: '好人教练' });
+  g.registerHuman('h_spec', { name: '上帝观战', spectator: true });
+  assert.equal(g.updateLobbySettings({ totalPlayers: 8, duckCount: 2 }, 'h_duck'), true);
+  g.startMatch('h_duck', 1000);
+  assert.equal(g.players.length, 8);
+  const [duck1, good1, duck2, ...rest] = g.players;
+  duck1.role = 'duck';
+  duck2.role = 'professional';
+  good1.role = 'goose';
+  for (const r of rest) {
+    r.role = 'goose';
+    r.x = 2100;
+    r.y = 1400; // Far away in kitchen/cellar
+  }
+
+  // Place both Ducks alone in Antique Tea Room (no non-Ducks nearby)
+  const tNow = 30000;
+  duck1.x = 300; duck1.y = 740;
+  duck2.x = 360; duck2.y = 740;
+  good1.x = 2100; good1.y = 420;
+
+  assert.equal(isDuckHuddleSafe(duck1, duck2, g, []), true, 'Two Ducks alone should be safe to huddle');
+  const huddleOpts = buildDuckHuddleOptions(duck1, duck2, '古董茶室', g);
+  assert.ok(huddleOpts.some((o) => o.intent === 'duck_divert'), 'Should offer diversion sabotage huddle option');
+
+  // If a Good Goose is within 340px or line of sight, huddle MUST be unsafe!
+  good1.x = 460; good1.y = 740;
+  assert.equal(isDuckHuddleSafe(duck1, duck2, g, []), false, 'Nearby Good witness must block secret huddle');
+  good1.x = 2100; good1.y = 420;
+
+  // Step roam chat for duck1 -> triggers secret Duck Huddle!
+  g.roundNumber = 1; // First meeting finished, now roaming before the second.
+  duck1.ai.lastChatAt = 0;
+  duck2.ai.lastChatAt = 0;
+  stepAIRoamChat(duck1, g, tNow);
+  const lastLog = g.roamChatLog.at(-1);
+  assert.ok(lastLog && lastLog.secretDuck, 'Secret duck huddle should be logged with secretDuck=true');
+  assert.ok(duck1.ai.duckPlan && duck2.ai.duckPlan, 'Both Ducks must store the agreed duckPlan for Round Table');
+
+  // Privacy isolation: Good coach cannot see secret bubble, roamChatLog, or roam_chat event; Duck & Spectator CAN!
+  const goodSnap = g.getSnapshotFor(good1.id, tNow + 100);
+  const duckSnap = g.getSnapshotFor(duck1.id, tNow + 100);
+  const specSnap = g.getSnapshotFor('h_spec', tNow + 100);
+  assert.equal(goodSnap.roamChats.some((c) => c.secretDuck), false, 'Good player must NEVER see secretDuck roamChats');
+  assert.equal(duckSnap.roamChats.some((c) => c.secretDuck), true, 'Duck player sees secretDuck roamChats');
+  assert.equal(specSnap.roamChats.some((c) => c.secretDuck), true, 'Spectator sees secretDuck roamChats');
+  const d1InSpec = specSnap.players.find((p) => p.id === duck1.id);
+  assert.equal(d1InSpec?.bubbleSecret, true, 'Spectator sees bubbleSecret=true');
+
+  const chatEv = events.findLast((e) => e.type === 'roam_chat' && e.secretDuck);
+  assert.ok(chatEv, 'secretDuck roam_chat event emitted');
+  assert.equal(g.filterEventFor(chatEv, good1.id, tNow + 100), null, 'Good player must NOT receive secretDuck roam_chat event');
+  assert.ok(g.filterEventFor(chatEv, duck1.id, tNow + 100), 'Duck player receives secretDuck roam_chat event');
+
+  // Round-Table prompt includes the agreed secret duck plan for Duck teammates!
+  g.startMeeting(duck1, 'bell', '', '红毯宴会厅', tNow + 1000);
+  const aliveOthers = g.players.filter((p) => p.alive && p.id !== duck2.id).map((p) => p.name);
+  const duck2Ctx = buildCompactContext(duck2, g, aliveOthers, null, 'speech');
+  assert.ok(duck2Ctx.includes('路上刚私下密谋过'), 'Round-Table prompt must feed secret duckPlan into team coordination');
+});
+
+test('Same-line 心声/发言 parsing never leaks speech into thought and Pelican digestion note clarifies victim is already dead', async t => {
+  const { game } = openCoachMeeting();
+  const [p1, p2, peli] = game.players;
+  p1.role = 'goose';
+  p2.role = 'goose';
+  peli.role = 'pelican';
+  game.meeting.digestedNames = [p2.name];
+  p2.alive = false;
+  p2.diedRound = game.meeting.round;
+
+  const aliveOthers = game.players.filter((p) => p.alive && p.id !== p1.id).map((p) => p.name);
+  const ctx = buildCompactContext(p1, game, aliveOthers, null, 'speech');
+  assert.ok(ctx.includes('已消化阵亡') && ctx.includes('救不回死者'), 'Meeting context must clarify digested victims cannot be rescued');
+
+  // Same-line 心声 + 发言 must parse cleanly without fallback or thought contamination
+  p1.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      choices: [{ message: { content: '心声：只能争取4号。发言：4号，我刚才在书房做任务，请5号补路线。' } }]
+    })
+  );
+  const res = await game.meetingBrain.generateSpeechStream(p1, game);
+  assert.equal(res.source, 'llm', 'Same-line 心声/发言 should parse as real llm speech');
+  assert.equal(res.thought.includes('发言'), false, `Thought must not contain 发言: ${res.thought}`);
+  assert.ok(res.speech.includes('4号，我刚才在书房做任务'), `Speech parsed cleanly: ${res.speech}`);
+});
+
+test('Autonomous strategy prompt, cross-round private strategy notes, and freeform Duck Huddle work cleanly', async t => {
+  const { game } = openCoachMeeting();
+  const [duck1, duck2, g3, g4] = game.players;
+  duck1.role = 'duck';
+  duck2.role = 'professional';
+  g3.role = 'birdwatcher';
+  g4.role = 'goose';
+
+  // 1. Speech system prompt uses first-principles strategic thinking and allows natural freeform / short pass speech
+  const sysPrompt = buildSpeechSystemPrompt(duck1, game);
+  assert.ok(sysPrompt.includes('自主博弈心法') && sysPrompt.includes('信息差'), 'System prompt must teach first-principles game-theory reasoning');
+  assert.ok(sysPrompt.includes('不必像报菜名一样每轮都背完整路线') && sysPrompt.includes('过麦'), 'System prompt must allow natural freeform & short pass speeches');
+  assert.equal(sysPrompt.includes('编合理假目击或1v1反咬'), false, 'Old rigid canned-trick wording should be removed');
+
+  // 1b. Short natural pass speech ("先过了听后面说") passes cleanly as real LLM speech without fallback
+  g4.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      choices: [{ message: { content: '心声：没线索先藏着听后置位怎么盘\n发言：我没见着人，先过了听后面说。' } }]
+    })
+  );
+  const shortRes = await game.meetingBrain.generateSpeechStream(g4, game);
+  assert.equal(shortRes.source, 'llm', 'Short pass speech must stay real llm output');
+  assert.equal(shortRes.speech, '我没见着人，先过了听后面说。');
+
+  // 2. Cross-round private strategy note persists across rounds and feeds into next Round-Table prompt
+  game.recordStrategyNote(duck1, '先保4号攒信任，下轮骗进茶室单杀', 1);
+  game.meeting.round = 2;
+  const aliveOthers = game.players.filter((p) => p.alive && p.id !== duck1.id).map((p) => p.name);
+  const ctx = buildCompactContext(duck1, game, aliveOthers, null, 'speech');
+  assert.ok(ctx.includes('我的跨轮私人战略笔记') && ctx.includes('先保4号攒信任'), 'Next-round prompt must include saved private strategy note');
+
+  // 3. Freeform LLM Duck Huddle (no numbered menu!) parses free strategy, triggers fire crisis, and logs strategyNote
+  const g2 = new ManorGameEngine();
+  g2.registerHuman('h1', { name: '房主' });
+  assert.equal(g2.updateLobbySettings({ totalPlayers: 8, duckCount: 2 }, 'h1'), true);
+  g2.startMatch('h1', 1000);
+  assert.equal(g2.players.length, 8);
+  const [d1, d2, ...others] = g2.players;
+  d1.role = 'duck';
+  d2.role = 'professional';
+  for (const o of others) {
+    o.role = 'goose';
+    o.x = 2100;
+    o.y = 1400;
+  }
+  d1.x = 300; d1.y = 740;
+  d2.x = 350; d2.y = 740;
+  d1.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let huddlePrompt = '';
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    huddlePrompt = body.messages.map((m) => m.content).join('\n');
+    return Response.json({
+      choices: [{ message: { content: `${d2.name}我马上放火引开人群，你去古董茶室蹲落单！` } }]
+    });
+  });
+  d1.ai.lastChatAt = 0;
+  d2.ai.lastChatAt = 0;
+  stepAIRoamChat(d1, g2, 30000);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(huddlePrompt.includes('编号|'), false, 'Freeform Duck Huddle prompt must not restrict to numbered menu');
+  assert.ok(g2.fireCrisis, 'Freeform Duck Huddle mentioning 放火 must trigger Fire Crisis');
+  assert.ok(d2.ai.strategyNotes?.some((n) => n.includes('双狼密谋')), 'Huddle must persist into teammate strategyNotes');
+});
+
+test('A delayed huddle reply cannot start a fire after the meeting or in the next match', async t => {
+  for (const nextMatch of [false, true]) {
+    const g = new ManorGameEngine();
+    g.registerHuman('host', {});
+    g.startMatch('host', 1000);
+    const [a, b, ...others] = g.players;
+    a.role = b.role = 'duck';
+    a.x = 300; b.x = 350; a.y = b.y = 740;
+    for (const p of others) { p.role = 'goose'; p.x = 2100; p.y = 1400; }
+    a.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+    let finish;
+    const request = t.mock.method(globalThis, 'fetch', () => new Promise((r) => { finish = r; }));
+    stepAIRoamChat(a, g, 30000);
+    assert.equal(typeof finish, 'function');
+    if (nextMatch) {
+      g.returnToLobby('host');
+      g.startMatch('host', 40000);
+    } else {
+      g.startMeeting(a, 'bell', '', '古董茶室', 31000);
+      g.phase = 'roam';
+    }
+    finish(Response.json({ choices: [{ message: { content: '我去放火引开人群，你蹲茶室。' } }] }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(g.roamChatLog.length, 0);
+    assert.ok(!g.fireCrisis);
+    request.mock.restore();
+  }
+});
+
+test('Human-like bomb panic: armed victim yells suspect name and chases recent brush-by planter back instead of random bystander', () => {
+  const g = new ManorGameEngine();
+  g.registerHuman('h_bomber', { name: '测试房主' });
+  g.startMatch('h_bomber', 1000);
+  const [victim, bomber, bystander] = g.players;
+  victim.role = 'goose';
+  bomber.role = 'demolitionist';
+  bystander.role = 'goose';
+
+  const t0 = 30000;
+  victim.x = 1200; victim.y = 700;
+  bomber.x = 1260; bomber.y = 700;
+  bystander.x = 1140; bystander.y = 700; // Closer bystander, NOT the planter!
+  victim.ai.closeContacts = [{ name: bomber.name, at: t0 - 1500 }];
+
+  assert.equal(g.tryKill(bomber, victim, t0), true);
+  // Move bomber slightly farther than bystander (still within 620px) before fuse arms
+  bomber.x = 1360; bomber.y = 700;
+  bystander.x = 1120; bystander.y = 700;
+  g.stepBombs(t0 + 2000);
+
+  assert.ok(victim.bubbleText.includes(bomber.name), `Armed victim must yell suspect name in bubble: ${victim.bubbleText}`);
+  assert.deepEqual(victim.ai.bombSuspectNames, [bomber.name]);
+
+  // Step AI roam: victim should prioritize chasing bomber to slap the bomb back, NOT the closer innocent bystander!
+  victim.ai.lastBombShoutAt = 0;
+  stepAIRoam(victim, g, 0.05, t0 + 4500);
+  assert.ok(victim.statusText.includes(bomber.name) && victim.statusText.includes('反手还雷'), `Victim should chase suspect back: ${victim.statusText}`);
+  assert.ok(victim.bubbleText.includes(bomber.name), `Running shout must keep calling out suspect: ${victim.bubbleText}`);
+
+  // Regression guard: tactical fix_power and fix_crisis shout cleanly without ReferenceError
+  victim.bomb = null;
+  victim.bubbleText = '';
+  victim.ai.lastChatAt = t0 + 5000;
+  g.triggerLightsOut(bomber, t0 + 5000);
+  victim.ai.tactical = { action: 'fix_power', expiresAt: t0 + 20000 };
+  stepAIRoam(victim, g, 0.05, t0 + 5100);
+  assert.ok(victim.bubbleText.includes('停电'), `fix_power shout works cleanly: ${victim.bubbleText}`);
+
+  g.lightsOut = false;
+  g.lastSabotageAt = 0;
+  victim.bubbleText = '';
+  victim.ai.lastChatAt = t0 + 6000;
+  g.triggerFireCrisis(bomber, t0 + 6000);
+  victim.ai.tactical = { action: 'fix_crisis', expiresAt: t0 + 25000 };
+  stepAIRoam(victim, g, 0.05, t0 + 6100);
+  assert.ok(victim.bubbleText.includes('着火'), `fix_crisis shout works cleanly: ${victim.bubbleText}`);
+});
+
+test('Vote parser picks explicit target seat ("2号像钓鱼，投5号" -> 5号) and vote context carries own last thought', async t => {
+  const { game } = openCoachMeeting();
+  const [voter, s2, s3, s4, s5] = game.players;
+  voter.role = 'goose';
+  s2.role = 'sheriff';
+  s5.role = 'pelican';
+  game.phase = 'vote';
+  game.meeting.transcript = [
+    {
+      speakerId: voter.id,
+      speakerName: voter.name,
+      text: `${s2.name}别拿我垫背，${s5.name}你后花园贴着人，圆一下？`,
+      thought: `${s5.name}贴尸拍铃最脏，${s2.name}像钓鱼，票${s5.name}稳。`
+    }
+  ];
+  voter.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
+  let capturedVotePrompt = '';
+  let reply = `${s2.name}像钓鱼但${s5.name}最脏，投票：${s5.name}`;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    capturedVotePrompt = JSON.parse(options.body).messages.at(-1).content;
+    return Response.json({
+      choices: [{ message: { content: reply } }]
+    });
+  });
+  const decs = await game.meetingBrain.decideAllVotesParallel([voter], game);
+  assert.ok(capturedVotePrompt.includes('我刚才内心定论') && capturedVotePrompt.includes(`票${s5.name}稳`), 'Vote prompt must preserve own last thought');
+  assert.equal(decs[0].targetName, s5.name, `Vote parser must pick ${s5.name}, never earlier-mentioned ${s2.name}`);
+  for (const choice of ['skip', '弃票', s3.name]) {
+    reply = `投票：${choice}（${s2.name}的路线也值得查）`;
+    const [vote] = await game.meetingBrain.decideAllVotesParallel([voter], game);
+    assert.equal(vote.targetName, choice === s3.name ? s3.name : 'skip');
+  }
 });
 
 

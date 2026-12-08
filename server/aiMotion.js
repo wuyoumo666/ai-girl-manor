@@ -1,5 +1,6 @@
 import {
   BELL_POINT,
+  CRISIS_VALVES,
   getRoomAt,
   POWER_BOX,
   ROOM_ANCHORS,
@@ -26,7 +27,7 @@ import {
   detectTacticalTrigger,
   triggerFastTacticalDecision
 } from './aiTactical.js';
-import { canPlayerSeePoint, dist2D, isSegmentClear } from './physics.js';
+import { canPlayerSeeBody, canPlayerSeePoint, canReachBody, dist2D, isSegmentClear } from './physics.js';
 
 const WP_MAP = new Map(WAYPOINTS.map((w) => [w.id, w]));
 
@@ -103,7 +104,7 @@ export function findPath2D(fx, fy, tx, ty, closedDoors = []) {
   chain.push({ x: tx, y: ty });
   while (
     chain.length > 1 &&
-    isSegmentClear(fx, fy, chain[1].x, chain[1].y, PLAYER_RADIUS * 0.7, true, closedDoors)
+    isSegmentClear(fx, fy, chain[1].x, chain[1].y, PLAYER_RADIUS * 0.56, true, closedDoors)
   ) {
     chain.shift();
   }
@@ -114,6 +115,21 @@ function getRoomAnchor(roomName) {
   if (ROOM_ANCHORS[roomName]) return ROOM_ANCHORS[roomName];
   const rm = ROOMS.find((r) => r.name === roomName) || ROOMS[1];
   return ROOM_ANCHORS[rm.name] || { x: rm.x + rm.w * 0.5, y: rm.y + rm.h * 0.5 };
+}
+
+function pickBombShout(player, victim, isSuspectTarget, secLeft, isSacrifice = false) {
+  const name = victim?.name || '前面那位';
+  if (isSacrifice) {
+    return `💣 来不及了都闪开！我带炸弹往角落跑！`;
+  }
+  if (isSuspectTarget) {
+    if (secLeft <= 3) return `💣 ${name}还有${secLeft}秒！刚就你贴的我，快接回去！！`;
+    return `💣 卧槽${name}刚是不是你塞的雷！别跑接回去！！`;
+  }
+  if (secLeft <= 3) {
+    return `💣 要炸了还有${secLeft}秒！${name}别跑啊救命！！`;
+  }
+  return `💣 救命我身上滴滴响炸弹！${name}快帮我接一下！！`;
 }
 
 function getPerceivedClosedDoors(player, engine, now) {
@@ -134,7 +150,8 @@ function moveAlongPath(player, tx, ty, engine, dt, now, speedMult = 1) {
   const visibleClosedDoors = getPerceivedClosedDoors(player, engine, now);
   const doorKey = visibleClosedDoors.map((d) => d.id).join(',');
   const doorsChanged = doorKey !== (ai.lastDoorKey || '');
-  const moved = !ai.goal || dist2D(ai.goal.x, ai.goal.y, tx, ty) > 48;
+  const goalShifted = !ai.goal || dist2D(ai.goal.x, ai.goal.y, tx, ty) > 72;
+  const moved = goalShifted && (!ai.lastPathAt || now - ai.lastPathAt >= 260);
   let stuck = false;
   if (now - ai.lastStuckAt > 1400) {
     if (ai.lastPos && dist2D(player.x, player.y, ai.lastPos.x, ai.lastPos.y) < 10) stuck = true;
@@ -150,6 +167,7 @@ function moveAlongPath(player, tx, ty, engine, dt, now, speedMult = 1) {
 
   if (!ai.path.length || moved || stuck || doorsChanged || nextSegBlocked) {
     ai.goal = { x: tx, y: ty };
+    ai.lastPathAt = now;
     ai.lastDoorKey = doorKey;
     ai.path = findPath2D(player.x, player.y, tx, ty, visibleClosedDoors);
     if ((doorsChanged || nextSegBlocked) && visibleClosedDoors.length > 0) {
@@ -220,6 +238,7 @@ export function updateWitnessLog(player, engine, now) {
   ai.closeContacts = ai.closeContacts.filter((c) => now - c.at <= 5000);
   const previous = ai.coTravelSegment;
   ai.coTravelSegment = new Map();
+  const visibleBodies = engine.bodies.filter((b) => canPlayerSeeBody(player, b, engine.lightsOut, closedDoors));
 
   // First pass: gather everyone currently in direct vision so we can spot simultaneous twins / own double!
   const visibleEntries = [];
@@ -385,9 +404,9 @@ export function updateWitnessLog(player, engine, now) {
       continue;
     }
 
-    const nearBody = engine.bodies.find((b) => dist2D(other.x, other.y, b.x, b.y) < 190);
+    const nearBody = visibleBodies.find((b) => dist2D(other.x, other.y, b.x, b.y) < 190);
     if (!ai.seenOutsideBody) ai.seenOutsideBody = new Set();
-    for (const b of engine.bodies) {
+    for (const b of visibleBodies) {
       if (dist2D(other.x, other.y, b.x, b.y) >= 200) {
         ai.seenOutsideBody.add(`${other.id}:${b.id}`);
       }
@@ -538,6 +557,12 @@ function executeTacticalOrder(player, engine, dt, now) {
     return false;
   }
 
+  if (tac.action === 'fire_crisis' && isDuckRole(player.role)) {
+    engine.triggerFireCrisis(player, now);
+    tac.action = null;
+    return false;
+  }
+
   if (tac.action === 'door_lock' && isDuckRole(player.role)) {
     engine.triggerDoorLock(player, now);
     tac.action = null;
@@ -602,7 +627,11 @@ function executeTacticalOrder(player, engine, dt, now) {
   }
 
   if (tac.action === 'call_bell') {
-    // Official rule: cannot ring emergency bell while lights are out or out of uses!
+    // Official rule: cannot ring emergency bell while sabotage is active or out of uses!
+    if (engine.fireCrisis) {
+      tac.action = 'fix_crisis';
+      return false;
+    }
     if (engine.lightsOut) {
       tac.action = 'fix_power';
       return false;
@@ -620,8 +649,45 @@ function executeTacticalOrder(player, engine, dt, now) {
     return true;
   }
 
+  if (tac.action === 'fix_crisis' && engine.fireCrisis) {
+    const openValves = CRISIS_VALVES.filter((v) => !engine.fireCrisis.valves?.[v.id]?.fixed);
+    if (!openValves.length) {
+      tac.action = null;
+      return false;
+    }
+    const targetValve =
+      openValves.find((v) => v.roomName === tac.roomName) ||
+      [...openValves].sort((a, b) => dist2D(player.x, player.y, a.x, a.y) - dist2D(player.x, player.y, b.x, b.y))[0];
+    player.statusText = `🔥 赶往${targetValve.roomName}关闭${targetValve.label}`;
+    if (player.ai.lastCrisisShoutAt !== engine.fireCrisis.startedAt) {
+      player.ai.lastCrisisShoutAt = engine.fireCrisis.startedAt;
+      if (ROLES[player.role].faction === 'goose' && !player.bubbleText) {
+        const other = CRISIS_VALVES.find((v) => v.id !== targetValve.id && !engine.fireCrisis.valves?.[v.id]?.fixed);
+        const shout = other
+          ? `🔥 着火了！我去${targetValve.roomName}关阀，${other.roomName}谁赶紧去！`
+          : `🔥 最后一个消防阀在${targetValve.roomName}，我冲了！`;
+        engine.setPlayerBubble?.(player, shout, now, 3800);
+      }
+    }
+    if (dist2D(player.x, player.y, targetValve.x, targetValve.y) <= targetValve.radius) {
+      const done = engine.progressCrisisValve(player, targetValve.id, dt, now);
+      if (done && tac.fromWhisper) {
+        setWhisperFeedback(player, `已关闭${targetValve.roomName}${targetValve.label}`);
+      }
+      return true;
+    }
+    moveAlongPath(player, targetValve.x, targetValve.y, engine, dt, now, 1.06);
+    return true;
+  }
+
   if (tac.action === 'fix_power' && engine.lightsOut) {
     player.statusText = '⚡ 赶往配电室抢修电闸';
+    if (player.ai.lastPowerShoutAt !== engine.lightsOutAt) {
+      player.ai.lastPowerShoutAt = engine.lightsOutAt;
+      if (ROLES[player.role].faction === 'goose' && !player.bubbleText) {
+        engine.setPlayerBubble?.(player, '⚡ 卧槽又停电了！别落单，谁跟我去配电室！', now, 3600);
+      }
+    }
     if (dist2D(player.x, player.y, POWER_BOX.x, POWER_BOX.y) <= POWER_BOX.radius) {
       engine.progressPowerFix(player, dt, now);
       if (!engine.lightsOut && tac.fromWhisper) {
@@ -730,7 +796,13 @@ function executeTacticalOrder(player, engine, dt, now) {
       setWhisperFeedback(player, `已在${curRoom}跟紧 ${dispTarget}`);
     }
     player.statusText = tac.statusText || `🤝 与 ${dispTarget} 结伴同行`;
-    if (dToTarget > (tac.minDist || 78)) {
+    // Hysteresis prevents rapid start/stop jitter right on the follow radius boundary!
+    const baseDist = tac.minDist || 78;
+    const stopDist = Math.max(54, baseDist - 8);
+    const startDist = baseDist + 22;
+    if (dToTarget > startDist) player.ai.isFollowingStep = true;
+    else if (dToTarget <= stopDist) player.ai.isFollowingStep = false;
+    if (player.ai.isFollowingStep) {
       moveAlongPath(player, target.x, target.y, engine, dt, now, 0.98);
     }
     return true;
@@ -764,21 +836,58 @@ export function stepAIRoam(player, engine, dt, now) {
   player.doingTaskId = null;
   const ai = player.ai;
 
-  // 0. TOP PRIORITY: Carrying an armed Demolitionist timed bomb -> hot-potato sprint to pass it!
+  // 0. TOP PRIORITY: Carrying an armed Demolitionist timed bomb -> human-like hot-potato reaction!
+  // Prefer chasing whoever just brushed past us (likely the planter) to slap the bomb back while yelling!
   if (player.bomb && now >= player.bomb.armedAt) {
     const secLeft = Math.max(1, Math.ceil((player.bomb.explodesAt - now) / 1000));
     const candidates = engine.players
       .filter((o) => o.alive && !o.swallowedBy && o.id !== player.id && !o.bomb)
       .sort((a, b) => dist2D(player.x, player.y, a.x, a.y) - dist2D(player.x, player.y, b.x, b.y));
     const nonMate = isDuckRole(player.role) ? candidates.filter((o) => !isDuckRole(o.role)) : candidates;
+    const suspectNames = new Set(ai.bombSuspectNames || []);
+    const suspectTarget = nonMate.find(
+      (o) => suspectNames.has(o.name) && dist2D(player.x, player.y, o.x, o.y) <= 620
+    );
     const freshTarget = nonMate.find(
       (o) =>
         o.id !== player.bomb.prevHolderId &&
         (secLeft > 3 ? dist2D(player.x, player.y, o.x, o.y) < 920 : dist2D(player.x, player.y, o.x, o.y) < 420)
     );
-    const victim = freshTarget || nonMate[0] || candidates[0];
+    const victim = suspectTarget || freshTarget || nonMate[0] || candidates[0];
     if (victim) {
-      player.statusText = `💣 炸弹倒计时${secLeft}s！狂奔传给 ${victim.name}`;
+      const isSuspectTarget = Boolean(suspectTarget && victim.id === suspectTarget.id);
+      const loyalSacrifice =
+        !isSuspectTarget &&
+        ROLES[player.role].faction === 'goose' &&
+        secLeft <= 2 &&
+        getPersonaTraits(player).loyal &&
+        (player.suspectScores.get(victim.name) || 0) <= -12;
+
+      if (!ai.lastBombShoutAt || now - ai.lastBombShoutAt >= 2300) {
+        ai.lastBombShoutAt = now;
+        engine.setPlayerBubble?.(
+          player,
+          pickBombShout(player, victim, isSuspectTarget, secLeft, loyalSacrifice),
+          now,
+          2400
+        );
+      }
+
+      if (loyalSacrifice) {
+        player.statusText = `💣 来不及了！带弹远离信任搭档 ${victim.name}`;
+        const farRoom = ROOMS.reduce((best, r) => {
+          const a = getRoomAnchor(r.name);
+          const ba = getRoomAnchor(best.name);
+          return dist2D(a.x, a.y, victim.x, victim.y) > dist2D(ba.x, ba.y, victim.x, victim.y) ? r : best;
+        }, ROOMS[0]);
+        const pt = getRoomAnchor(farRoom.name);
+        moveAlongPath(player, pt.x, pt.y, engine, dt, now, 1.12);
+        return;
+      }
+
+      player.statusText = isSuspectTarget
+        ? `💣 倒计时${secLeft}s！追杀嫌疑人 ${victim.name} 反手还雷`
+        : `💣 炸弹倒计时${secLeft}s！狂奔传给 ${victim.name}`;
       if (dist2D(player.x, player.y, victim.x, victim.y) <= 94) {
         engine.tryPassBomb(player, victim, now);
         return;
@@ -826,9 +935,14 @@ export function stepAIRoam(player, engine, dt, now) {
           fleeLabel = `😱 听见 ${carrier.name} 身上炸弹滴答响，快跑！`;
           ai.fleeBombFromId = carrier.id;
           ai.fleeBombUntil = Math.min(carrier.bomb.explodesAt, now + 4500);
-          if (!ai.lastBombPanicAt || now - ai.lastBombPanicAt > 5000) {
+          if (!ai.lastBombPanicAt || now - ai.lastBombPanicAt > 4200) {
             ai.lastBombPanicAt = now;
-            engine.setPlayerBubble?.(player, `😱 有炸弹在响！快跑！`, now, 3000);
+            const panicLines = [
+              `😱 卧槽${carrier.name}身上在响炸弹！别追我啊！！`,
+              `😱 救命${carrier.name}带雷冲过来了！快散开！！`,
+              `😱 ${carrier.name}别往这边跑，要炸了！！`
+            ];
+            engine.setPlayerBubble?.(player, panicLines[Math.floor(Math.random() * panicLines.length)], now, 3000);
           }
           break;
         }
@@ -869,17 +983,15 @@ export function stepAIRoam(player, engine, dt, now) {
   if (trigger) triggerFastTacticalDecision(player, engine, trigger, now);
   stepAIRoamChat(player, engine, now);
 
-  // 1. Check visible bodies (respecting walls, lights, AND locked doors!)
+  // 1. Check visible bodies (respecting walls, lights, locked doors, AND Professional Killer hidden bodies!)
   const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(now) : [];
-  const visibleBody = engine.bodies.find((b) =>
-    canPlayerSeePoint(player, b.x, b.y, engine.lightsOut, closedDoors)
-  );
+  const visibleBody = engine.bodies.find((b) => canPlayerSeeBody(player, b, engine.lightsOut, closedDoors));
   if (visibleBody) {
     if (player.role === 'dodo') {
       // Dodo alternates between: (A) rushing to report corpse to impersonate a Wolf triggering Canadian auto-report!
       // and (B) dancing suspiciously beside the corpse so a passerby catches them hovering!
       if (player.ai.playbook?.dodoReportBluff) {
-        if (dist2D(player.x, player.y, visibleBody.x, visibleBody.y) <= REPORT_RANGE) {
+        if (canReachBody(player, visibleBody, REPORT_RANGE, closedDoors)) {
           engine.reportBody(player, visibleBody, now);
           return;
         }
@@ -897,7 +1009,7 @@ export function stepAIRoam(player, engine, dt, now) {
       ROLES[player.role].faction === 'goose' ||
       (player.role === 'pelican' && (player.swallowedIds?.length || 0) > 0);
     if (wantsReport) {
-      if (dist2D(player.x, player.y, visibleBody.x, visibleBody.y) <= REPORT_RANGE) {
+      if (canReachBody(player, visibleBody, REPORT_RANGE, closedDoors)) {
         engine.reportBody(player, visibleBody, now);
         return;
       }
@@ -1057,10 +1169,16 @@ export function stepAIRoam(player, engine, dt, now) {
         return;
       }
 
-      // Seeing grouped Geese? Cut the lights to break up vision!
-      if (visiblePrey.length >= 2 && !engine.lightsOut && engine.canSabotage(now)) {
-        engine.triggerLightsOut(player, now);
-        player.lastThought = '好人抱团不敢当面动手，先拉停电制造落单机会！';
+      // Seeing grouped Geese? Alternate between Fire Crisis and Lights Out to split them up!
+      if (visiblePrey.length >= 2 && !engine.lightsOut && !engine.fireCrisis && engine.canSabotage(now)) {
+        const fireChance = engine.lastSabotageKind === 'fire' ? 0.25 : 0.75;
+        if (Math.random() < fireChance) {
+          engine.triggerFireCrisis(player, now);
+          player.lastThought = '好人抱团太紧，先引发庄园失火危机逼他们兵分两路！';
+        } else {
+          engine.triggerLightsOut(player, now);
+          player.lastThought = '好人抱团不敢当面动手，先拉停电制造落单机会！';
+        }
       }
 
       // Search the last room we saw someone in; without a lead, pick another room to patrol (avoiding our fresh murder scene!).
@@ -1103,7 +1221,7 @@ export function stepAIRoam(player, engine, dt, now) {
       );
       const top = sorted[0];
       const topScore = player.suspectScores.get(top.name) || 0;
-      const actionOccurred = engine.bodies.length > 0 || Boolean(ai.heardSound) || topScore >= 20;
+      const actionOccurred = Boolean(visibleBody || ai.heardSound) || topScore >= 20;
       const waitSec = freshPool.length ? OPENING_KILL_LOCK_SEC + 10 : OPENING_KILL_LOCK_SEC + 22;
       const midRoundReady = now - engine.roamStartedAt >= waitSec * 1000;
       if (actionOccurred || midRoundReady) {
@@ -1206,6 +1324,25 @@ export function stepAIRoam(player, engine, dt, now) {
     }
   }
 
+  // 3.8 Fire Crisis active? Good geese split across West/East unfixed valves immediately!
+  if (engine.fireCrisis && ROLES[player.role].faction === 'goose') {
+    const openValves = CRISIS_VALVES.filter((v) => !engine.fireCrisis.valves?.[v.id]?.fixed);
+    if (openValves.length) {
+      // Split across both open valves by seed parity so the whole team doesn't clump on one valve!
+      const chosenValve =
+        openValves.length >= 2
+          ? openValves[ai.seed % openValves.length]
+          : openValves[0];
+      player.statusText = `🔥 紧急救火：赶往${chosenValve.roomName}`;
+      if (dist2D(player.x, player.y, chosenValve.x, chosenValve.y) <= chosenValve.radius) {
+        engine.progressCrisisValve(player, chosenValve.id, dt, now);
+        return;
+      }
+      moveAlongPath(player, chosenValve.x, chosenValve.y, engine, dt, now, 1.06);
+      return;
+    }
+  }
+
   // 4. Lights out? Good geese rush to Electrical to restore power!
   if (engine.lightsOut && ROLES[player.role].faction === 'goose' && ai.seed % 2 === 0) {
     player.statusText = '⚡ 赶往配电室抢修电闸';
@@ -1229,7 +1366,10 @@ export function stepAIRoam(player, engine, dt, now) {
     const target = engine.players.find((p) => p.id === ai.followId && p.alive && !p.swallowedBy);
     if (target) {
       player.statusText = `🤡 鬼祟贴身尾随 ${target.name}`;
-      if (dist2D(player.x, player.y, target.x, target.y) > 85) {
+      const dToTarget = dist2D(player.x, player.y, target.x, target.y);
+      if (dToTarget > 105) ai.isFollowingStep = true;
+      else if (dToTarget <= 76) ai.isFollowingStep = false;
+      if (ai.isFollowingStep) {
         moveAlongPath(player, target.x, target.y, engine, dt, now, 0.94);
       }
     }

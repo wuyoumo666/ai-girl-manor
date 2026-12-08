@@ -97,6 +97,8 @@ const els = {
   hudAiThought: document.getElementById('hud-ai-thought'),
   hudAiPlaybook: document.getElementById('hud-ai-playbook'),
   hudMyTasks: document.getElementById('hud-my-tasks'),
+  crisisBanner: document.getElementById('crisis-banner'),
+  celebrityBanner: document.getElementById('celebrity-banner'),
   lightsBanner: document.getElementById('lights-banner'),
   duelBanner: document.getElementById('duel-banner'),
   bombBanner: document.getElementById('bomb-banner'),
@@ -118,6 +120,7 @@ const els = {
   btnElimGuess: document.getElementById('btn-elim-guess'),
   btnElimReveal: document.getElementById('btn-elim-reveal'),
   btnMeetReveal: document.getElementById('btn-meet-reveal'),
+  btnMeetLobby: document.getElementById('btn-meet-lobby'),
   btnCoachReplay: document.getElementById('btn-coach-replay'),
   coachReplayDrawer: document.getElementById('coach-replay-drawer'),
   coachReplayCanvas: document.getElementById('coach-replay-canvas'),
@@ -210,6 +213,11 @@ const ROAM_INTENT_TAG = {
   lure_isolate: '邀约',
   rally_bell: '摇人',
   power_team: '修灯',
+  duck_divert: '🤫声东击西',
+  duck_ambush: '🤫围猎',
+  duck_alibi: '🤫串供',
+  duck_frame: '🤫嫁祸',
+  duck_reply: '🤫暗号',
   team: '抱团',
   vouch: '放风',
   power: '修灯',
@@ -229,6 +237,7 @@ let myColor = PLAYER_COLORS[0].hex;
 let whisperOpen = false;
 let detailOpen = false;
 let lastTranscriptKey = '';
+let renderedTranscriptIds = new Set();
 let lastSuspectGridKey = '';
 let lastEjectKey = '';
 let lastMyTasksKey = '';
@@ -237,6 +246,25 @@ let lastHumansOnlineKey = '';
 let lastLobbyChatKey = '';
 let lastRoamChatKey = '';
 let lastGhostChatKey = '';
+let toastEl = null;
+let toastTimer = null;
+
+function showToast(message, durationMs = 2000) {
+  const text = String(message || '').trim();
+  if (!text) return;
+  if (!toastEl) {
+    toastEl = document.createElement('div');
+    toastEl.className = 'app-toast hidden';
+    toastEl.setAttribute('role', 'status');
+    document.body.appendChild(toastEl);
+  }
+  toastEl.textContent = text;
+  toastEl.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl?.classList.add('hidden');
+  }, Math.max(800, durationMs));
+}
 let lastAlertKey = '';
 let coachHintChecked = false;
 let spokenIds = new Set();
@@ -485,11 +513,15 @@ const SPECIAL_ROLE_UI = [
   { id: 'sheriff', label: '警长', faction: 'goose' },
   { id: 'detective', label: '侦探', faction: 'goose' },
   { id: 'canadian', label: '加拿大', faction: 'goose' },
+  { id: 'celebrity', label: '网红', faction: 'goose' },
+  { id: 'birdwatcher', label: '观鸟者', faction: 'goose' },
   { id: 'morphling', label: '变形鸭', faction: 'duck' },
   { id: 'demolitionist', label: '炸弹王', faction: 'duck' },
+  { id: 'professional', label: '专业杀手', faction: 'duck' },
   { id: 'pelican', label: '鹈鹕', faction: 'neutral' },
   { id: 'dodo', label: '呆呆鸟', faction: 'neutral' }
 ];
+let celebrityBannerUntil = 0;
 
 function loadMyNickname() {
   try {
@@ -865,7 +897,7 @@ async function loadPublicRooms() {
               <span class="room-code-tag">${esc(r.code)}</span>
               <strong>${esc(r.hostName)} 的房间</strong>
             </div>
-            <div class="room-row-sub">${statusTxt} · 真人 ${r.humansCount}/${r.totalPlayers} · ${r.duckCount}只坏鸭${r.enableSpecialRoles ? ' · 9职业' : ''}</div>
+            <div class="room-row-sub">${statusTxt} · 真人 ${r.humansCount}/${r.totalPlayers} · ${r.duckCount}只坏鸭${r.enableSpecialRoles ? ' · 已启用特殊职业' : ''}</div>
           </div>
           <button type="button" class="btn-pill-sm" data-join-code="${esc(r.code)}">加入</button>
         </div>`;
@@ -939,7 +971,14 @@ function connect(roomCode) {
     ws = null;
   }
   els.portal?.classList.add('hidden');
-  els.lobby.classList.remove('hidden');
+  if (!latestState || latestState.phase === 'lobby') {
+    els.lobby.classList.remove('hidden');
+    els.roamHud.classList.add('hidden');
+    els.alertScreen.classList.add('hidden');
+    els.meetingScreen.classList.add('hidden');
+    els.ejectScreen.classList.add('hidden');
+    els.summaryScreen.classList.add('hidden');
+  }
   if (els.lobbyRoomCode) els.lobbyRoomCode.textContent = code;
   setUrlRoomCode(code);
 
@@ -984,6 +1023,9 @@ function connect(roomCode) {
   };
   socket.onclose = () => {
     if (ws !== socket || manualLeave || !activeRoomCode) return;
+    if (latestState && latestState.phase !== 'lobby') {
+      showToast('⚠️ 与服务器断开连接，正在自动重连…', 2500);
+    }
     reconnectTimer = setTimeout(() => connect(activeRoomCode), 1500);
   };
 }
@@ -1001,6 +1043,7 @@ function handleEvent(ev) {
     audio.stopSpeech();
     audio.playAlarm();
     lastTranscriptKey = '';
+    renderedTranscriptIds.clear();
     lastSuspectGridKey = '';
     lastEjectKey = '';
     spokenIds.clear();
@@ -1067,6 +1110,17 @@ function handleEvent(ev) {
     audio.playVent();
   } else if (ev.type === 'lights_out') {
     audio.playLightsOut();
+  } else if (ev.type === 'fire_crisis_started') {
+    audio.playLightsOut();
+  } else if (ev.type === 'fire_valve_closed' || ev.type === 'fire_crisis_fixed') {
+    audio.playTaskDone();
+  } else if (ev.type === 'celebrity_died') {
+    celebrityBannerUntil = Date.now() + 9000;
+    if (els.celebrityBanner) {
+      els.celebrityBanner.textContent = `🌟 网红 ${ev.victimName || ''} ${ev.timeStr || ''} 遇害 · 记住身旁同场人`;
+      els.celebrityBanner.classList.remove('hidden');
+    }
+    audio.playUiClick();
   } else if (ev.type === 'task_done' && ev.playerId === clientId) {
     audio.playTaskDone();
   } else if (ev.type === 'coach_whisper_sent' && ev.playerId === clientId) {
@@ -1440,12 +1494,41 @@ function updateRoamHud(state) {
   els.hudTaskPct.textContent = `${pct}%`;
   els.hudTaskFill.style.width = `${pct}%`;
   els.lightsBanner.classList.toggle('hidden', !state.lightsOut);
+  if (els.crisisBanner) {
+    const fc = state.fireCrisis;
+    els.crisisBanner.classList.toggle('hidden', !fc);
+    if (fc) {
+      const openNames = (fc.valves || []).filter((v) => !v.fixed).map((v) => v.roomName.slice(-2));
+      els.crisisBanner.textContent = `🔥 失火危机 ${fc.leftSec}s · 待关阀：${openNames.join(' / ') || '已完成'}`;
+    }
+  }
+  if (els.celebrityBanner && celebrityBannerUntil > 0 && Date.now() > celebrityBannerUntil) {
+    celebrityBannerUntil = 0;
+    els.celebrityBanner.classList.add('hidden');
+  }
+  const firstRoamChip = els.roamWhisperQuick?.querySelector('.quick-chip');
+  if (firstRoamChip) {
+    if (state.fireCrisis) {
+      firstRoamChip.dataset.whisper = '去关闭消防阀救火';
+      firstRoamChip.textContent = '🔥 救火关阀';
+    } else if (firstRoamChip.dataset.whisper === '去关闭消防阀救火') {
+      firstRoamChip.dataset.whisper = '去配电房修灯恢复供电';
+      firstRoamChip.innerHTML = '<span class="ico-slot" data-ico="bolt"></span>修灯';
+      if (typeof hydrateIcons === 'function') hydrateIcons(firstRoamChip);
+    }
+  }
   if (els.duelBanner) els.duelBanner.classList.toggle('hidden', !state.finalDuel);
   els.btnLobby.classList.toggle('hidden', !state.isHost);
 
   const me = state.me;
   const selfEntity = state.players.find((p) => p.id === state.selfId);
   const viewerMode = state.viewerMode || (state.omniscient ? 'spectator' : 'coach');
+  if (els.btnHudDetail) els.btnHudDetail.classList.toggle('hidden', !me);
+  if (!me && detailOpen) {
+    detailOpen = false;
+    els.hudDetailDrawer?.classList.add('hidden');
+    els.btnHudDetail?.classList.remove('open');
+  }
   els.godHint.classList.add('hidden');
   els.spectatorBar?.classList.toggle('hidden', viewerMode !== 'spectator');
   if (viewerMode !== 'spectator') {
@@ -1454,6 +1537,8 @@ function updateRoamHud(state) {
     renderSpectatorSeatPills(state);
   }
   els.guessWaitingBanner?.classList.toggle('hidden', !(viewerMode === 'guess' && !state.elimChoicePending));
+  const minimapFrame = els.minimapCanvas?.parentElement;
+  if (minimapFrame) minimapFrame.classList.toggle('hidden', viewerMode === 'guess');
   updateWhisperWidgets(me);
 
   const chats = state.roamChats || [];
@@ -1464,7 +1549,9 @@ function updateRoamHud(state) {
     els.roamChatFeed.innerHTML = chats
       .map(
         (c) =>
-          `<div class="roam-chat-item ${c.replyToId ? 'is-reply' : ''}" style="border-left-color:${readableColor(c.color)}">${
+          `<div class="roam-chat-item ${c.replyToId ? 'is-reply' : ''} ${c.secretDuck ? 'is-secret-duck' : ''}" style="border-left-color:${
+            c.secretDuck ? '#f87171' : readableColor(c.color)
+          }">${
             ROAM_INTENT_TAG[c.intent] ? `<span class="roam-intent-tag">${ROAM_INTENT_TAG[c.intent]}</span>` : ''
           }<strong style="color:${readableColor(c.color)}">${esc(
             c.speakerName
@@ -1576,7 +1663,8 @@ function renderCoachReplayFrame() {
     壁炉书房: '书房',
     月光后花园: '后花园',
     幽暗地窖: '地窖',
-    配电室: '配电室'
+    配电室: '配电室',
+    古董茶室: '茶室'
   };
   ctx.save();
   ctx.font = 'bold 8.5px "Microsoft YaHei", sans-serif';
@@ -1719,6 +1807,7 @@ function updateMeetingUI(state) {
       : `发起人：${m.reporterName}`;
 
   els.btnMeetReveal?.classList.toggle('hidden', !state.canRevealSpectator);
+  els.btnMeetLobby?.classList.toggle('hidden', !state.isHost);
   const phaseKind = isVote ? 'vote' : m.inFollowUp ? 'followup' : 'discuss';
   const phaseLabel = isVote
     ? m.votingBusy
@@ -1859,20 +1948,19 @@ function updateMeetingUI(state) {
   const tKey = m.transcript.map((t) => t.id).join(',');
   if (tKey !== lastTranscriptKey) {
     lastTranscriptKey = tKey;
-    els.transcriptList.innerHTML = m.transcript
-      .map((t) => {
-        const speedTag =
-          t.source === 'llm' && t.latencyMs
-            ? `<span class="speed-tag">${(t.latencyMs / 1000).toFixed(1)}s</span>`
-            : t.source === 'local'
-              ? '<span class="speed-tag local">瞬算</span>'
-              : '';
-        const followTag = t.isFollowUp
-          ? `<span class="follow-tag">追问回应${t.replyToName ? ` · 回应${esc(t.replyToName)}` : ''}</span>`
-          : '';
-        const tTint = readableColor(t.color);
-        return `
-        <div class="speech-bubble ${t.isFollowUp ? 'is-followup' : ''}" style="border-left-color:${tTint}">
+    const renderBubbleHtml = (t) => {
+      const speedTag =
+        t.source === 'llm' && t.latencyMs
+          ? `<span class="speed-tag">${(t.latencyMs / 1000).toFixed(1)}s</span>`
+          : t.source === 'local'
+            ? '<span class="speed-tag local">瞬算</span>'
+            : '';
+      const followTag = t.isFollowUp
+        ? `<span class="follow-tag">追问回应${t.replyToName ? ` · 回应${esc(t.replyToName)}` : ''}</span>`
+        : '';
+      const tTint = readableColor(t.color);
+      return `
+        <div class="speech-bubble ${t.isFollowUp ? 'is-followup' : ''}" data-tid="${esc(t.id)}" style="border-left-color:${tTint}">
           <div class="speech-row">
             ${avatarBustHtml(t.color, 'mini-avatar', tTint)}
             <div class="speech-content">
@@ -1881,9 +1969,27 @@ function updateMeetingUI(state) {
             </div>
           </div>
         </div>`;
-      })
-      .join('');
-    els.transcriptList.scrollTop = els.transcriptList.scrollHeight;
+    };
+    const isPrefixAppend =
+      renderedTranscriptIds.size > 0 &&
+      m.transcript.length >= renderedTranscriptIds.size &&
+      m.transcript.slice(0, renderedTranscriptIds.size).every((t) => renderedTranscriptIds.has(t.id));
+    if (!isPrefixAppend) {
+      els.transcriptList.innerHTML = m.transcript.map(renderBubbleHtml).join('');
+      renderedTranscriptIds = new Set(m.transcript.map((t) => t.id));
+    } else {
+      const freshHtml = m.transcript
+        .filter((t) => !renderedTranscriptIds.has(t.id))
+        .map((t) => {
+          renderedTranscriptIds.add(t.id);
+          return renderBubbleHtml(t);
+        })
+        .join('');
+      if (freshHtml) els.transcriptList.insertAdjacentHTML('beforeend', freshHtml);
+    }
+    requestAnimationFrame(() => {
+      els.transcriptList.scrollTop = els.transcriptList.scrollHeight;
+    });
 
     const newest = m.transcript.at(-1);
     if (newest && !spokenIds.has(newest.id)) {
@@ -2867,6 +2973,7 @@ els.btnStart.addEventListener('click', () => {
   send({ type: 'start_match' });
 });
 els.btnLobby.addEventListener('click', () => send({ type: 'return_lobby' }));
+els.btnMeetLobby?.addEventListener('click', () => send({ type: 'return_lobby' }));
 els.btnSumLobby.addEventListener('click', () => send({ type: 'return_lobby' }));
 els.btnSumRematch.addEventListener('click', () => send({ type: 'start_match' }));
 els.btnMute.addEventListener('click', () => {
@@ -2885,6 +2992,8 @@ for (const row of document.querySelectorAll('.whisper-quick-row')) {
     if (!input || input.disabled || !phrase) return;
     input.value = phrase;
     input.focus();
+    const actionName = row.dataset.target === 'meet' ? '传话' : '发送';
+    showToast(`已填入指令，点「${actionName}」即可下达`, 1600);
   });
 }
 els.roamWhisperForm.addEventListener('submit', (e) => {

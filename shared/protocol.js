@@ -21,6 +21,8 @@ export const INSPECT_COOLDOWN_SEC = 16;
 export const PELICAN_EAT_COOLDOWN_SEC = 26;
 export const EMERGENCY_COOLDOWN_SEC = 18;
 export const LIGHTS_AUTO_RESTORE_SEC = 45;
+export const CRISIS_DURATION_SEC = 40;
+export const CRISIS_VALVE_HOLD_SEC = 1.5;
 export const SABOTAGE_COOLDOWN_SEC = 32;
 export const DOOR_LOCK_DURATION_SEC = 8;
 export const DOOR_LOCK_COOLDOWN_SEC = 22;
@@ -31,6 +33,9 @@ export const VOICE_PROXIMITY_RANGE = 520;
 export const LIGHTS_VISION_RADIUS = 175;
 export const NORMAL_VISION_RADIUS = 470;
 export const DUCK_VISION_RADIUS = 560;
+export const BIRDWATCHER_XRAY_RADIUS = 320;
+export const BIRDWATCHER_LIGHTS_XRAY_RADIUS = 175;
+export const HIDDEN_BODY_STEP_RANGE = 52;
 
 export const ALERT_BANNER_MS = 3200;
 export const HUMAN_TURN_SEC = 35;
@@ -78,8 +83,11 @@ export const SPECIAL_ROLE_IDS = [
   'sheriff',
   'detective',
   'canadian',
+  'celebrity',
+  'birdwatcher',
   'morphling',
   'demolitionist',
+  'professional',
   'pelican',
   'dodo'
 ];
@@ -96,28 +104,72 @@ export const LOBBY_PRESETS = [
     label: '⚖️ 经典平衡',
     totalPlayers: 6,
     duckCount: 1,
-    enabledRoles: { sheriff: true, detective: true, canadian: true, morphling: true, demolitionist: true, pelican: true, dodo: true }
+    enabledRoles: {
+      sheriff: true,
+      detective: true,
+      canadian: true,
+      celebrity: true,
+      birdwatcher: true,
+      morphling: true,
+      demolitionist: true,
+      professional: true,
+      pelican: true,
+      dodo: true
+    }
   },
   {
     id: 'logic',
     label: '🔍 纯逻辑',
     totalPlayers: 6,
     duckCount: 1,
-    enabledRoles: { sheriff: true, detective: true, canadian: true, morphling: true, demolitionist: false, pelican: false, dodo: false }
+    enabledRoles: {
+      sheriff: true,
+      detective: true,
+      canadian: true,
+      celebrity: true,
+      birdwatcher: true,
+      morphling: true,
+      demolitionist: false,
+      professional: true,
+      pelican: false,
+      dodo: false
+    }
   },
   {
     id: 'chaos',
     label: '🔥 8人大乱斗',
     totalPlayers: 8,
     duckCount: 2,
-    enabledRoles: { sheriff: true, detective: true, canadian: true, morphling: true, demolitionist: true, pelican: true, dodo: true }
+    enabledRoles: {
+      sheriff: true,
+      detective: true,
+      canadian: true,
+      celebrity: true,
+      birdwatcher: true,
+      morphling: true,
+      demolitionist: true,
+      professional: true,
+      pelican: true,
+      dodo: true
+    }
   },
   {
     id: 'pure',
     label: '🥚 极简原味',
     totalPlayers: 6,
     duckCount: 1,
-    enabledRoles: { sheriff: false, detective: false, canadian: false, morphling: false, demolitionist: false, pelican: false, dodo: false }
+    enabledRoles: {
+      sheriff: false,
+      detective: false,
+      canadian: false,
+      celebrity: false,
+      birdwatcher: false,
+      morphling: false,
+      demolitionist: false,
+      professional: false,
+      pelican: false,
+      dodo: false
+    }
   }
 ];
 
@@ -163,6 +215,27 @@ export const ROLES = {
     canInspect: true,
     desc: '每轮可查验 1 名玩家本轮是否行凶（查出血手印或清白），圆桌报查杀带队！'
   },
+  celebrity: {
+    id: 'celebrity',
+    name: '网红',
+    faction: 'goose',
+    color: '#f472b6',
+    canKill: false,
+    canVent: false,
+    canSabotage: false,
+    desc: '遇害瞬间全体存活好人立刻收到“网红已死”精确时刻提示（不告地点，坏鸭和中立收不到），打造黄金时间证人！'
+  },
+  birdwatcher: {
+    id: 'birdwatcher',
+    name: '观鸟者',
+    faction: 'goose',
+    color: '#22d3ee',
+    canKill: false,
+    canVent: false,
+    canSabotage: false,
+    canXray: true,
+    desc: '可穿透一堵内墙或锁门窥视相邻房间动向（320px），专克锁门暗杀与隔墙伏击！'
+  },
   duck: {
     id: 'duck',
     name: '坏鸭',
@@ -171,7 +244,7 @@ export const ROLES = {
     canKill: true,
     canVent: true,
     canSabotage: true,
-    desc: '暗杀好人、钻地下密道制造不在场证明、拉配电闸关灯偷袭，把好人清到人数持平即赢！'
+    desc: '暗杀好人、钻地下密道制造不在场证明、拉停电或引发失火危机，把好人清到人数持平即赢！'
   },
   morphling: {
     id: 'morphling',
@@ -194,6 +267,17 @@ export const ROLES = {
     canSabotage: true,
     canBomb: true,
     desc: '偷偷给目标装上 12 秒定时炸弹（持弹者和坏鸭阵营看得见）！中弹者会满图传炸弹玩击鼓传花，倒计时归零当场炸飞！'
+  },
+  professional: {
+    id: 'professional',
+    name: '专业杀手',
+    faction: 'duck',
+    color: '#be123c',
+    canKill: true,
+    canVent: true,
+    canSabotage: true,
+    hidesBodies: true,
+    desc: '刀杀目标后尸体对好人完全隐身，只有好人走到尸体脚下踩中时才会自动触发报警！'
   },
   dodo: {
     id: 'dodo',

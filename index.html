@@ -259,13 +259,16 @@
                 <div class="role-row"><strong>警长</strong><span>带刀缉凶，刀坏人立功，<b>误杀好人双死</b>。</span></div>
                 <div class="role-row"><strong>侦探</strong><span>每轮验 1 人，查对方本轮是否带<b>血手印</b>。</span></div>
                 <div class="role-row"><strong>加拿大</strong><span>被杀 1 秒后强迫凶手本人<b>自动报警</b>。</span></div>
+                <div class="role-row"><strong>网红</strong><span>遇害瞬间全体好人收到<b>精确时刻提示</b>，打造黄金时间证人。</span></div>
+                <div class="role-row"><strong>观鸟者</strong><span>可穿透一堵内墙或锁门<b>隔墙窥视</b>相邻房间，专克关门暗杀。</span></div>
               </div>
 
               <div class="faction-box duck">
                 <div class="faction-title">坏鸭阵营 · 暗杀 / 破坏 / 密道</div>
-                <div class="role-row"><strong>坏鸭</strong><span>出刀、锁门、拉停电（停电禁拍铃与监控）。</span></div>
+                <div class="role-row"><strong>坏鸭</strong><span>出刀、房间联动锁门、拉停电或引发<b>双点失火危机</b>（超时直赢）。</span></div>
                 <div class="role-row"><strong>变形鸭</strong><span>采样后变身他人 14 秒，<b>完美嫁祸</b>。</span></div>
                 <div class="role-row"><strong>炸弹王</strong><span>埋 12 秒定时炸弹，持弹者和坏鸭队友可见，<b>击鼓传花</b>。</span></div>
+                <div class="role-row"><strong>专业杀手</strong><span>刀人后尸体对好人<b>完全隐身</b>，踩中尸体才会自动报警。</span></div>
               </div>
 
               <div class="faction-box neutral">
@@ -292,6 +295,8 @@
         </div>
 
         <div class="alert-banner-stack">
+          <div id="crisis-banner" class="hud-banner banner-crisis hidden">🔥 庄园失火危机！剩 40s · 待关阀：壁炉书房 / 庄园厨房</div>
+          <div id="celebrity-banner" class="hud-banner banner-celebrity hidden">🌟 网红遇害了！记住此刻身旁谁与你同场！</div>
           <div id="lights-banner" class="hud-banner banner-lights hidden"><span class="ico-slot" data-ico="bolt"></span><span>停电破坏 · 视野缩窄 · 禁拍铃</span></div>
           <div id="duel-banner" class="hud-banner banner-duel hidden"><span class="ico-slot" data-ico="swords"></span><span>最终 1v1 决斗 · 场上仍有反击力量，正面淘汰决胜（禁拍铃）</span></div>
           <div id="bomb-banner" class="hud-banner banner-bomb hidden"><span class="ico-slot" data-ico="bomb"></span><span>你身上有定时炸弹！AI 正狂奔传弹！</span></div>
@@ -440,6 +445,7 @@
           <div class="meet-head-right">
             <button type="button" id="btn-coach-replay" class="btn-pill-sm hidden" title="回看你的 AI 本轮亲历的关键片段（保留当时视野、停电与伪装）"><span class="ico-slot" data-ico="replay"></span>回看本轮亲历</button>
             <button type="button" id="btn-meet-reveal" class="btn-pill-sm hidden" title="揭晓全场身份并转为纯观战（本局不可撤销）"><span class="ico-slot" data-ico="eye"></span>揭晓身份转观战</button>
+            <button type="button" id="btn-meet-lobby" class="btn-pill-sm hidden" title="房主强制返回大厅重开"><span class="ico-slot" data-ico="home"></span>返回大厅</button>
             <div id="meet-phase-pill" class="phase-pill">轮流发言中</div>
           </div>
         </header>

@@ -1385,6 +1385,18 @@ select option {
   margin-left: 12px;
 }
 
+.roam-chat-item.is-secret-duck {
+  background: rgba(58, 14, 24, 0.88);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fee2e2;
+}
+
+.roam-chat-item.is-secret-duck .roam-intent-tag {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
 .roam-chat-arrow {
   color: var(--gold-bright);
   font-size: 10.5px;
@@ -1906,8 +1918,8 @@ select option {
 }
 
 .transcript-list {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0%;
+  min-height: 120px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1916,6 +1928,7 @@ select option {
 }
 
 .speech-bubble {
+  flex-shrink: 0;
   background: var(--card);
   border: 1px solid var(--line);
   border-left: 3px solid var(--accent);
@@ -1924,6 +1937,15 @@ select option {
   font-size: 13px;
   line-height: 1.5;
   animation: fadeSlideIn 0.18s ease;
+}
+
+.speech-bubble.live-stream {
+  flex-shrink: 0;
+  animation: none;
+}
+
+#meeting-screen .speaker-banner {
+  flex-shrink: 0;
 }
 
 .speech-row {
@@ -2437,17 +2459,37 @@ select option {
 @keyframes ejectPush {
   0% {
     opacity: 0;
-    transform: translateX(-50%) scale(0.72);
+    transform: translateX(-50%) scale(0.76);
   }
-  12%,
-  60% {
+  15%,
+  65% {
     opacity: 1;
     transform: translateX(-50%) scale(1);
+    filter: grayscale(0);
   }
   100% {
-    opacity: 0.12;
-    transform: translateX(48%) rotate(16deg) scale(0.84);
+    opacity: 0.68;
+    transform: translateX(-34%) rotate(7deg) scale(0.92);
+    filter: grayscale(0.55);
   }
+}
+
+.app-toast {
+  position: fixed;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 220;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(19, 15, 28, 0.94);
+  border: 1px solid rgba(232, 201, 140, 0.55);
+  color: #f6ead0;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  animation: fadeSlideIn 0.18s ease;
 }
 
 /* Responsive breakpoints are unified at the end of this stylesheet. */
@@ -5069,6 +5111,7 @@ textarea:focus-visible,
   gap: 6px;
   border-radius: 12px;
   padding: 6px 14px;
+  max-width: min(340px, calc(100vw - 24px));
   font-weight: 600;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
 }
@@ -5076,6 +5119,16 @@ textarea:focus-visible,
   background: rgba(110, 17, 42, 0.94);
   border-color: rgba(251, 113, 133, 0.45);
   color: #ffe4e6;
+}
+#roam-hud .banner-crisis {
+  background: rgba(124, 29, 14, 0.95);
+  border-color: rgba(251, 146, 60, 0.72);
+  color: #ffedd5;
+}
+#roam-hud .banner-celebrity {
+  background: rgba(112, 26, 78, 0.94);
+  border-color: rgba(244, 114, 182, 0.65);
+  color: #fce7f3;
 }
 #roam-hud .banner-duel {
   background: linear-gradient(90deg, rgba(120, 53, 15, 0.95), rgba(136, 19, 55, 0.95));

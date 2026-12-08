@@ -1,10 +1,13 @@
 import { ROUND_TABLE, WALLS, WORLD_H, WORLD_W } from '../shared/manorMap.js';
 import {
+  BIRDWATCHER_LIGHTS_XRAY_RADIUS,
+  BIRDWATCHER_XRAY_RADIUS,
   DUCK_VISION_RADIUS,
   isDuckRole,
   LIGHTS_VISION_RADIUS,
   NORMAL_VISION_RADIUS,
-  PLAYER_RADIUS
+  PLAYER_RADIUS,
+  ROLES
 } from '../shared/protocol.js';
 
 export function clamp(v, min, max) {
@@ -13,6 +16,16 @@ export function clamp(v, min, max) {
 
 export function dist2D(ax, ay, bx, by) {
   return Math.hypot(bx - ax, by - ay);
+}
+
+export function canPlayerSeeBody(viewer, body, lightsOut, closedDoors) {
+  if (body.hiddenFromGood && ROLES[viewer.role]?.faction === 'goose') return false;
+  return canPlayerSeePoint(viewer, body.x, body.y, lightsOut, closedDoors);
+}
+
+export function canReachBody(player, body, range, closedDoors) {
+  return dist2D(player.x, player.y, body.x, body.y) <= range &&
+    isSegmentClear(player.x, player.y, body.x, body.y, 0, false, closedDoors);
 }
 
 export function resolveWallCollision(x, y, radius = PLAYER_RADIUS, closedDoors = []) {
@@ -152,6 +165,23 @@ export function isSegmentClear(x1, y1, x2, y2, pad = 0, checkTable = false, clos
   return true;
 }
 
+export function countBlockedWalls(x1, y1, x2, y2, closedDoors = [], limit = 2) {
+  let count = 0;
+  for (const w of WALLS) {
+    if (segmentIntersectsRect(x1, y1, x2, y2, w, 0)) {
+      count++;
+      if (count >= limit) return count;
+    }
+  }
+  for (const d of closedDoors) {
+    if (segmentIntersectsRect(x1, y1, x2, y2, d, 0)) {
+      count++;
+      if (count >= limit) return count;
+    }
+  }
+  return count;
+}
+
 export function getVisionRadius(player, lightsOut) {
   if (!player.alive) return 900; // Ghosts see the whole manor
   if (isDuckRole(player.role)) return lightsOut ? 480 : DUCK_VISION_RADIUS;
@@ -159,7 +189,17 @@ export function getVisionRadius(player, lightsOut) {
 }
 
 export function canPlayerSeePoint(viewer, tx, ty, lightsOut, closedDoors = []) {
+  const d = dist2D(viewer.x, viewer.y, tx, ty);
   const maxR = getVisionRadius(viewer, lightsOut);
-  if (dist2D(viewer.x, viewer.y, tx, ty) > maxR) return false;
-  return isSegmentClear(viewer.x, viewer.y, tx, ty, 0, false, closedDoors);
+  if (d <= maxR && isSegmentClear(viewer.x, viewer.y, tx, ty, 0, false, closedDoors)) {
+    return true;
+  }
+  // Birdwatcher can peer through a single interior wall or locked door within limited range.
+  if (viewer?.alive && viewer.role === 'birdwatcher') {
+    const xrayR = lightsOut ? BIRDWATCHER_LIGHTS_XRAY_RADIUS : BIRDWATCHER_XRAY_RADIUS;
+    if (d <= xrayR && countBlockedWalls(viewer.x, viewer.y, tx, ty, closedDoors, 2) <= 1) {
+      return true;
+    }
+  }
+  return false;
 }

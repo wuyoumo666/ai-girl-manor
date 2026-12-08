@@ -1,6 +1,7 @@
 import {
   CANDLES,
   CCTV_CAMERAS,
+  CRISIS_VALVES,
   DOORS,
   POWER_BOX,
   ROOMS,
@@ -13,6 +14,8 @@ import {
   WORLD_W
 } from '../shared/manorMap.js';
 import {
+  BIRDWATCHER_LIGHTS_XRAY_RADIUS,
+  BIRDWATCHER_XRAY_RADIUS,
   DUCK_VISION_RADIUS,
   isDuckRole,
   LIGHTS_VISION_RADIUS,
@@ -133,6 +136,7 @@ export class ManorRenderer2D {
 
     this.prevPos = new Map();
     this.currPos = new Map();
+    this.renderPos = new Map();
     this.animState = new Map();
     this.lastSnapAt = performance.now();
     this.snapInterval = 65;
@@ -153,6 +157,7 @@ export class ManorRenderer2D {
     this.rings = [];
     this.footprints = [];
     this.lastStepAt = new Map();
+    this.doorAnim = new Map();
     this.shakeUntil = 0;
     this.shakePower = 0;
     this.activeCamIndex = -1; // -1 = normal view; 0..2 = CCTV camera feed
@@ -636,6 +641,30 @@ export class ManorRenderer2D {
     // 8. Chapel: stained-glass sanctuary light shafts + hand-painted pipe organ + pews
     this.drawChapelDetails(ctx);
 
+    // 8.5 Antique Tea Room (x: 80..540, y: 560..920): amber parlor rug + round tea service inlay
+    ctx.save();
+    ctx.fillStyle = 'rgba(138, 66, 38, 0.30)';
+    ctx.strokeStyle = 'rgba(232, 201, 140, 0.36)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(126, 616, 368, 248, 16);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(232, 201, 140, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(138, 628, 344, 224, 10);
+    ctx.stroke();
+    // Low decorative tea carpet medallion in center (walkable)
+    ctx.fillStyle = 'rgba(244, 162, 97, 0.14)';
+    ctx.beginPath();
+    ctx.arc(310, 740, 52, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(232, 201, 140, 0.32)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+
     // 9. Study: hand-painted carved Victorian fireplace + mahogany scholar desk + Security Console
     if (!this.drawSpriteFit(ctx, 'prop_fireplace', 120, 1372, 118, 122)) {
       this.drawVictorianFireplace(ctx, 74, 1330, 46, 106);
@@ -1117,21 +1146,30 @@ export class ManorRenderer2D {
   drawDoorThresholds(ctx) {
     ctx.save();
     for (const d of DOORS) {
-      // Warm antique-brass doorway threshold bar & twin stone jamb caps
-      ctx.fillStyle = 'rgba(232, 201, 140, 0.14)';
+      // Subtle inlaid stone threshold + carved mahogany jamb pillars with antique-brass hinge pins
+      ctx.fillStyle = 'rgba(28, 20, 18, 0.42)';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.strokeStyle = 'rgba(232, 201, 140, 0.34)';
-      ctx.lineWidth = 1.4;
-      ctx.strokeRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
-      ctx.fillStyle = '#3b281e';
+      ctx.strokeStyle = 'rgba(232, 201, 140, 0.24)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(d.x + 1.5, d.y + 1.5, d.w - 3, d.h - 3);
+      ctx.fillStyle = '#3a241b';
       ctx.strokeStyle = '#140c09';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.6;
+      const drawJamb = (jx, jy, jw, jh, px, py) => {
+        ctx.fillRect(jx, jy, jw, jh);
+        ctx.strokeRect(jx, jy, jw, jh);
+        ctx.fillStyle = '#d4ae6a';
+        ctx.beginPath();
+        ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#3a241b';
+      };
       if (d.vertical) {
-        ctx.fillRect(d.x - 3, d.y - 4, d.w + 6, 8);
-        ctx.fillRect(d.x - 3, d.y + d.h - 4, d.w + 6, 8);
+        drawJamb(d.x - 4, d.y - 5, d.w + 8, 10, d.x + d.w / 2, d.y + 1);
+        drawJamb(d.x - 4, d.y + d.h - 5, d.w + 8, 10, d.x + d.w / 2, d.y + d.h - 1);
       } else {
-        ctx.fillRect(d.x - 4, d.y - 3, 8, d.h + 6);
-        ctx.fillRect(d.x + d.w - 4, d.y - 3, 8, d.h + 6);
+        drawJamb(d.x - 5, d.y - 4, 10, d.h + 8, d.x + 1, d.y + d.h / 2);
+        drawJamb(d.x + d.w - 5, d.y - 4, 10, d.h + 8, d.x + d.w - 1, d.y + d.h / 2);
       }
     }
     ctx.restore();
@@ -1210,6 +1248,10 @@ export class ManorRenderer2D {
       if ((!p.visible && p.id !== state.selfId) || p.x < -1000) continue;
       this.currPos.set(p.id, { x: p.x, y: p.y });
       if (!this.prevPos.has(p.id)) this.prevPos.set(p.id, { x: p.x, y: p.y });
+      const rp = this.renderPos.get(p.id);
+      if (!rp || Math.hypot(p.x - rp.x, p.y - rp.y) > 165) {
+        this.renderPos.set(p.id, { x: p.x, y: p.y });
+      }
 
       // Leave subtle fading footsteps while walking
       if (p.visible && p.alive && p.speed > 40) {
@@ -1230,21 +1272,43 @@ export class ManorRenderer2D {
     if (this.animState.size > 32) {
       for (const id of this.animState.keys()) if (!this.currPos.has(id)) this.animState.delete(id);
       for (const id of this.lastStepAt.keys()) if (!this.currPos.has(id)) this.lastStepAt.delete(id);
+      for (const id of this.renderPos.keys()) if (!this.currPos.has(id)) this.renderPos.delete(id);
     }
   }
 
-  getInterp(id, fallback, now) {
+  stepSmoothPositions(dtSec) {
+    // Frame-rate-independent exponential smoothing eliminates 60ms snapshot sawtooth stops!
+    const alpha = 1 - Math.exp(-18 * dtSec);
+    for (const [id, target] of this.currPos.entries()) {
+      const rp = this.renderPos.get(id);
+      if (!rp) {
+        this.renderPos.set(id, { x: target.x, y: target.y });
+        continue;
+      }
+      const dx = target.x - rp.x;
+      const dy = target.y - rp.y;
+      if (dx * dx + dy * dy < 0.04) {
+        rp.x = target.x;
+        rp.y = target.y;
+      } else {
+        rp.x += dx * alpha;
+        rp.y += dy * alpha;
+      }
+    }
+  }
+
+  getInterp(id, fallback, _now) {
+    const rp = this.renderPos.get(id);
+    if (rp) return { x: rp.x, y: rp.y };
     const cur = this.currPos.get(id);
-    const prev = this.prevPos.get(id);
-    if (!cur || !prev) return fallback;
-    const t = Math.max(0, Math.min(1, (now - this.lastSnapAt) / Math.max(20, this.snapInterval)));
-    return { x: prev.x + (cur.x - prev.x) * t, y: prev.y + (cur.y - prev.y) * t };
+    return cur || fallback;
   }
 
   render(state, now) {
     const dtSec = Math.min(0.05, Math.max(0.001, (now - this.lastRenderAt) / 1000));
     this.lastRenderAt = now;
     this._frameDt = dtSec;
+    this.stepSmoothPositions(dtSec);
     const ctx = this.ctx;
     const w = this.viewW;
     const h = this.viewH;
@@ -1321,11 +1385,15 @@ export class ManorRenderer2D {
     this.drawFootprints(ctx, now);
     this.drawDustPuffs(ctx, now);
 
-    // 2. Closed slammed doors
+    // 2. Living double-leaf mahogany manor doors (smooth proximity swing + slammed lock bolts)
     const closedDoors = state.closedDoors || [];
-    this.drawClosedDoors(ctx, closedDoors);
+    const drawPlayers = (state.players || [])
+      .filter((p) => p.visible && p.x > -1000 && (p.alive || godView))
+      .map((p) => ({ p, pos: this.getInterp(p.id, p, now) }))
+      .sort((a, b) => a.pos.y - b.pos.y);
+    this.drawManorDoors(ctx, closedDoors, drawPlayers, now);
 
-    // 3. Interactive station beacons (Tasks, Power, Security Desk, Vents, CCTV Nodes)
+    // 3. Interactive station beacons (Tasks, Power, Crisis Valves, Security Desk, Vents, CCTV Nodes)
     const myTaskIds = new Set((state.me?.tasks || []).filter((t) => !t.done).map((t) => t.id));
     this.drawInteractiveBeacons(ctx, state, myTaskIds, now, godView);
 
@@ -1335,11 +1403,6 @@ export class ManorRenderer2D {
     }
 
     // 5. Hand-painted animated Goose/Duck characters
-    const drawPlayers = (state.players || [])
-      .filter((p) => p.visible && p.x > -1000 && (p.alive || godView))
-      .map((p) => ({ p, pos: this.getInterp(p.id, p, now) }))
-      .sort((a, b) => a.pos.y - b.pos.y);
-
     for (const { p, pos } of drawPlayers) {
       this.drawGooseCharacter(ctx, p, pos.x, pos.y, now, godView);
     }
@@ -1363,22 +1426,57 @@ export class ManorRenderer2D {
           : state.lightsOut
             ? LIGHTS_VISION_RADIUS
             : NORMAL_VISION_RADIUS;
-      this.drawDynamicShadowOverlay(pos.x, pos.y, visRadius, zoom, state.lightsOut, closedDoors);
+      this.drawDynamicShadowOverlay(
+        pos.x,
+        pos.y,
+        visRadius,
+        zoom,
+        state.lightsOut,
+        closedDoors,
+        state.me?.roleId === 'birdwatcher'
+      );
+    }
+
+    // 7.2 Soft amber fire vignette during active Fire Crisis
+    if (state.fireCrisis) {
+      const fp = 0.14 + Math.abs(Math.sin(now * 0.008)) * 0.16;
+      const gFire = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.34, w / 2, h / 2, Math.max(w, h) * 0.7);
+      gFire.addColorStop(0, 'rgba(0,0,0,0)');
+      gFire.addColorStop(1, `rgba(220, 38, 38, ${fp})`);
+      ctx.save();
+      ctx.fillStyle = gFire;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
     }
 
     // 7.5 Overhead speech bubbles drawn ABOVE fog-of-war shadow so bubbles are never darkened at vision edges!
-    const speakingPlayers = drawPlayers.filter(({ p }) => p.bubbleText);
+    // Anti-overlap stagger: when several players talk in the same crowded room, stack colliding bubbles cleanly upward.
+    const speakingPlayers = drawPlayers
+      .filter(({ p }) => p.bubbleText)
+      .sort((a, b) => a.pos.y - b.pos.y);
     if (speakingPlayers.length) {
       ctx.save();
       ctx.translate(w / 2 + shakeX, h / 2 + shakeY);
       ctx.scale(zoom, zoom);
       ctx.translate(-this.camX, -this.camY);
+      const placed = [];
       for (const { p, pos } of speakingPlayers) {
+        let baseTop = p.bombLeftSec > 0 && p.alive ? -46 : -24;
+        const anchorY = pos.y - 82;
+        let bubbleY = anchorY + baseTop * this.labelScale;
+        for (let pass = 0; pass < 4; pass++) {
+          const hit = placed.some(
+            (b) => Math.abs(pos.x - b.x) < 155 * this.labelScale && Math.abs(bubbleY - b.y) < 40 * this.labelScale
+          );
+          if (!hit) break;
+          baseTop -= 42;
+          bubbleY = anchorY + baseTop * this.labelScale;
+        }
+        placed.push({ x: pos.x, y: bubbleY });
         ctx.save();
-        ctx.translate(pos.x, pos.y - 82);
+        ctx.translate(pos.x, anchorY);
         ctx.scale(this.labelScale, this.labelScale);
-        const top = p.bombLeftSec > 0 && p.alive ? -46 : -24;
-        this.drawSpeechBubble(ctx, p.bubbleText, top, pos.x);
+        this.drawSpeechBubble(ctx, p.bubbleText, baseTop, pos.x, Boolean(p.bubbleSecret));
         ctx.restore();
       }
       ctx.restore();
@@ -1580,48 +1678,90 @@ export class ManorRenderer2D {
     ctx.restore();
   }
 
-  drawClosedDoors(ctx, closedDoors) {
-    for (const d of closedDoors) {
-      ctx.save();
-      ctx.fillStyle = '#2d1a14';
-      ctx.strokeStyle = '#c49654';
-      ctx.lineWidth = 2;
-      ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.strokeRect(d.x, d.y, d.w, d.h);
-      // Wrought-iron security bars
-      ctx.strokeStyle = '#120e16';
-      ctx.lineWidth = 3;
-      if (d.w >= d.h) {
-        for (let bx = d.x + 18; bx < d.x + d.w - 10; bx += 20) {
-          ctx.beginPath();
-          ctx.moveTo(bx, d.y + 2);
-          ctx.lineTo(bx, d.y + d.h - 2);
-          ctx.stroke();
-        }
-      } else {
-        for (let by = d.y + 18; by < d.y + d.h - 10; by += 20) {
-          ctx.beginPath();
-          ctx.moveTo(d.x + 2, by);
-          ctx.lineTo(d.x + d.w - 2, by);
-          ctx.stroke();
-        }
-      }
-      // Quiet dark-velvet gold countdown seal
+  drawDoorLeaf(ctx, hx, hy, angle, leafLen, thickness, locked) {
+    ctx.save();
+    ctx.translate(hx, hy);
+    ctx.rotate(angle);
+    // Soft floor drop shadow under wooden leaf
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    ctx.fillRect(0, -thickness / 2 + 4, leafLen, thickness + 2);
+    // Carved mahogany door leaf
+    ctx.fillStyle = locked ? '#4a211c' : '#5a3122';
+    ctx.strokeStyle = locked ? '#d4a359' : '#9c7444';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(0, -thickness / 2, leafLen, thickness, 2.5);
+    ctx.fill();
+    ctx.stroke();
+    // Recessed antique gold trim panel
+    ctx.strokeStyle = locked ? 'rgba(251, 113, 133, 0.45)' : 'rgba(232, 201, 140, 0.34)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(6, -thickness / 2 + 2.5, Math.max(8, leafLen - 14), Math.max(2, thickness - 5));
+    // Brass doorknob near meeting edge
+    ctx.fillStyle = '#e8c98c';
+    ctx.beginPath();
+    ctx.arc(leafLen - 7, 0, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  drawManorDoors(ctx, closedDoors, drawPlayers, now) {
+    const lockedById = new Map(closedDoors.map((d) => [d.id, d]));
+    const dt = Math.min(0.1, Math.max(0.008, (now - (this._lastDoorAnimAt || now)) / 1000));
+    this._lastDoorAnimAt = now;
+
+    for (const d of DOORS) {
+      const lockedInfo = lockedById.get(d.id);
       const cx = d.x + d.w / 2;
       const cy = d.y + d.h / 2;
-      ctx.fillStyle = 'rgba(19, 14, 24, 0.94)';
-      ctx.strokeStyle = 'rgba(244, 63, 94, 0.72)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.roundRect(cx - 26, cy - 12, 52, 24, 8);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#fecdd3';
-      ctx.font = 'bold 11.5px "Microsoft YaHei", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`锁 ${d.leftSec}s`, cx, cy + 0.5);
-      ctx.restore();
+      const nearby =
+        !lockedInfo &&
+        drawPlayers.some(({ p, pos }) => p.alive && Math.hypot(pos.x - cx, pos.y - cy) <= 95);
+      // targetOpen: 0 = slammed shut, 1.02 rad (~58 deg) idle open, 1.46 rad (~84 deg) swung wide for passerby
+      const targetAngle = lockedInfo ? 0 : nearby ? 1.46 : 1.02;
+      const prev = this.doorAnim.get(d.id) ?? targetAngle;
+      const speed = lockedInfo ? 14 : 7.5;
+      const cur = prev + (targetAngle - prev) * Math.min(1, dt * speed);
+      this.doorAnim.set(d.id, Math.abs(targetAngle - cur) < 0.01 ? targetAngle : cur);
+
+      const leafLen = (d.vertical ? d.h : d.w) / 2 - 2;
+      const leafThick = 11;
+      if (d.vertical) {
+        this.drawDoorLeaf(ctx, cx, d.y + 2, Math.PI / 2 - cur, leafLen, leafThick, Boolean(lockedInfo));
+        this.drawDoorLeaf(ctx, cx, d.y + d.h - 2, -Math.PI / 2 + cur, leafLen, leafThick, Boolean(lockedInfo));
+      } else {
+        this.drawDoorLeaf(ctx, d.x + 2, cy, cur, leafLen, leafThick, Boolean(lockedInfo));
+        this.drawDoorLeaf(ctx, d.x + d.w - 2, cy, Math.PI - cur, leafLen, leafThick, Boolean(lockedInfo));
+      }
+
+      if (lockedInfo) {
+        const pulse = 0.55 + Math.sin(now * 0.01) * 0.25;
+        ctx.save();
+        ctx.strokeStyle = `rgba(244, 63, 94, ${pulse})`;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        if (d.vertical) {
+          ctx.moveTo(cx, cy - 22);
+          ctx.lineTo(cx, cy + 22);
+        } else {
+          ctx.moveTo(cx - 22, cy);
+          ctx.lineTo(cx + 22, cy);
+        }
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(19, 14, 24, 0.94)';
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.78)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(cx - 27, cy - 12, 54, 24, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fecdd3';
+        ctx.font = 'bold 11.5px "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`锁 ${lockedInfo.leftSec}s`, cx, cy + 0.5);
+        ctx.restore();
+      }
     }
   }
 
@@ -1685,6 +1825,40 @@ export class ManorRenderer2D {
         ctx.stroke();
       }
       ctx.restore();
+    }
+
+    if (state.fireCrisis?.valves?.length) {
+      const fp = 0.52 + Math.abs(Math.sin(now * 0.011)) * 0.44;
+      for (const v of state.fireCrisis.valves) {
+        ctx.save();
+        ctx.strokeStyle = v.fixed ? 'rgba(52, 211, 153, 0.72)' : `rgba(249, 115, 22, ${fp})`;
+        ctx.lineWidth = v.fixed ? 3 : 4.5;
+        ctx.beginPath();
+        ctx.arc(v.x, v.y, v.fixed ? 34 : 46 + Math.sin(now * 0.012) * 5, 0, Math.PI * 2);
+        ctx.stroke();
+        if (!v.fixed && v.progressPct > 0) {
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(v.x, v.y, 38, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * v.progressPct);
+          ctx.stroke();
+        }
+        const tag = v.fixed ? `✓ ${v.label}已关` : `🔥 ${v.label}`;
+        ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const tw = ctx.measureText(tag).width + 18;
+        ctx.fillStyle = v.fixed ? 'rgba(6, 40, 28, 0.9)' : 'rgba(69, 10, 10, 0.92)';
+        ctx.strokeStyle = v.fixed ? 'rgba(52, 211, 153, 0.65)' : 'rgba(251, 146, 60, 0.8)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.roundRect(v.x - tw / 2, v.y + 48, tw, 23, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = v.fixed ? '#a7f3d0' : '#ffedd5';
+        ctx.fillText(tag, v.x, v.y + 60);
+        ctx.restore();
+      }
     }
 
     if (state.lightsOut) {
@@ -1754,7 +1928,7 @@ export class ManorRenderer2D {
     ctx.restore();
   }
 
-  drawDynamicShadowOverlay(vx, vy, radius, zoom, lightsOut, closedDoors = []) {
+  drawDynamicShadowOverlay(vx, vy, radius, zoom, lightsOut, closedDoors = [], isBirdwatcher = false) {
     const sctx = this.shadowCtx;
     const w = this.viewW;
     const h = this.viewH;
@@ -1789,9 +1963,35 @@ export class ManorRenderer2D {
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     sctx.fillStyle = grad;
     sctx.fill();
+
+    // Birdwatcher X-ray aura: softly lifts fog across 1 wall/locked door within xray radius
+    if (isBirdwatcher) {
+      const xr = (lightsOut ? BIRDWATCHER_LIGHTS_XRAY_RADIUS : BIRDWATCHER_XRAY_RADIUS) * zoom;
+      const xg = sctx.createRadialGradient(sx, sy, xr * 0.18, sx, sy, xr);
+      xg.addColorStop(0, 'rgba(0,0,0,0.68)');
+      xg.addColorStop(0.82, 'rgba(0,0,0,0.44)');
+      xg.addColorStop(1, 'rgba(0,0,0,0)');
+      sctx.fillStyle = xg;
+      sctx.beginPath();
+      sctx.arc(sx, sy, xr, 0, Math.PI * 2);
+      sctx.fill();
+    }
     sctx.restore();
 
     this.ctx.drawImage(this.shadowCanvas, 0, 0, w, h);
+
+    if (isBirdwatcher) {
+      const xr = (lightsOut ? BIRDWATCHER_LIGHTS_XRAY_RADIUS : BIRDWATCHER_XRAY_RADIUS) * zoom;
+      this.ctx.save();
+      this.ctx.strokeStyle = 'rgba(34, 211, 238, 0.36)';
+      this.ctx.lineWidth = 1.8;
+      this.ctx.setLineDash([7, 6]);
+      this.ctx.beginPath();
+      this.ctx.arc(sx, sy, xr, 0, Math.PI * 2);
+      this.ctx.stroke();
+      this.ctx.setLineDash([]);
+      this.ctx.restore();
+    }
 
     // Subtle candlelit evening warmth inside normal vision, or cool emergency lantern rim during lights-out
     this.ctx.save();
@@ -1847,13 +2047,18 @@ export class ManorRenderer2D {
   drawFallenBody(ctx, body, now) {
     ctx.save();
     ctx.translate(body.x, body.y);
+    if (body.hiddenFromGood) {
+      ctx.globalAlpha = 0.56;
+    }
 
     const pulse = 0.45 + Math.sin(now * 0.007) * 0.3;
-    ctx.strokeStyle = `rgba(239, 68, 68, ${pulse})`;
+    ctx.strokeStyle = body.hiddenFromGood ? `rgba(190, 18, 60, ${pulse})` : `rgba(239, 68, 68, ${pulse})`;
     ctx.lineWidth = 2.6;
+    if (body.hiddenFromGood) ctx.setLineDash([6, 4]);
     ctx.beginPath();
     ctx.ellipse(0, 8, 58, 26, 0, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.setLineDash([]);
     ctx.fillStyle = 'rgba(0,0,0,0.4)';
     ctx.beginPath();
     ctx.ellipse(0, 14, 46, 11, 0, 0, Math.PI * 2);
@@ -2193,10 +2398,11 @@ export class ManorRenderer2D {
     return entry;
   }
 
-  drawSpeechBubble(ctx, text, top, worldX = this.camX) {
+  drawSpeechBubble(ctx, text, top, worldX = this.camX, isSecretDuck = false) {
     ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
-    const { lines, textW } = this.wrapBubble(ctx, text);
+    const displayText = isSecretDuck ? `🤫 ${text}` : text;
+    const { lines, textW } = this.wrapBubble(ctx, displayText);
     const bw = Math.min(264, textW + 22);
     const bh = lines.length > 1 ? 42 : 26;
     // Slide bubble box inward when speaker is near left/right screen edge while keeping pointer on speaker
@@ -2212,9 +2418,9 @@ export class ManorRenderer2D {
     shiftPx = Math.max(-bw / 2 + 16, Math.min(bw / 2 - 16, shiftPx));
     const bx = -bw / 2 + shiftPx;
     const by = top - 8 - bh;
-    ctx.fillStyle = 'rgba(19, 15, 28, 0.94)';
-    ctx.strokeStyle = 'rgba(232, 201, 140, 0.65)';
-    ctx.lineWidth = 1.4;
+    ctx.fillStyle = isSecretDuck ? 'rgba(56, 12, 24, 0.95)' : 'rgba(19, 15, 28, 0.94)';
+    ctx.strokeStyle = isSecretDuck ? 'rgba(248, 113, 113, 0.85)' : 'rgba(232, 201, 140, 0.65)';
+    ctx.lineWidth = isSecretDuck ? 1.8 : 1.4;
     ctx.beginPath();
     ctx.roundRect(bx, by, bw, bh, 10);
     ctx.fill();
@@ -2225,7 +2431,7 @@ export class ManorRenderer2D {
     ctx.lineTo(0, by + bh + 6);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = '#f6ead0';
+    ctx.fillStyle = isSecretDuck ? '#fecaca' : '#f6ead0';
     lines.forEach((ln, idx) => {
       ctx.fillText(ln, shiftPx, by + 17 + idx * 16);
     });
@@ -2308,6 +2514,7 @@ export class ManorRenderer2D {
 
   // Draw order base → walls → dots → labels, so room names are never buried under walls.
   renderMinimap(state, myTaskIds, closedDoors = []) {
+    if (state?.viewerMode === 'guess') return;
     if (!this.miniCssW && !this.syncMinimapSize()) return;
     const ctx = this.miniCtx;
     const mw = this.miniCssW;
@@ -2346,6 +2553,11 @@ export class ManorRenderer2D {
       if (myTaskIds.has(t.id)) this.drawMiniDot(ctx, t.x * sx, t.y * sy, 3.4, '#e8c98c');
     }
     if (state.lightsOut) this.drawMiniDot(ctx, POWER_BOX.x * sx, POWER_BOX.y * sy, 4.6, '#f43f5e');
+    if (state.fireCrisis?.valves?.length) {
+      for (const v of state.fireCrisis.valves) {
+        if (!v.fixed) this.drawMiniDot(ctx, v.x * sx, v.y * sy, 4.8, '#fb923c');
+      }
+    }
 
     for (const p of state.players || []) {
       if (!p.alive || !p.visible || p.x < -1000) continue;
@@ -2371,7 +2583,8 @@ export class ManorRenderer2D {
       壁炉书房: '书房',
       月光后花园: '后花园',
       幽暗地窖: '地窖',
-      配电室: '配电室'
+      配电室: '配电室',
+      古董茶室: '茶室'
     };
     ctx.font = 'bold 8.5px "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';

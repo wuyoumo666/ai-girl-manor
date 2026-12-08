@@ -1,8 +1,8 @@
-import { ROOMS } from '../shared/manorMap.js';
+import { CRISIS_VALVES, ROOMS } from '../shared/manorMap.js';
 import { isDuckRole, OPENING_KILL_LOCK_SEC, ROLES, TACTICAL_LLM_TIMEOUT_MS } from '../shared/protocol.js';
 import { buildSpatialRadar, getKillWitnesses, getPersonaTraits, isMorphSpotSafe } from './aiMemory.js';
 import { fastSingleCompletion, hasValidLlmConfig } from './fastLlm.js';
-import { dist2D } from './physics.js';
+import { canPlayerSeeBody, dist2D } from './physics.js';
 
 export function buildTacticalSystemPrompt(player) {
   const role = player?.role || 'goose';
@@ -20,6 +20,9 @@ export function buildTacticalSystemPrompt(player) {
   } else if (role === 'sheriff') {
     discipline =
       '- 警长纪律：误杀好人会双死！无亲眼铁证（当面刀/吞人/钻密道/当面变身）切忌盲刀；亲眼见鹈鹕吞人则立刻刀鹈鹕救人，别拍铃。';
+  } else if (role === 'birdwatcher') {
+    discipline =
+      '- 观鸟者纪律：你能隔一堵墙或锁门偷窥隔壁房间（320px），善用墙体掩护偷窥抓刀人/钻密道，握铁证立刻拍铃。';
   }
   return `你是《AI娘庄园·推理对决》自主AI选手的战术大脑。系统已将合法行动整理成编号选项（1~5），若有教练耳麦密令最高优先级服从。
 ${discipline}
@@ -128,11 +131,16 @@ export function buildTacticalOptions(player, engine, radar, now) {
       });
     }
 
-    if (!radar.lightsOut && radar.canSabotage && (radar.nonDuckVisible.length >= 2 || radar.killReady)) {
+    if (!radar.lightsOut && !engine.fireCrisis && radar.canSabotage && (radar.nonDuckVisible.length >= 2 || radar.killReady)) {
+      opts.push({
+        action: 'fire_crisis',
+        label: '🔥 引发庄园失火危机',
+        desc: '同时引燃双点失火危机（40秒倒计时），强迫好人兵分两路去书房和厨房关阀，超时直赢！'
+      });
       opts.push({
         action: 'lights_out',
-        label: '拉停电制造混乱',
-        desc: `立刻拉配电闸停电，大幅缩窄好人视野，趁黑混水摸鱼/偷袭`
+        label: '⚡ 拉停电制造混乱',
+        desc: '立刻拉配电闸停电，大幅缩窄好人视野，趁黑混水摸鱼/偷袭'
       });
     }
 
@@ -325,6 +333,19 @@ export function buildTacticalOptions(player, engine, radar, now) {
     });
   }
 
+  if (engine.fireCrisis) {
+    const openValves = CRISIS_VALVES.filter((v) => !engine.fireCrisis.valves?.[v.id]?.fixed);
+    if (openValves.length) {
+      const nearest = [...openValves].sort((a, b) => dist2D(player.x, player.y, a.x, a.y) - dist2D(player.x, player.y, b.x, b.y))[0];
+      opts.push({
+        action: 'fix_crisis',
+        roomName: nearest.roomName,
+        label: `🔥 速去${nearest.roomName}关消防阀`,
+        desc: `庄园失火危机倒计时！立刻赶往${nearest.roomName}关闭${nearest.label}，避免超时判负！`
+      });
+    }
+  }
+
   if (radar.lightsOut) {
     opts.push({
       action: 'fix_power',
@@ -489,6 +510,18 @@ function interpretSkillOrder(player, engine, text, mentioned) {
       return { action: 'pelican_eat', targetId: tgt.id, targetName: tgt.name, label: `奉命吞噬 ${tgt.name}`, reason: `收到教练密令，立刻整只吞噬 ${tgt.name}！` };
     }
   }
+  if (/放火|失火|毒雾|危机|火警/.test(text) && isDuckRole(role)) {
+    return { action: 'fire_crisis', label: '引发庄园失火危机', reason: '收到教练密令，引爆双点失火危机拆散好人！' };
+  }
+  if (/救火|关阀|灭火|消防|危机|修/.test(text) && engine.fireCrisis) {
+    const openValves = CRISIS_VALVES.filter((v) => !engine.fireCrisis.valves?.[v.id]?.fixed);
+    const preferred =
+      openValves.find((v) => text.includes(v.roomName) || text.includes(v.roomName.slice(-2))) ||
+      [...openValves].sort((a, b) => dist2D(player.x, player.y, a.x, a.y) - dist2D(player.x, player.y, b.x, b.y))[0];
+    if (preferred) {
+      return { action: 'fix_crisis', roomName: preferred.roomName, label: `赶去${preferred.roomName}救火`, reason: `收到教练密令，速去${preferred.roomName}关阀救火！` };
+    }
+  }
   if (/修电|配电/.test(text) && engine.lightsOut) {
     return { action: 'fix_power', label: '赶去配电室修闸', reason: '收到教练密令，速修电闸！' };
   }
@@ -514,6 +547,9 @@ export function interpretWhisperOrder(player, engine, whisperText) {
   const mentionedRoom = ROOMS.find((r) => text.includes(r.name) || text.includes(r.name.slice(-2)))?.name || '';
 
   if (/拍铃|报警|开会|拉铃/.test(text)) {
+    if (engine.fireCrisis) {
+      return { action: 'fix_crisis', label: '失火禁拍铃·先救火关阀', reason: '失火危机期间不能拍铃，先赶去关闭消防阀！' };
+    }
     if (engine.lightsOut) {
       return { action: 'fix_power', label: '停电禁拍铃·先修电闸', reason: '停电期间不能拍铃，先冲配电室修闸！' };
     }
@@ -526,7 +562,7 @@ export function interpretWhisperOrder(player, engine, whisperText) {
   }
   const skill = interpretSkillOrder(player, engine, text, mentioned);
   if (skill) return skill;
-  if (/远离|躲|小心|离.*远|别靠近/.test(text) && mentioned) {
+  if (/远离|躲|小心|离.*远|(?:别|不要|不用|禁止)\s*(?:再|一直)?\s*(?:靠近|跟|贴)/.test(text) && mentioned) {
     return {
       action: 'avoid',
       targetId: mentioned.id,
@@ -587,6 +623,10 @@ function isDirectWhisperActionReady(player, engine, direct, whisperText, now) {
       );
     case 'call_bell':
       return !engine.lightsOut && Boolean(engine.canRingEmergencyBell?.(player, now));
+    case 'fix_crisis':
+      return Boolean(engine.fireCrisis);
+    case 'fire_crisis':
+      return isDuckRole(player.role) && Boolean(engine.canSabotage?.(now));
     case 'fix_power':
       return Boolean(engine.lightsOut);
     case 'lights_out':
@@ -628,7 +668,7 @@ function applyChosenOrder(
     ? 14000
     : chosen.action === 'strike' || chosen.action === 'ambush_kill'
       ? 7200
-      : chosen.action === 'do_task' || chosen.action === 'goto' || chosen.action === 'fix_power'
+      : chosen.action === 'do_task' || chosen.action === 'goto' || chosen.action === 'fix_power' || chosen.action === 'fix_crisis'
         ? 15000
         : 10000;
   const nextSeq = reqSeqOverride ?? ((player.ai.tactical?.reqSeq || 0) + 1);
@@ -711,8 +751,9 @@ export function detectTacticalTrigger(player, engine, now) {
       );
     });
     const waitSec = hasFresh ? OPENING_KILL_LOCK_SEC + 10 : OPENING_KILL_LOCK_SEC + 22;
+    const closedDoors = engine.getClosedDoors(now);
     if (
-      engine.bodies.length > 0 ||
+      engine.bodies.some((body) => canPlayerSeeBody(player, body, engine.lightsOut, closedDoors)) ||
       Boolean(player.ai.heardSound) ||
       radar.highSuspects.length > 0 ||
       now - engine.roamStartedAt >= waitSec * 1000
@@ -753,6 +794,7 @@ export function detectTacticalTrigger(player, engine, now) {
       return { kind: 'goose_alert', radar };
     }
     if (radar.lightsOut && now - engine.lastSabotageAt < 3500) return { kind: 'goose_alert', radar };
+    if (engine.fireCrisis && now - engine.fireCrisis.startedAt < 3500) return { kind: 'goose_alert', radar };
   }
 
   // 5. Real LLM macro plan ONLY when idle / finished previous order (never yank AI mid-corridor!)
@@ -855,6 +897,7 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
       ? `🔊声音警报:刚才听见${player.ai.heardSound.roomName}方向传来打斗惨叫声！`
       : '',
     player.hardClues?.length ? `亲眼铁证:${player.hardClues.slice(-2).map((c) => c.text).join('；')}` : '',
+    player.ai.strategyNotes?.length ? `私人战略笔记:${player.ai.strategyNotes.slice(-2).join('；')}` : '',
     player.ai.roundMemory?.length ? `跨轮记忆:${player.ai.roundMemory.slice(-2).join('；')}` : '',
     isWhisper ? `⚠️教练本轮耳麦密令(最高优先级):"${trigger.whisper.text}"` : '',
     `可选战术(请按你的性格与判断选1个编号):\n${menuText}`

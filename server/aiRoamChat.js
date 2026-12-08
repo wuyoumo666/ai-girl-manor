@@ -22,6 +22,11 @@ export const ROAM_INTERACTION_BADGES = {
   lure_isolate: '🎭邀约',
   rally_bell: '🔔摇人',
   power_team: '⚡修灯',
+  duck_divert: '🤫声东击西',
+  duck_ambush: '🤫联手围猎',
+  duck_alibi: '🤫圆桌串供',
+  duck_frame: '🤫假跳嫁祸',
+  duck_reply: '🤫密谋回应',
   team: '🤝抱团',
   vouch: '🛡️放风',
   power: '⚡修灯',
@@ -31,20 +36,36 @@ export const ROAM_INTERACTION_BADGES = {
   reply: '↩️回应'
 };
 
-const ROAM_INIT_PROMPT = `你是《AI娘庄园·推理对决》跑图时的真人玩家，刚在视野里遇到另一位玩家。
-系统给了你 3~4 种当前合理的互动方式，请按你的职业、人设和对他的信任度选 1 种，说出自然口语。
-严格按格式只输出一行：编号|8~20字的一句大白话（直呼对方号数，不废话、不自曝身份、无引号换行）。
-示例：1|3号咱俩抱团互保走一轮？`;
+const ROAM_INIT_PROMPT = `你是《AI娘庄园·推理对决》跑图时开着语音麦的真人玩家，刚在视野里撞见另一位玩家。
+从系统给的几种互动方向里选 1 种，像朋友开黑一样自然随口说一句（带点活人语气和你的性格脾气，别像机器人背台词）。
+严格按格式只输出一行：编号|6~22字真人开麦口语（直呼对方号数，不自曝身份、无引号换行）。
+示例：1|哎3号咱俩绑一块走呗，单走怪慌的。`;
 
-const ROAM_COMPANION_PROMPT = `你是《AI娘庄园·推理对决》跑图时的真人玩家，已经和眼前的搭档一起走了一段路（绝不要当成刚偶遇！绝不要再问“要不要抱团”或“你刚从哪过来”！）。
-请基于你们正在同行/刚才的行动，从系统给的沿途续聊方式里选 1 种，自然搭一句大白话。
-严格按格式只输出一行：编号|8~20字的一句大白话（直呼对方号数，不废话、不自曝身份、无引号换行）。
-示例：1|3号这边清完了，下一站顺路去厨房？`;
+const ROAM_COMPANION_PROMPT = `你是《AI娘庄园·推理对决》跑图时开着语音麦的真人玩家，已经和搭档一起走了一段路（别装作刚偶遇，别再问“要不要抱团”）。
+从沿途续聊方式里选 1 种，像真人开黑一样随口搭一句话。
+严格按格式只输出一行：编号|6~22字真人开麦口语（直呼对方号数，无引号换行）。
+示例：1|3号这边差不多了，顺路去厨房瞄一眼？`;
 
-const ROAM_REPLY_PROMPT = `你是《AI娘庄园·推理对决》跑图时的真人玩家，正在回应眼前玩家对你的互动。
-请从系统给的回应态度里选 1 种（符合你的职业、人设和真实打算），自然回复一句。
-严格按格式只输出一行：编号|8~20字的一句大白话（直呼对方号数，不废话、不自曝身份、无引号换行）。
-示例：1|行，2号带路，咱俩绑一块互证。`;
+const ROAM_REPLY_PROMPT = `你是《AI娘庄园·推理对决》跑图时开着语音麦的真人玩家，正在接眼前玩家的话茬。
+按你的职业、脾气和真实打算选 1 种态度，像真人语音一样随口回一句。
+严格按格式只输出一行：编号|6~22字真人开麦口语（直呼对方号数，无引号换行）。
+示例：1|行呀2号你带路，咱俩互相看着点。`;
+
+const DUCK_HUDDLE_PROMPT = `你是《AI娘庄园·推理对决》里的坏鸭高玩，刚在无人角落碰到坏鸭队友（周围无好人/中立旁听，可自由密谋任何规则内战术）。
+不要套模板，结合当前局势、剩余活人、破坏冷却与你的战略笔记，自己想出最刁钻的配合计划（声东击西、锁门双刀、假踩倒钩、圆桌统口径、诱杀神职、放火拖时间等皆可自由发挥）。
+只输出一行 10~28 字的低声密谋（直呼队友号数，具体说到房间/行动或目标号数，无编号、无引号换行）。`;
+
+const DUCK_HUDDLE_REPLY_PROMPT = `你是《AI娘庄园·推理对决》里的坏鸭高玩，队友刚趁周围没人向你低声提出密谋。
+请独立判断该计划是否靠谱，自由敲定执行分工、提出更妙的补充，或提醒先分开避嫌。
+只输出一行 8~26 字的低声回应（直呼队友号数，无编号、无引号换行）。`;
+
+export const DUCK_HUDDLE_INTENTS = new Set([
+  'duck_divert',
+  'duck_ambush',
+  'duck_alibi',
+  'duck_frame',
+  'duck_reply'
+]);
 
 const MAX_CHAT_INFLIGHT = 3;
 let chatInflight = 0;
@@ -82,6 +103,121 @@ export function canChatMutually(a, b, engine, closedDoors) {
   if (!canPlayerSeePoint(a, b.x, b.y, engine.lightsOut, closedDoors)) return false;
   if (engine.lightsOut && !canPlayerSeePoint(b, a.x, a.y, engine.lightsOut, closedDoors)) return false;
   return true;
+}
+
+/**
+ * Checks whether two living Ducks are alone together with ZERO living non-Ducks
+ * nearby or having line-of-sight (including Birdwatcher X-ray) on either Duck.
+ */
+export function isDuckHuddleSafe(a, b, engine, closedDoors) {
+  if (!a?.alive || !b?.alive || a.swallowedBy || b.swallowedBy || a.id === b.id) return false;
+  if (!isDuckRole(a.role) || !isDuckRole(b.role)) return false;
+  if (!canChatMutually(a, b, engine, closedDoors)) return false;
+  for (const o of engine.players || []) {
+    if (!o.alive || o.swallowedBy || isDuckRole(o.role)) continue;
+    if (dist2D(o.x, o.y, a.x, a.y) <= 340 || dist2D(o.x, o.y, b.x, b.y) <= 340) return false;
+    if (
+      canPlayerSeePoint(o, a.x, a.y, engine.lightsOut, closedDoors) ||
+      canPlayerSeePoint(o, b.x, b.y, engine.lightsOut, closedDoors)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function buildDuckHuddleOptions(player, mate, roomName, engine) {
+  const mateName = mate.name;
+  const nonDucks = (engine.players || []).filter(
+    (p) => p.alive && !p.swallowedBy && !isDuckRole(p.role) && p.role !== 'dodo'
+  );
+  const targetGood = nonDucks[0] || (engine.players || []).find((p) => p.alive && !p.swallowedBy && !isDuckRole(p.role));
+  const targetGoodName = targetGood?.name || '好人';
+  const huntPool = ['古董茶室', '幽暗地窖', '庄园厨房', '星空观象台', '配电室'].filter((r) => r !== roomName);
+  const huntRoom = pickOne(huntPool.length ? huntPool : ['幽暗地窖', '古董茶室']);
+  const opts = [];
+
+  if (!engine.lightsOut && !engine.fireCrisis && engine.canSabotage?.(Date.now())) {
+    const preferFire = engine.lastSabotageKind !== 'fire';
+    opts.push({
+      intent: 'duck_divert',
+      planRoom: huntRoom,
+      planTarget: targetGoodName,
+      sabotageKind: preferFire ? 'fire' : 'lights',
+      label: preferFire ? `放火声东击西(${huntRoom})` : `拉停电声东击西(${huntRoom})`,
+      hint: preferFire
+        ? `你去引发失火危机把好人引去关阀，让${mateName}去${huntRoom}收落单`
+        : `你去拉停电制造混乱，让${mateName}趁黑去${huntRoom}偷袭落单`,
+      sample: preferFire
+        ? `${mateName}，我马上放火引开人群，你去${huntRoom}蹲落单！`
+        : `${mateName}，我马上拉停电，你趁黑去${huntRoom}收落单！`
+    });
+  }
+
+  opts.push({
+    intent: 'duck_ambush',
+    planRoom: huntRoom,
+    planTarget: targetGoodName,
+    label: `约定去${huntRoom}围猎`,
+    hint: `约${mateName}一起或前后脚去${huntRoom}蹲落单好人，见机锁门双刀`,
+    sample: `${mateName}，咱俩转去${huntRoom}蹲落单，撞见好人直接锁门双刀！`
+  });
+
+  opts.push({
+    intent: 'duck_alibi',
+    planRoom: roomName,
+    planTarget: targetGoodName,
+    label: `统一圆桌口供冲${targetGoodName}`,
+    hint: `跟${mateName}提前对好口径：开会别互相打脸，齐心把水泼向${targetGoodName}`,
+    sample: `${mateName}，待会开会咱俩互保别撞车，齐心把票冲到${targetGoodName}头上！`
+  });
+
+  const hasDet = engine.enabledRoles?.detective !== false;
+  if (player.role === 'morphling' || hasDet) {
+    const isMorph = player.role === 'morphling';
+    opts.push({
+      intent: 'duck_frame',
+      planRoom: huntRoom,
+      planTarget: targetGoodName,
+      label: isMorph ? `变身嫁祸${targetGoodName}分工` : `悍跳侦探反咬${targetGoodName}`,
+      hint: isMorph
+        ? `你准备变身成${targetGoodName}去动手，让${mateName}在圆桌装好人顺手踩${targetGoodName}`
+        : `开会你准备悍跳侦探反咬${targetGoodName}，让${mateName}装平民帮腔站边`,
+      sample: isMorph
+        ? `${mateName}，我找机会顶${targetGoodName}的脸动手，开会你装好人帮我踩他！`
+        : `${mateName}，待会开会我跳侦探踩${targetGoodName}，你装好人帮我站边别撞车！`
+    });
+  }
+
+  return opts.slice(0, 4);
+}
+
+export function buildDuckHuddleReplyOptions(player, incoming, engine) {
+  const from = incoming.fromName;
+  const nonDucks = (engine.players || []).filter(
+    (p) => p.alive && !p.swallowedBy && !isDuckRole(p.role) && p.role !== 'dodo'
+  );
+  const pushName = incoming.planTarget || nonDucks[0]?.name || '好人';
+  const planRoom = incoming.planRoom || '古董茶室';
+  return [
+    {
+      stance: 'agree',
+      intent: 'duck_reply',
+      label: '敲定计划立刻执行',
+      sample:
+        incoming.intent === 'duck_divert'
+          ? `收到${from}，我这就摸去${planRoom}等落单，开会齐票${pushName}！`
+          : incoming.intent === 'duck_ambush'
+            ? `行${from}，我跟你转去${planRoom}，见人直接关门动手！`
+            : `稳的${from}，我装好人给你打掩护，开会一起冲${pushName}！`
+    },
+    {
+      stance: 'split',
+      intent: 'duck_reply',
+      label: '先分开避嫌再按计划行动',
+      sample: `明白${from}，咱别贴太久免得露馅，先分开，按说好的打！`
+    }
+  ];
 }
 
 function describeActivity(player, roomName, engine) {
@@ -589,11 +725,95 @@ function setSyncOrder(player, action, opts, now) {
   player.ai.pauseUntil = 0;
 }
 
+function syncDuckHuddlePlan(player, partner, text, incoming, engine, now, chosenIntent, pickedMeta = {}) {
+  if (!isDuckRole(player.role) || !partner || !isDuckRole(partner.role)) return;
+  const intent =
+    chosenIntent && chosenIntent !== 'duck_reply'
+      ? chosenIntent
+      : /放火|失火|停电|拉闸|关阀/.test(text)
+        ? 'duck_divert'
+        : /蹲|围猎|双刀|锁门|堵/.test(text)
+          ? 'duck_ambush'
+          : /跳|假|变身|嫁祸|倒钩/.test(text)
+            ? 'duck_frame'
+            : incoming?.intent || 'duck_alibi';
+  const mentionedRoom = ROOMS.find((r) => text.includes(r.name) || text.includes(r.name.slice(-2)));
+  const planRoom = mentionedRoom?.name || pickedMeta.planRoom || incoming?.planRoom || '';
+  const targetGood = engine.players.find(
+    (p) => p.alive && !isDuckRole(p.role) && text.includes(p.name)
+  );
+  const planTarget = targetGood?.name || pickedMeta.planTarget || incoming?.planTarget || '';
+  const roundNo = (engine.roundNumber || 0) + 1;
+  const summary = `${player.name}与${partner.name}密谋：“${text}”`;
+
+  for (const duck of [player, partner]) {
+    if (!duck.alive) continue;
+    duck.ai.duckPlan = {
+      round: roundNo,
+      intent: incoming ? incoming.intent : intent,
+      roomName: planRoom || duck.ai.duckPlan?.roomName || '',
+      targetName: planTarget || duck.ai.duckPlan?.targetName || '',
+      summary,
+      at: now
+    };
+    engine.recordStrategyNote?.(duck, `双狼密谋：${text}`, roundNo);
+  }
+
+  const tac = player.ai.tactical;
+  const busyStrike = tac?.action && now < tac.expiresAt && ['strike', 'ambush_kill', 'vent', 'morph'].includes(tac.action);
+  if (busyStrike || now < (player.ai.fleeAfterKillUntil || 0)) return;
+
+  if (!incoming && intent === 'duck_divert') {
+    const useFire = /放火|失火|关阀/.test(text) || pickedMeta.sabotageKind === 'fire';
+    if (!engine.lightsOut && !engine.fireCrisis && engine.canSabotage?.(now)) {
+      if (useFire) {
+        engine.triggerFireCrisis?.(player, now);
+      } else {
+        engine.triggerLightsOut?.(player, now);
+      }
+    }
+    return;
+  }
+
+  if (incoming && incoming.intent === 'duck_divert' && planRoom) {
+    setSyncOrder(
+      player,
+      'goto',
+      { roomName: planRoom, statusText: `🤫 配合队友声东击西，摸往${planRoom}猎杀`, durationMs: 14000 },
+      now
+    );
+    return;
+  }
+
+  if ((intent === 'duck_ambush' || incoming?.intent === 'duck_ambush') && planRoom && !/分开/.test(text)) {
+    setSyncOrder(
+      player,
+      'goto',
+      { roomName: planRoom, statusText: `🤫 按密谋赶往${planRoom}联手围猎`, durationMs: 13000 },
+      now
+    );
+    return;
+  }
+
+  if (incoming && /分开|避嫌/.test(text)) {
+    setSyncOrder(player, 'avoid', { targetId: partner.id, statusText: `🤫 密谋完毕，与队友分开避嫌`, durationMs: 5500 }, now);
+  }
+}
+
 /**
  * Keeps AI words, movement, and social memory 100% aligned across all 10 interaction types!
  */
-export function syncActionWithChat(player, partner, text, incoming, engine, now, chosenIntent = '') {
+export function syncActionWithChat(player, partner, text, incoming, engine, now, chosenIntent = '', pickedMeta = {}) {
   if (!player?.alive || !text) return;
+  if (
+    pickedMeta?.secretDuck ||
+    incoming?.secretDuck ||
+    DUCK_HUDDLE_INTENTS.has(chosenIntent) ||
+    DUCK_HUDDLE_INTENTS.has(incoming?.intent)
+  ) {
+    syncDuckHuddlePlan(player, partner, text, incoming, engine, now, chosenIntent, pickedMeta);
+    return;
+  }
   const tac = player.ai.tactical;
   const urgentActions = new Set([
     'strike', 'ambush_kill', 'call_bell', 'vent', 'investigate_sound', 'morph', 'inspect', 'pelican_eat'
@@ -742,91 +962,180 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
   }
 }
 
-function generateChatText(player, target, roomName, engine, options, defaultPick, incoming, now) {
+function generateChatText(player, target, roomName, engine, options, defaultPick, incoming, now, chatOpts = {}) {
+  const secretDuck = Boolean(chatOpts.secretDuck || incoming?.secretDuck);
   const cfg = engine.getPlayerLlmConfig ? engine.getPlayerLlmConfig(player) : null;
-  const fallbackIntent = incoming ? 'reply' : defaultPick.intent;
+  const fallbackIntent = secretDuck ? (incoming ? 'duck_reply' : defaultPick.intent) : incoming ? 'reply' : defaultPick.intent;
   const fallbackText = defaultPick.sample;
+  const postOpts = secretDuck
+    ? {
+        secretDuck: true,
+        planRoom: defaultPick.planRoom || incoming?.planRoom || '',
+        planTarget: defaultPick.planTarget || incoming?.planTarget || ''
+      }
+    : {};
 
   if (!hasValidLlmConfig(cfg) || chatInflight >= MAX_CHAT_INFLIGHT) {
-    engine.postRoamChat(player, target, fallbackText, fallbackIntent, now, Boolean(incoming), incoming?.chatId || null);
-    syncActionWithChat(player, target, fallbackText, incoming, engine, now, defaultPick.intent || fallbackIntent);
+    engine.postRoamChat(player, target, fallbackText, fallbackIntent, now, Boolean(incoming), incoming?.chatId || null, postOpts);
+    syncActionWithChat(player, target, fallbackText, incoming, engine, now, defaultPick.intent || fallbackIntent, {
+      ...defaultPick,
+      secretDuck
+    });
     return;
   }
 
   player.ai.chatBusy = true;
   chatInflight++;
 
-  const targetDispName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
-  const alreadyWalking = !incoming && isAlreadyTogether(player, target, now);
+  const targetDispName = secretDuck
+    ? target.name
+    : engine.getDisplayedIdentity
+      ? engine.getDisplayedIdentity(target, now).name
+      : target.name;
+  const alreadyWalking = !incoming && !secretDuck && isAlreadyTogether(player, target, now);
   const myActivity = describeActivity(player, roomName, engine);
   const targetActivity = describeActivity(target, getRoomAt(target.x, target.y).name, engine);
   const sus = player.suspectScores.get(targetDispName) || 0;
-  const relation = alreadyWalking
-    ? '正一路同行中（已认识，别装作刚偶遇）'
-    : sus >= 30
-      ? '怀疑对方可能是坏鸭'
-      : sus <= -14
-        ? '觉得对方偏可信'
-        : '暂不清楚对方身份';
+  const relation = secretDuck
+    ? `坏鸭队友(${ROLES[target.role].name})，周围无人可安全低声密谋`
+    : alreadyWalking
+      ? '正一路同行中（已认识，别装作刚偶遇）'
+      : sus >= 30
+        ? '怀疑对方可能是坏鸭'
+        : sus <= -14
+          ? '觉得对方偏可信'
+          : '暂不清楚对方身份';
   const menuText = options.map((o, i) => `${i + 1}.【${o.label}】${o.hint || o.sample}`).join('\n');
 
-  const systemPrompt = incoming ? ROAM_REPLY_PROMPT : alreadyWalking ? ROAM_COMPANION_PROMPT : ROAM_INIT_PROMPT;
-  const userMsg = incoming
-    ? [
-        `我是${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}`,
-        `此刻行动:${myActivity} | 对${incoming.fromName}印象:${relation} | 停电:${engine.lightsOut ? '是' : '否'}`,
-        `在${incoming.roomName || roomName}，${incoming.fromName}对我说：“${incoming.text}”`,
-        `【可选回应方式】\n${menuText}`,
-        `请选 1 项并输出「编号|一句自然回复」（直呼${incoming.fromName}）！`
-      ].join('\n')
-    : [
-        `我是${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}`,
-        `此刻行动:${myActivity} | 当前房间:${roomName} | 停电:${engine.lightsOut ? '是' : '否'}`,
-        `眼前玩家:${targetDispName}（${targetActivity}，关系:${relation}）`,
-        `【可选互动方式】\n${menuText}`,
-        `请按你的职业与性格选 1 项，输出「编号|一句自然口语」（直呼${targetDispName}，换个自然说法别复读）！`
-      ].join('\n');
+  const systemPrompt = secretDuck
+    ? incoming
+      ? DUCK_HUDDLE_REPLY_PROMPT
+      : DUCK_HUDDLE_PROMPT
+    : incoming
+      ? ROAM_REPLY_PROMPT
+      : alreadyWalking
+        ? ROAM_COMPANION_PROMPT
+        : ROAM_INIT_PROMPT;
+  const aliveNonDucks = secretDuck
+    ? (engine.players || []).filter((p) => p.alive && !p.swallowedBy && !isDuckRole(p.role)).map((p) => p.name)
+    : [];
+  const sabotageReady = secretDuck ? (!engine.lightsOut && !engine.fireCrisis && Boolean(engine.canSabotage?.(now))) : false;
+  const myNotes = secretDuck && player.ai?.strategyNotes?.length ? player.ai.strategyNotes.slice(-2).join('；') : '';
+  const userMsg = secretDuck
+    ? incoming
+      ? [
+          `我是${player.name}(${ROLES[player.role].name}) | 性格:${player.persona}`,
+          `当前房间:${roomName} | 存活非坏鸭:${aliveNonDucks.join('、') || '无'} | 破坏就绪:${sabotageReady ? '可放火或停电' : '冷却中'}`,
+          myNotes ? `我的战略笔记:${myNotes}` : '',
+          `队友${incoming.fromName}低声密谋：“${incoming.text}”`,
+          `请自由敲定配合或提出更妙的打法（直接输出一行低声回应，直呼${incoming.fromName}）！`
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
+          `我是${player.name}(${ROLES[player.role].name}) | 性格:${player.persona}`,
+          `当前房间:${roomName} | 队友:${targetDispName}(${ROLES[target.role].name}) | 存活非坏鸭:${aliveNonDucks.join('、') || '无'}`,
+          `破坏就绪:${sabotageReady ? '可引发双阀失火危机或拉停电' : '冷却中'} | 我可出刀:${engine.canPlayerKill?.(player, now) ? '是' : '否'}`,
+          myNotes ? `我的战略笔记:${myNotes}` : '',
+          `周围完全无人旁听，请自由向${targetDispName}提出一个规则内的高手配合计划（直接输出一行低声密谋，直呼${targetDispName}）！`
+        ]
+          .filter(Boolean)
+          .join('\n')
+    : incoming
+      ? [
+          `我是${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}`,
+          `此刻行动:${myActivity} | 对${incoming.fromName}关系:${relation} | 停电:${engine.lightsOut ? '是' : '否'} | 失火:${engine.fireCrisis ? '是' : '否'}`,
+          `在${incoming.roomName || roomName}，${incoming.fromName}对我说：“${incoming.text}”`,
+          `【可选回应方式】\n${menuText}`,
+          `请选 1 项并输出「编号|一句自然回复」（直呼${incoming.fromName}）！`
+        ].join('\n')
+      : [
+          `我是${player.name} | 职业:${ROLES[player.role].name} | 性格:${player.persona}`,
+          `此刻行动:${myActivity} | 当前房间:${roomName} | 停电:${engine.lightsOut ? '是' : '否'} | 失火:${engine.fireCrisis ? '是' : '否'}`,
+          `眼前玩家:${targetDispName}（${targetActivity}，关系:${relation}）`,
+          `【可选互动方式】\n${menuText}`,
+          `请按你的职业与性格选 1 项，输出「编号|一句自然口语」（直呼${targetDispName}，换个自然说法别复读）！`
+        ].join('\n');
 
   // Casual roam banter must respond immediately (<1s) instead of spending 10s deep-thinking in silence!
   const banterCfg = cfg ? { ...cfg, thinkingEffort: 'none' } : cfg;
+  const { matchSeq, roundNumber } = engine;
+  const stillInSameRoam = () =>
+    engine.phase === 'roam' && engine.matchSeq === matchSeq && engine.roundNumber === roundNumber && player.alive;
   fastSingleCompletion(
     banterCfg,
     [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMsg }
     ],
-    { maxTokens: 42, temperature: 0.78, timeoutMs: ROAM_CHAT_LLM_TIMEOUT_MS }
+    { maxTokens: secretDuck ? 64 : 42, temperature: 0.78, timeoutMs: ROAM_CHAT_LLM_TIMEOUT_MS }
   )
     .then(({ content }) => {
-      if (engine.phase !== 'roam' || !player.alive) return;
+      if (!stillInSameRoam()) return;
       const doneNow = Date.now();
       const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(doneNow) : [];
-      if (!canChatMutually(player, target, engine, closedDoors)) return;
+      if (secretDuck ? !isDuckHuddleSafe(player, target, engine, closedDoors) : !canChatMutually(player, target, engine, closedDoors)) {
+        return;
+      }
       // Live Morphling check: if target just demorphed right in front of us mid-chat, catch the frame instead of calling the wrong seat name!
       const curDispName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, doneNow).name : target.name;
-      if (curDispName !== targetDispName) {
+      if (!secretDuck && curDispName !== targetDispName) {
         if (!isDuckRole(player.role)) {
           const rm = getRoomAt(target.x, target.y).name;
           player.addClue(`亲眼看见 ${target.name} 在 ${rm} 当面解除变身露出真容（铁变形鸭！）`, target.name, 100, doneNow);
         }
         return;
       }
-      const { picked, line } = parseChoiceLine(content, options, 26);
-      const finalIntent = incoming ? 'reply' : picked.intent || fallbackIntent;
+      let picked = defaultPick;
+      let line = fallbackText;
+      if (secretDuck) {
+        const freeLine = cleanCompleteRoamLine(String(content || '').replace(/^\d+\s*[|｜:：]\s*/, ''), 36);
+        line = freeLine || fallbackText;
+        const inferredIntent = incoming
+          ? 'duck_reply'
+          : /放火|失火|停电|拉闸|关阀/.test(line)
+            ? 'duck_divert'
+            : /蹲|围猎|双刀|锁门|堵/.test(line)
+              ? 'duck_ambush'
+              : /跳|假|变身|嫁祸|倒钩/.test(line)
+                ? 'duck_frame'
+                : 'duck_alibi';
+        picked = { ...defaultPick, intent: inferredIntent };
+      } else {
+        const parsed = parseChoiceLine(content, options, 26);
+        picked = parsed.picked;
+        line = parsed.line;
+      }
+      const finalIntent = secretDuck ? (incoming ? 'duck_reply' : picked.intent || fallbackIntent) : incoming ? 'reply' : picked.intent || fallbackIntent;
       if (!incoming) player.ai.lastRoamIntent = finalIntent;
-      engine.postRoamChat(player, target, line, finalIntent, doneNow, Boolean(incoming), incoming?.chatId || null);
-      syncActionWithChat(player, target, line, incoming, engine, doneNow, picked.intent || finalIntent);
+      const resolvedPostOpts = secretDuck
+        ? {
+            secretDuck: true,
+            planRoom: picked.planRoom || incoming?.planRoom || '',
+            planTarget: picked.planTarget || incoming?.planTarget || ''
+          }
+        : {};
+      engine.postRoamChat(player, target, line, finalIntent, doneNow, Boolean(incoming), incoming?.chatId || null, resolvedPostOpts);
+      syncActionWithChat(player, target, line, incoming, engine, doneNow, picked.intent || finalIntent, {
+        ...picked,
+        secretDuck
+      });
     })
     .catch(() => {
-      if (engine.phase !== 'roam' || !player.alive) return;
+      if (!stillInSameRoam()) return;
       const doneNow = Date.now();
       const closedDoors = engine.getClosedDoors ? engine.getClosedDoors(doneNow) : [];
-      if (!canChatMutually(player, target, engine, closedDoors)) return;
+      if (secretDuck ? !isDuckHuddleSafe(player, target, engine, closedDoors) : !canChatMutually(player, target, engine, closedDoors)) {
+        return;
+      }
       const curDispName = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, doneNow).name : target.name;
-      if (curDispName !== targetDispName) return;
+      if (!secretDuck && curDispName !== targetDispName) return;
       if (!incoming) player.ai.lastRoamIntent = fallbackIntent;
-      engine.postRoamChat(player, target, fallbackText, fallbackIntent, doneNow, Boolean(incoming), incoming?.chatId || null);
-      syncActionWithChat(player, target, fallbackText, incoming, engine, doneNow, defaultPick.intent || fallbackIntent);
+      engine.postRoamChat(player, target, fallbackText, fallbackIntent, doneNow, Boolean(incoming), incoming?.chatId || null, postOpts);
+      syncActionWithChat(player, target, fallbackText, incoming, engine, doneNow, defaultPick.intent || fallbackIntent, {
+        ...defaultPick,
+        secretDuck
+      });
     })
     .finally(() => {
       player.ai.chatBusy = false;
@@ -854,7 +1163,17 @@ export function stepAIRoamChat(player, engine, now) {
     const incoming = ai.pendingChat;
     ai.pendingChat = null;
     const sender = engine.players.find((p) => p.id === incoming.fromId && p.alive && !p.swallowedBy);
-    if (!sender || !canChatMutually(player, sender, engine, closedDoors)) return;
+    if (!sender) return;
+    if (incoming.secretDuck) {
+      if (!isDuckHuddleSafe(player, sender, engine, closedDoors)) return;
+      ai.lastChatAt = now;
+      if (!ai.chattedWithAt) ai.chattedWithAt = new Map();
+      ai.chattedWithAt.set(sender.id, now);
+      const replyOpts = buildDuckHuddleReplyOptions(player, incoming, engine);
+      generateChatText(player, sender, roomName, engine, replyOpts, replyOpts[0], incoming, now, { secretDuck: true });
+      return;
+    }
+    if (!canChatMutually(player, sender, engine, closedDoors)) return;
     ai.lastChatAt = now;
     if (!ai.chattedWithAt) ai.chattedWithAt = new Map();
     ai.chattedWithAt.set(sender.id, now);
@@ -869,6 +1188,26 @@ export function stepAIRoamChat(player, engine, now) {
   if (isDuckRole(player.role) && now < ai.fleeAfterKillUntil) return;
 
   if (!ai.chattedWithAt) ai.chattedWithAt = new Map();
+
+  // 2a. Priority: two living Ducks alone with ZERO non-Duck witnesses -> private tactical huddle!
+  if (isDuckRole(player.role)) {
+    const safeMate = engine.players.find((o) => {
+      if (!isDuckHuddleSafe(player, o, engine, closedDoors)) return false;
+      const lastHuddle = Math.max(ai.lastDuckHuddleAt || 0, o.ai?.lastDuckHuddleAt || 0);
+      return !lastHuddle || now - lastHuddle >= 35000;
+    });
+    if (safeMate) {
+      const huddleOpts = buildDuckHuddleOptions(player, safeMate, roomName, engine);
+      const defaultPick = huddleOpts[0];
+      ai.lastChatAt = now;
+      ai.lastDuckHuddleAt = now;
+      if (safeMate.ai) safeMate.ai.lastDuckHuddleAt = now;
+      ai.chattedWithAt.set(safeMate.id, now);
+      generateChatText(player, safeMate, roomName, engine, huddleOpts, defaultPick, null, now, { secretDuck: true });
+      return;
+    }
+  }
+
   const target = engine.players.find((o) => {
     if (!o.alive || o.id === player.id) return false;
     if (!canChatMutually(player, o, engine, closedDoors)) return false;
