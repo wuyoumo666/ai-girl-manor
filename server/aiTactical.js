@@ -4,15 +4,28 @@ import { buildSpatialRadar, getKillWitnesses, getPersonaTraits, isMorphSpotSafe 
 import { fastSingleCompletion, hasValidLlmConfig } from './fastLlm.js';
 import { dist2D } from './physics.js';
 
-const CHOICE_SYSTEM_PROMPT = `你是《AI娘庄园·推理对决》高水平自主AI选手的战术大脑。
-系统已把当前真实视野、目击者风险与合法行动整理成编号选项（1~5）。
-请严格遵守高胜率实战纪律（若有教练本轮耳麦密令则最高优先级服从）：
-- 坏鸭/变形鸭/炸弹王：绝不在有目击者时盲目当面刀人或当面变身（除非残局这一刀直接赢，或变形鸭正顶着别人脸嫁祸）；人多先拉停电、装做任务或转移找落单。
-- 鹈鹕：绝不当众张嘴吞人！只在目标落单无目击或残局必胜时吞噬，肚里有活口后注意避开警长并伺机拍铃消化。
-- 警长：误杀好人会当场双双暴毙！没有亲眼铁证（当面刀/吞人/钻密道/当面变身）切忌靠猜盲刀，留刀回圆桌盘逻辑更稳；若亲眼见鹈鹕吞人则立刻刀鹈鹕救人，别拍铃。
-- 好人：握铁证优先拍铃，停电优先修电闸，远离高疑对象，优先清任务或与可信队友抱团。
+export function buildTacticalSystemPrompt(player) {
+  const role = player?.role || 'goose';
+  let discipline =
+    '- 好人纪律：握铁证优先拍铃，停电优先修电闸，远离高疑对象，优先清任务或与可信队友抱团。';
+  if (isDuckRole(role)) {
+    discipline =
+      '- 坏鸭纪律：绝不在有目击者时当面刀人或当面变身（残局一刀直接赢或正顶脸嫁祸除外）；人多先拉停电、装做任务或转移找落单。';
+  } else if (role === 'pelican') {
+    discipline =
+      '- 鹈鹕纪律：绝不当众吞人！只在目标落单无目击或残局必胜时吞噬，肚里有活口后避开警长伺机拍铃消化。';
+  } else if (role === 'dodo') {
+    discipline =
+      '- 呆呆鸟纪律：故意尾随、在案发区附近鬼祟晃悠吸引怀疑诱票，同时避开真刀。';
+  } else if (role === 'sheriff') {
+    discipline =
+      '- 警长纪律：误杀好人会双死！无亲眼铁证（当面刀/吞人/钻密道/当面变身）切忌盲刀；亲眼见鹈鹕吞人则立刻刀鹈鹕救人，别拍铃。';
+  }
+  return `你是《AI娘庄园·推理对决》自主AI选手的战术大脑。系统已将合法行动整理成编号选项（1~5），若有教练耳麦密令最高优先级服从。
+${discipline}
 严格只回复一行：选项编号|8到18字简明战术理由
 示例：1|厨房无目击，锁门单杀后钻密道洗白`;
+}
 
 const GLOBAL_MAX_INFLIGHT = 4;
 let globalInflight = 0;
@@ -856,7 +869,7 @@ export function triggerFastTacticalDecision(player, engine, trigger, now) {
   fastSingleCompletion(
     fastTacticalCfg,
     [
-      { role: 'system', content: CHOICE_SYSTEM_PROMPT },
+      { role: 'system', content: buildTacticalSystemPrompt(player) },
       { role: 'user', content: userBrief }
     ],
     {

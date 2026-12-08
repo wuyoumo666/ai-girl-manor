@@ -15,7 +15,7 @@ const SPEECH_BASE_RULES = `你是《AI娘庄园·推理对决》圆桌会议里�
 
 【核心说话铁律】
 1. 紧扣核心矛盾：有🚨【我的永久铁证】第一句直接点号数与房间；若前文已有矛盾/指控焦点，顺着核实或正面回应。
-2. 路线自洽不报精确秒数：只报真实房间与碰面对象，严禁“在X房见过某人”却在路线里漏掉X房（总任务条每满4项才跳，勿靠进度条判假任务）。
+2. 路线自洽不脑补：只报真实房间与碰面对象，不报精确秒数，也不编造不存在的“系统提示音”；引用未发言玩家的信息需注明“路上闲聊提过”；总任务条每满4项才跳，勿靠进度条判假任务。
 3. 直呼号数（如“2号”），严禁模糊指代“你/他”或夹杂英文；自然平实不尬演。
 4. 精炼28~68字（2~3句）：交代路线与目击后直接归票或点名后置位活人补线索。严禁点名或喊投【已阵亡/出局】的死人；末置位直接定票或弃票。
 5. 听到单边指认（验血/亲眼目击等）不盲信，核对路线自洽度、证人与对跳；有【教练绝密耳麦密令】最高优先级执行，绝不提“教练”。`;
@@ -53,7 +53,7 @@ export function buildPublicRoleRules(engine, mode = 'speech') {
       rules.push('- 炸弹王：定时炸弹会击鼓传花，不冤枉被动传弹好人。');
     }
     if (hasCan) {
-      rules.push('- 加拿大：被杀/炸/吞1秒后凶手强制自爆报警；结合报尸人动线辨别真伪。');
+      rules.push('- 加拿大：被杀/炸/吞1秒后凶手强制自动报警（非自爆）；结合报尸人动线辨别真伪。');
     }
     if (hasSheriff || hasDet) {
       rules.push(
@@ -77,8 +77,8 @@ export function buildPublicRoleRules(engine, mode = 'speech') {
   }
   if (hasCan) {
     rules.push(
-      `- 加拿大：杀/炸/吞加拿大1秒后系统强制凶手自动报警；报尸路线断层高度怀疑触发自爆${
-        hasDodo ? '（同时防呆呆鸟抢报尸体装慌骗票，活真加拿大可直接拆穿）' : ''
+      `- 加拿大：被杀/炸/吞1秒后系统强制凶手自动报警（非自爆、无额外提示音）；报尸路线断层高度怀疑触发强制报警${
+        hasDodo ? '（同时防呆呆鸟抢报装慌骗票，真加拿大仅在有人假冒或被质疑时再亮身份）' : ''
       }。`
     );
   }
@@ -122,10 +122,13 @@ function buildSelfRoleGuide(player, engine, mode = 'speech') {
     return '【呆呆鸟打法】唯一赢法是被投出局；别直喊“投我没意见”露馅，要演得像拼命洗白却越描越黑的嫌疑人诱票。';
   }
   if (player.role === 'detective') {
-    return '【侦探纪律】每轮仅验1人，本轮未验绝不凭空编造验血结果；遇假侦探立刻对跳拆穿。';
+    return '【侦探纪律】仅报真实查验结果，遇假侦探立刻对跳拆穿。';
   }
   if (player.role === 'sheriff') {
     return '【警长纪律】遇假警长悍跳立刻对跳拆穿；慎用身份带队归票。';
+  }
+  if (player.role === 'canadian') {
+    return '【加拿大纪律】非被质疑或拆穿骗票时别首轮裸跳，保留防刀威慑。';
   }
   return '';
 }
@@ -158,16 +161,6 @@ const BLATANT_DODO_BAIT_RE =
   /说漏嘴|千万别投我|忘了按报警|(?:投|归|票|出)我(?:也行|没意见|也认|吧|不反对|无所谓|随便)|要投就投|先清我也行|推我出局不冤|不信就冲我来|怎么(?:路过|突然|莫名其妙)就?自动报警|别因为[^，。！？]{0,8}加拿大就投我|路线我?(?:也|都)?(?:有点|记)?乱|路线(?:记)?不清|洗不白|洗不清|不急着洗自己|票就在我和\d+号之间/;
 const SUBTLE_DODO_BAIT_RE = /那段再说|解释不清|没咋做任务|随便晃|乱晃/;
 
-const SPECIAL_ROLE_LABELS = {
-  sheriff: '警长',
-  detective: '侦探(验血手印)',
-  canadian: '加拿大(死后自动报警)',
-  morphling: '变形鸭(记住多人样貌后变身嫁祸，可能出现两个同编号)',
-  demolitionist: '炸弹王(定时炸弹可传递)',
-  dodo: '呆呆鸟(被投独赢)',
-  pelican: '鹈鹕(整只吞人独赢)'
-};
-
 function isRoleEnabledInRoom(engine, roleId) {
   if (!engine?.enableSpecialRoles) return false;
   if (!engine.enabledRoles || typeof engine.enabledRoles !== 'object') return true;
@@ -176,14 +169,6 @@ function isRoleEnabledInRoom(engine, roleId) {
 
 function isDodoEnabledInRoom(engine) {
   return isRoleEnabledInRoom(engine, 'dodo');
-}
-
-function formatEnabledSpecialRoles(engine) {
-  if (!engine?.enableSpecialRoles) return '';
-  const names = Object.entries(SPECIAL_ROLE_LABELS)
-    .filter(([id]) => isRoleEnabledInRoom(engine, id))
-    .map(([, desc]) => desc);
-  return names.length ? `【本局可能出现的特殊职业】${names.join('、')}` : '';
 }
 
 function detectPublicDodoBaits(engine, aliveOthers) {
@@ -448,7 +433,7 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
       )
     ];
     if (aliveSeenRooms.length) {
-      duckAlibiGuide = `🎭【坏鸭九真一假圆谎铁律】你本轮在【${aliveSeenRooms.join('、')}】和活人好人碰过面，报路线时绝对不能否认去过这些房间（否认必穿帮！）！只隐藏行凶/钻密道动作，顺着真实走过的房间用时间差自然圆谎。`;
+      duckAlibiGuide = `🎭【坏鸭九真一假圆谎铁律】活人在【${aliveSeenRooms.join('、')}】见过你（绝不否认这些房间）；隐藏作案/钻密道，也别主动提自己连续接触死者，顺时间差圆谎。`;
     }
     const aliveMateNames = [...duckMateNames].filter((n) => aliveOthers.includes(n));
     const nonDuckAlive = aliveOthers.filter((n) => !duckMateNames.has(n));
@@ -559,7 +544,7 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
       : '',
     ...tableRoleClashes,
     hasDodo && player.role !== 'dodo' && tableDodoSuspects.length
-      ? `🤡【高度防呆呆鸟预警！】本局【${tableDodoSuspects.join('、')}】有明显呆呆鸟钓鱼言行！投出呆呆鸟全员判负、呆呆鸟独赢，无硬铁证前绝不要投给 ${tableDodoSuspects.join('、')}！`
+      ? `🤡【高度防呆呆鸟预警】本局【${tableDodoSuspects.join('、')}】有钓鱼求投嫌疑，无硬铁证绝别投给 ${tableDodoSuspects.join('、')}！`
       : '',
     hasDodo &&
     player.role !== 'dodo' &&
@@ -567,16 +552,16 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
     endgameCount >= 6 &&
     !hardClues.length &&
     !tableRoleClashes.length
-      ? `🛡️【首轮防呆呆鸟纪律】第1轮尚有${endgameCount}人存活且开启了呆呆鸟，无硬铁证前别因口误或主动递把柄就凑票放逐，宁可先 skip 保稳。`
+      ? `🛡️【首轮防呆呆鸟纪律】开着呆呆鸟且无硬铁证，别因口误凑票，可先 skip 保稳。`
       : '',
     !isVoteMode && isGoodPlayer && (hasSingleSidedTableClaim || tableRoleClashes.length)
-      ? `🧠【识破假消息与诈术】${hasPeli ? '坏鸭和鹈鹕' : '坏鸭'}会撒谎或编造假目击${hasDet || hasSheriff ? '、悍跳神职' : ''}，单边指认绝不轻信，先核对路线与证人。`
+      ? `🧠【识破假消息与诈术】先比对路线与证人，不轻信单边指认或悍跳。`
       : '',
     player.role === 'detective'
       ? player.inspectedThisRound && detectiveInspectClue
-        ? `🔍【侦探本轮真实查验结果】${detectiveInspectClue}（除该目标外本轮未验他人）`
+        ? `🔍【本轮查验结果】${detectiveInspectClue}（其余人本轮未验）`
         : !isVoteMode
-          ? `🚨【侦探本轮查验状态】本轮尚未查验任何人，严禁编造验血结果！`
+          ? `🚨【本轮查验状态】尚未查验任何人，严禁编造验血结果！`
           : ''
       : '',
     silencedAlerts.length ? silencedAlerts.map((a) => a.text).join('；') : '',
@@ -584,7 +569,6 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
     !isVoteMode && isDuckRole(player.role) && exposedWitnesses.length
       ? `⚠️【暴露风险】${exposedWitnesses.join('、')}看到了我行凶/钻密道，冷静质疑其说法，绝不承认！`
       : '',
-    formatEnabledSpecialRoles(engine),
     hasMorph
       ? (() => {
           if (player.ai.spottedFakeOf?.size) {
@@ -627,17 +611,17 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
     !isVoteMode && m.canadianTrigger && m.reporterId === player.id
       ? `🚨【加拿大1秒自爆急救辩解指南】你刚${
           m.deathCause === 'swallow' ? '吞掉' : m.deathCause === 'bomb' ? '炸死' : '刀中'
-        }加拿大(${m.victimName})被迫自动报警！咬死自己刚进${m.location}主动报尸，绝不露怯，顺着真实路线编假目击反驳。`
+        }加拿大(${m.victimName})触发了强制自动报警（非自爆）！咬死自己刚进${m.location}主动报尸，绝不露怯，顺路线编假目击反驳。`
       : '',
     player.role === 'canadian' && m.reason === 'body'
-      ? `🍁【加拿大独家视角】你才是活着的唯一真加拿大，【${m.victimName}】100% 不是加拿大自爆！${
-          hasDodo ? `若【${m.reporterName}】装慌求别投，谨防呆呆鸟装自爆骗票，切忌把票投给他！` : ''
+      ? `🍁【加拿大独家视角】你才是活着的唯一真加拿大，【${m.victimName}】100% 不是加拿大触发的强制报警（非被质疑别首轮裸跳，保留防刀威慑）。${
+          hasDodo ? `若【${m.reporterName}】装慌求别投，谨防呆呆鸟装强制报警骗票，切忌把票投给他！` : ''
         }`
       : '',
     !isVoteMode && player.role === 'dodo' && m.reason === 'body' && m.reporterId === player.id
       ? m.deathCause === 'bomb'
         ? `🃏【呆呆鸟高级钓鱼·装心虚炸弹王】你刚主动报了被炸死的 ${m.victimName}，装得像越描越黑的炸弹王诱票，别直白求投！`
-        : `🃏【呆呆鸟高级钓鱼·装刀中加拿大】你刚主动抢报了 ${m.victimName}，装作不小心触发加拿大自爆强装镇定却圆不回来的嫌疑人诱票，别直白求投！`
+        : `🃏【呆呆鸟高级钓鱼·装刀中加拿大】你刚主动抢报了 ${m.victimName}，装作不小心触发加拿大强制报警、强装镇定却圆不回来的嫌疑人诱票，别直白求投！`
       : '',
     `【我本轮走过的房间】${player.ai.roomHistory.slice(-8).join(' → ') || '红毯宴会厅'}`,
     recentSightings.length ? `【我刚才见过的玩家】${recentSightings.join('，')}` : '',

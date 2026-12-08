@@ -627,7 +627,7 @@ export function syncActionWithChat(player, partner, text, incoming, engine, now,
     // Alibi sharing: record what room `player` just claimed coming from into `partner`'s clue log!
     if (mentionedRoom && /刚从|刚才在|来/.test(text)) {
       partner.addClue(
-        `在${getRoomAt(player.x, player.y).name}核对路线：${speakerName}自称刚从${mentionedRoom.name}来`,
+        `在${getRoomAt(player.x, player.y).name}路上闲聊：${speakerName}自称刚从${mentionedRoom.name}来`,
         null,
         0,
         now

@@ -736,7 +736,9 @@ export async function detectThinkingSupport(cfg) {
         ? `已实测该模型始终开启思考（不支持关闭，低思考耗时 ${probe.latencyMs}ms），推荐选“低思考”兼顾速度与推理！`
         : observedReasoning
           ? `已实测支持思考深度（低思考耗时 ${probe.latencyMs}ms，已检测到思维链），推荐选“低思考”增强推理！`
-          : `接口接受思考参数（耗时 ${probe.latencyMs}ms），但未返回思维链字段，可能该模型本身为非思考模型。`
+          : isDeepSeek || isZhipu || isQwen || isGemini3Plus
+            ? `接口接受思考参数（耗时 ${probe.latencyMs}ms），短题未展开思维链字段，仍可在推理局选“低思考”或“关闭”。`
+            : `接口接受思考参数（耗时 ${probe.latencyMs}ms），但未返回思维链字段，可能该模型本身为非思考模型。`
     };
   } catch (err) {
     const msg = String(err?.message || '');

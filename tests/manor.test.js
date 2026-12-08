@@ -63,7 +63,7 @@ import {
   isSafeDuckVent,
   recordRoundMemory
 } from '../server/aiMemory.js';
-import { buildTacticalOptions, interpretWhisperOrder, triggerFastTacticalDecision } from '../server/aiTactical.js';
+import { buildTacticalOptions, buildTacticalSystemPrompt, interpretWhisperOrder, triggerFastTacticalDecision } from '../server/aiTactical.js';
 import { ManorGameEngine } from '../server/gameEngine.js';
 import { RoomManager } from '../server/roomManager.js';
 import {
@@ -5989,6 +5989,47 @@ test('Updated presets adapt OpenAI GPT-5 max_completion_tokens, Kimi K3 fixed te
   );
   assert.equal(r2.content, '好');
   assert.equal(bodies.at(-1).temperature, undefined);
+});
+
+test('Prompt cleanup removes duplicate role list, avoids Canadian self-destruct wording, scopes tactical prompts by role, and refines flashx probe note', async (t) => {
+  const g = new ManorGameEngine();
+  g.enableSpecialRoles = true;
+  g.totalPlayers = 6;
+  g.registerHuman('h1', { name: '房主', color: '#38bdf8' });
+  g.startMatch('h1', 10000);
+  const [p1, p2, p3, p4, p5, p6] = g.players;
+  p1.role = 'canadian';
+  p2.role = 'duck';
+  p3.role = 'goose';
+  p4.role = 'goose';
+  p5.role = 'goose';
+  p6.role = 'goose';
+  p6.alive = false;
+  g.startMeeting(p2, 'body', p6.name, '红毯宴会厅', 20000);
+  g.phase = 'discuss';
+
+  const canCtx = buildCompactContext(p1, g, [p2.name, p3.name, p4.name, p5.name], null, 'speech');
+  assert.equal(canCtx.includes('【本局可能出现的特殊职业】'), false, 'No duplicate special role list in user prompt');
+  assert.equal(canCtx.includes('加拿大自爆'), false, 'Avoids misleading Canadian self-destruct wording');
+  assert.ok(canCtx.includes('非被质疑别首轮裸跳'), 'Reminds real Canadian not to blind-reveal on Round 1');
+
+  const sysGoose = buildTacticalSystemPrompt(p3);
+  const sysDuck = buildTacticalSystemPrompt(p2);
+  assert.ok(sysGoose.length < 200 && sysDuck.length < 200, 'Role-scoped tactical prompt stays compact');
+  assert.ok(!sysGoose.includes('坏鸭纪律') && !sysGoose.includes('鹈鹕纪律'), 'Goose tactical prompt excludes Duck/Pelican rules');
+  assert.ok(sysDuck.includes('坏鸭纪律') && !sysDuck.includes('警长纪律'), 'Duck tactical prompt includes only Duck discipline');
+
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ choices: [{ message: { content: '45' } }] })
+  );
+  const probe = await detectThinkingSupport({
+    enabled: true,
+    apiKey: 'zhipu-key',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-5.3-flashx'
+  });
+  assert.equal(probe.ok, true);
+  assert.ok(probe.note.includes('短题未展开思维链字段'), `Refined Zhipu flashx probe note, got: ${probe.note}`);
 });
 
 
