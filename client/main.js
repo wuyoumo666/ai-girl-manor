@@ -86,6 +86,7 @@ const els = {
   lobbyChatInput: document.getElementById('lobby-chat-input'),
   hudTaskPct: document.getElementById('hud-task-pct'),
   hudTaskFill: document.getElementById('hud-task-fill'),
+  hudAvatarFrame: document.getElementById('hud-avatar-frame'),
   hudAvatarImg: document.getElementById('hud-avatar-img'),
   hudRoleName: document.getElementById('hud-role-name'),
   hudRoomName: document.getElementById('hud-room-name'),
@@ -107,6 +108,7 @@ const els = {
   whisperBadge: document.getElementById('whisper-badge'),
   whisperAck: document.getElementById('whisper-ack'),
   roamWhisperForm: document.getElementById('roam-whisper-form'),
+  roamWhisperQuick: document.querySelector('.whisper-quick-row[data-target="roam"]'),
   roamWhisperInput: document.getElementById('roam-whisper-input'),
   roamWhisperBtn: document.getElementById('roam-whisper-btn'),
   godHint: document.getElementById('god-hint'),
@@ -146,6 +148,9 @@ const els = {
   meetPhasePill: document.getElementById('meet-phase-pill'),
   suspectGrid: document.getElementById('suspect-grid'),
   speakerBanner: document.getElementById('speaker-banner'),
+  speakerPortraitWrap: document.getElementById('speaker-portrait-wrap'),
+  speakerPortrait: document.getElementById('speaker-portrait'),
+  speakerBannerText: document.getElementById('speaker-banner-text'),
   transcriptList: document.getElementById('transcript-list'),
   liveSpeechBox: document.getElementById('live-speech-box'),
   meetWhisperWrap: document.getElementById('meet-whisper-wrap'),
@@ -153,6 +158,7 @@ const els = {
   meetWhisperBadge: document.getElementById('meet-whisper-badge'),
   meetWhisperAck: document.getElementById('meet-whisper-ack'),
   meetWhisperForm: document.getElementById('meet-whisper-form'),
+  meetWhisperQuick: document.querySelector('.whisper-quick-row[data-target="meet"]'),
   meetWhisperInput: document.getElementById('meet-whisper-input'),
   meetWhisperBtn: document.getElementById('meet-whisper-btn'),
   ghostChatWrap: document.getElementById('ghost-chat-wrap'),
@@ -194,21 +200,21 @@ const ORB_PHRASE = {
 };
 
 const ROAM_INTENT_TAG = {
-  buddy_up: '🤝抱团',
-  escort_task: '🛡️放风',
-  check_alibi: '🔎对账',
-  warn_suspect: '⚠️提醒',
-  watch_cams: '📺监控',
-  split_search: '🧭分工',
-  keep_distance: '🚪避嫌',
-  lure_isolate: '🎭邀约',
-  rally_bell: '🔔摇人',
-  power_team: '⚡修灯',
-  team: '🤝抱团',
-  vouch: '🛡️放风',
-  power: '⚡修灯',
-  accuse: '🚪避嫌',
-  reply: '↩️回应'
+  buddy_up: '抱团',
+  escort_task: '放风',
+  check_alibi: '对账',
+  warn_suspect: '提醒',
+  watch_cams: '监控',
+  split_search: '分工',
+  keep_distance: '避嫌',
+  lure_isolate: '邀约',
+  rally_bell: '摇人',
+  power_team: '修灯',
+  team: '抱团',
+  vouch: '放风',
+  power: '修灯',
+  accuse: '避嫌',
+  reply: '回应'
 };
 
 let ws = null;
@@ -241,10 +247,84 @@ const suspectNotes = new Map();
 const NOTE_CYCLE = ['', 'good', 'sus', 'wolf'];
 const NOTE_META = {
   '': { cls: 'none', txt: '+标' },
-  good: { cls: 'good', txt: '🟢好' },
-  sus: { cls: 'sus', txt: '🟡疑' },
-  wolf: { cls: 'wolf', txt: '🔴狼' }
+  good: { cls: 'good', txt: '好' },
+  sus: { cls: 'sus', txt: '疑' },
+  wolf: { cls: 'wolf', txt: '狼' }
 };
+
+// Dark-background readable text tint for low-luminance character colors (preserves canonical hex for asset lookup).
+const READABLE_TEXT_COLOR = {
+  '#64748b': '#a8b8cc',
+  '#6366f1': '#99a3ff'
+};
+function readableColor(hex) {
+  const norm = String(hex || '').toLowerCase();
+  return READABLE_TEXT_COLOR[norm] || hex || '#f8f5f0';
+}
+
+// Face-focused circular bust portrait using the preloaded chibi sprite.
+function avatarBustHtml(color, sizeClass, borderColor = readableColor(color), titleAttr = '') {
+  const title = titleAttr ? ` title="${esc(titleAttr)}"` : '';
+  return `<span class="avatar-crop ${sizeClass}" style="border-color:${borderColor}"${title}><img src="${getCharacterUrl(color)}" alt="" /></span>`;
+}
+
+// Seat indices onto the 8 painted chairs on round_table.png (0 = 12 o'clock, clockwise by 45 deg).
+const CHAIR_SLOTS_BY_COUNT = {
+  5: [0, 1, 3, 5, 7],
+  6: [0, 1, 3, 4, 5, 7],
+  7: [0, 1, 2, 3, 4, 5, 7],
+  8: [0, 1, 2, 3, 4, 5, 6, 7]
+};
+
+// Unified line-icon set for HUD, meeting, spectator, and summary chrome.
+const ICON_PATHS = {
+  speech: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>',
+  speechOff: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="m9 8 6 6M15 8l-6 6"/>',
+  sound: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+  mute: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
+  list: '<path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  earpiece: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  blade: '<path d="m14.5 4.5 5 5-9.5 9.5-5.5.5.5-5.5z"/><path d="m12 7 5 5"/>',
+  bomb: '<circle cx="11" cy="14" r="6.5"/><path d="m15.6 9.4 2.2-2.2"/><path d="M19.5 4v2M21.5 6h-2M17 3.5l.8 1.2"/>',
+  star: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9z"/>',
+  mask: '<path d="M4 7c0-1.1.9-2 2-2h12a2 2 0 0 1 2 2v4a8 8 0 0 1-16 0z"/><path d="M8.5 10.5h2M13.5 10.5h2M9.5 14.5c1.5 1 3.5 1 5 0"/>',
+  scan: '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><circle cx="12" cy="10" r="2.5"/><path d="M8 16.5a4.5 4.5 0 0 1 8 0"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+  swallow: '<path d="M20.5 12a8.5 8.5 0 1 1-8.5-8.5"/><path d="M12 3.5c2.2 2.8 2.2 5.7 0 8.5s-2.2 5.7 0 8.5"/><path d="M15 6h5v5"/>',
+  belly: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="10" r="2.2"/><path d="M8.5 16.2a4 4 0 0 1 7 0"/>',
+  bolt: '<path d="M13 2 4.5 13H12l-1 9 8.5-11H12z"/>',
+  door: '<path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M3 21h18"/><circle cx="14.5" cy="12" r=".9"/>',
+  tasks: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5h6"/><path d="m9 12 2 2 4-4M9 16.5h6"/>',
+  bell: '<path d="M6 16h12l-1.3-2.2A5 5 0 0 1 16 11V9a4 4 0 0 0-8 0v2a5 5 0 0 1-.7 2.8z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
+  camera: '<rect x="3" y="6" width="14" height="12" rx="2"/><path d="m17 10 4-2.5v9L17 14"/>',
+  users: '<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M15.5 14.5a4.5 4.5 0 0 1 5 4.5"/>',
+  shield: '<path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/>',
+  skip: '<path d="M5 6v12l8-6zM19 6v12"/>',
+  route: '<circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18H13a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h4.8"/>',
+  film: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 10h4M3 14h4M17 10h4M17 14h4"/>',
+  hand: '<path d="M12 11V4.5a1.2 1.2 0 0 1 2.4 0V11M9.6 11V5.5a1.2 1.2 0 0 1 2.4 0M14.4 11V6.5a1.2 1.2 0 0 1 2.4 0V13a5.5 5.5 0 0 1-5.5 5.5h-1A4.5 4.5 0 0 1 6 15l-1.5-2.8a1.2 1.2 0 0 1 2-1.2L8 12.5V8a1.2 1.2 0 0 1 1.6-1.1"/>',
+  target: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+  eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  replay: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 8v4.5l3 1.8"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/>',
+  flame: '<path d="M12 3c2 3 5 5.2 5 9.5a5 5 0 0 1-10 0c0-2 .8-3.8 2-5.2.3 1.4 1.2 2.2 2.2 2.2C10.5 7.5 11 5 12 3z"/>',
+  vote: '<path d="M4 13h16v6a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/><path d="m9 9 2 2 4.5-4.5"/><path d="M7 13V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 17 5v8"/>',
+  dead: '<path d="m7 7 10 10M17 7 7 17"/>',
+  ghost: '<path d="M6 20V10a6 6 0 0 1 12 0v10l-3-2-3 2-3-2z"/><circle cx="10" cy="10" r=".9"/><circle cx="14" cy="10" r=".9"/>',
+  scale: '<path d="M12 3v17M7 20h10M4 7h16"/><path d="m6 7-2.5 6h5zM18 7l-2.5 6h5z"/>',
+  swords: '<path d="m5 19 14-14M15 5h4v4M5 5l14 14M9 5H5v4"/>'
+};
+function uiIcon(name, extraClass = '') {
+  const cls = extraClass ? `ui-ico ${extraClass}` : 'ui-ico';
+  return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
+}
+function hydrateStaticIcons() {
+  for (const slot of document.querySelectorAll('.ico-slot[data-ico]')) {
+    slot.innerHTML = uiIcon(slot.dataset.ico, 'ui-ico-sm');
+  }
+}
 
 function send(msg) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -402,13 +482,13 @@ let lastRoleControlsKey = '';
 let lastSummary = null;
 
 const SPECIAL_ROLE_UI = [
-  { id: 'sheriff', label: '⭐ 警长', faction: 'goose' },
-  { id: 'detective', label: '🔍 侦探', faction: 'goose' },
-  { id: 'canadian', label: '🍁 加拿大', faction: 'goose' },
-  { id: 'morphling', label: '🎭 变形鸭', faction: 'duck' },
-  { id: 'demolitionist', label: '💣 炸弹王', faction: 'duck' },
-  { id: 'pelican', label: '🦅 鹈鹕', faction: 'neutral' },
-  { id: 'dodo', label: '🤡 呆呆鸟', faction: 'neutral' }
+  { id: 'sheriff', label: '警长', faction: 'goose' },
+  { id: 'detective', label: '侦探', faction: 'goose' },
+  { id: 'canadian', label: '加拿大', faction: 'goose' },
+  { id: 'morphling', label: '变形鸭', faction: 'duck' },
+  { id: 'demolitionist', label: '炸弹王', faction: 'duck' },
+  { id: 'pelican', label: '鹈鹕', faction: 'neutral' },
+  { id: 'dodo', label: '呆呆鸟', faction: 'neutral' }
 ];
 
 function loadMyNickname() {
@@ -483,8 +563,8 @@ function switchProviderBaseUrl(nextBaseUrl, { nextModel, nextThinking, syncNow =
     if (els.myApiKey) els.myApiKey.value = restored;
     lastProviderKey = nextKey;
     if (!restored && els.llmTestStatus) {
-      els.llmTestStatus.textContent = '🔒 已切换模型服务商并清空旧 Key，请填入新服务商的 API Key';
-      els.llmTestStatus.style.color = '#fcd34d';
+      els.llmTestStatus.textContent = '已切换模型服务商并清空旧 Key，请填入新服务商的 API Key';
+      els.llmTestStatus.style.color = '#e8c98c';
     }
   } else if (nextKey) {
     lastProviderKey = nextKey;
@@ -655,7 +735,7 @@ function esc(s) {
 
 // Shared preset labels carry a leading emoji for in-game logs; the lobby UI shows plain text.
 function plainLabel(label) {
-  return String(label || '').replace(/^[^\p{L}\p{N}]+/u, '');
+  return String(label || '').replace(/^[^\p{L}\p{N}\[【]+/u, '');
 }
 
 // Decorative 8-girl lineup on the portal; reuses the small sprites the canvas already preloads.
@@ -903,7 +983,7 @@ function handleEvent(ev) {
     if (els.meetWhisperInput) els.meetWhisperInput.value = '';
     els.transcriptList.innerHTML = '';
     els.liveSpeechBox.classList.add('hidden');
-    els.alertIcon.textContent = ev.reason === 'body' ? '⚡' : '🔔';
+    els.alertIcon.innerHTML = uiIcon(ev.reason === 'body' ? 'bolt' : 'bell', 'ui-ico-lg');
     const reporter = ev.reporterName || '有人';
     els.alertTitle.textContent =
       ev.reason === 'body'
@@ -1062,7 +1142,7 @@ function updateLobbyUI(state) {
               ? `<button type="button" class="chip-kick-btn" data-kick-id="${esc(h.id)}" title="将 ${esc(h.name)} 移出房间">✕</button>`
               : '';
           return `<span class="human-chip">
-          <img class="mini-avatar" src="${getCharacterUrl(h.color)}" alt="" style="border-color:${h.color}" />
+          ${avatarBustHtml(h.color, 'mini-avatar', readableColor(h.color))}
           <span class="chip-text"><strong>${esc(h.name)}</strong><small>大脑：${esc(h.llmLabel || '内置瞬算')}</small></span>
           ${roleTag}${specTag}${kickBtn}
         </span>`;
@@ -1078,10 +1158,10 @@ function updateLobbyUI(state) {
       ? state.lobbyChat
           .map(
             (c) =>
-              `<div class="chat-line"><strong style="color:${c.color}">${esc(c.name)}</strong>：${esc(c.text)}</div>`
+              `<div class="chat-line"><strong style="color:${readableColor(c.color)}">${esc(c.name)}</strong>：${esc(c.text)}</div>`
           )
           .join('')
-      : '<div class="chat-empty">💬 进房的教练们可以在这里打招呼、晒自己的模型再开局！</div>';
+      : '<div class="chat-empty">进房的教练们可以在这里打招呼、晒自己的模型再开局</div>';
     els.lobbyChatList.scrollTop = els.lobbyChatList.scrollHeight;
   }
 }
@@ -1155,10 +1235,7 @@ function renderAlertReporter(m) {
 function voterFaces(breakdown, targetId) {
   return breakdown
     .filter((b) => b.targetId === targetId)
-    .map(
-      (b) =>
-        `<img class="voter-face" src="${getCharacterUrl(b.voterColor)}" alt="" title="${esc(b.voterName)}" style="border-color:${b.voterColor}" />`
-    )
+    .map((b) => avatarBustHtml(b.voterColor, 'voter-face', readableColor(b.voterColor), b.voterName))
     .join('');
 }
 
@@ -1177,13 +1254,13 @@ function renderEject(r) {
     els.ejectDoor.classList.remove('hidden');
   }
   els.ejectSeal.classList.toggle('hidden', showDoor && r.roleId !== 'dodo');
-  els.ejectIcon.textContent = r.roleId === 'dodo' ? '🤡' : r.ejected ? '🚪' : '⚖️';
+  els.ejectIcon.innerHTML = uiIcon(r.roleId === 'dodo' ? 'mask' : r.ejected ? 'door' : 'scale', 'ui-ico-lg');
   els.ejectTitle.textContent = r.title || '';
   els.ejectSub.textContent = r.subtitle || '';
   els.ejectVotes.innerHTML = totals
-    .map((v) => {
+    .map((v, idx) => {
       const faces = voterFaces(breakdown, v.targetId);
-      return `<div class="vote-chip"><strong style="color:${v.targetColor}">${esc(v.targetName)}</strong><span class="vote-count">${v.count} 票</span>${
+      return `<div class="vote-chip" style="--vi:${idx}"><strong style="color:${readableColor(v.targetColor)}">${esc(v.targetName)}</strong><span class="vote-count">${v.count} 票</span>${
         faces ? `<span class="voter-faces">${faces}</span>` : ''
       }</div>`;
     })
@@ -1201,32 +1278,46 @@ function updateWhisperWidgets(me, phase = 'roam') {
   // Roam whisper floating dock
   els.coachWhisperBar.classList.toggle('hidden', !canShow);
   if (canShow && !isMeet) {
-    const roamLabel = used ? '✅ 行动密令已下 · 开会再发1条' : `🎧 行动密令 (${left}/${per})`;
+    const roamIcon = uiIcon(used ? 'check' : 'earpiece', 'ui-ico-sm');
+    const roamLabel = used ? '行动密令已下 · 开会再发 1 条' : `行动密令 (${left}/${per})`;
     const roamAck = sent?.scope === 'roam' ? `${sent.ack || '已执行'}（“${sent.text}”）` : '';
-    els.btnWhisperToggle.textContent = roamLabel;
+    const roamHtml = `${roamIcon}<span>${esc(roamLabel)}</span>`;
+    if (els.btnWhisperToggle.dataset.lastLabel !== roamLabel) {
+      els.btnWhisperToggle.dataset.lastLabel = roamLabel;
+      els.btnWhisperToggle.innerHTML = roamHtml;
+      els.whisperBadge.innerHTML = roamHtml;
+    }
     els.btnWhisperToggle.classList.toggle('used', used);
-    els.whisperBadge.textContent = roamLabel;
     els.whisperBadge.classList.toggle('used', used);
     els.whisperAck.textContent = roamAck;
     els.roamWhisperForm.classList.toggle('hidden', used);
+    els.roamWhisperQuick?.classList.toggle('hidden', used);
     els.whisperPopover.classList.toggle('hidden', !whisperOpen);
   }
 
   // Meeting whisper bar (independent 1/1 refresh every meeting!)
   els.meetWhisperWrap.classList.toggle('hidden', !canShow);
   if (canShow && isMeet) {
-    const meetLabel = used ? '✅ 圆桌密令已传达 · 下轮刷新' : `🎧 圆桌密令 (${left}/${per})`;
+    const meetText = used
+      ? '圆桌密令已传达 · 下轮刷新'
+      : phase === 'vote'
+        ? '讨论已结束 · 本轮密令已截止'
+        : `圆桌密令 (${left}/${per}) · 定票前可传话`;
     const meetAck =
       sent?.scope === 'meeting'
         ? `${sent.ack || '已传达'}（“${sent.text}”）`
         : sent
           ? `跑图密令：“${sent.text}”`
           : '';
-    els.meetWhisperBadge.textContent = used ? meetLabel
-      : phase === 'vote' ? '讨论已结束 · 本轮密令已截止' : `${meetLabel} · 定票前可传话`;
+    if (els.meetWhisperBadge.dataset.lastLabel !== meetText) {
+      els.meetWhisperBadge.dataset.lastLabel = meetText;
+      els.meetWhisperBadge.innerHTML = `${uiIcon(used ? 'check' : 'earpiece', 'ui-ico-sm')}<span>${esc(meetText)}</span>`;
+    }
     els.meetWhisperBadge.classList.toggle('used', used);
     els.meetWhisperAck.textContent = meetAck;
-    els.meetWhisperForm.classList.toggle('hidden', used || phase === 'vote');
+    const hideMeetInput = used || phase === 'vote';
+    els.meetWhisperForm.classList.toggle('hidden', hideMeetInput);
+    els.meetWhisperQuick?.classList.toggle('hidden', hideMeetInput);
   }
 }
 
@@ -1240,20 +1331,20 @@ function buildSkillOrbs(me) {
   if (!me.alive || me.swallowedBy) return orbs;
   if (me.canKill) {
     const bomber = me.roleId === 'demolitionist';
-    const ico = bomber ? '💣' : me.roleId === 'sheriff' ? '⭐' : '🔪';
+    const ico = bomber ? 'bomb' : me.roleId === 'sheriff' ? 'star' : 'blade';
     orbs.push(cdOrb(ico, me.killCd, '就绪', bomber ? ORB_PHRASE.bomb : ORB_PHRASE.kill));
   }
   if (me.roleId === 'morphling') {
     const remembered = me.morphRememberedNames || [];
     if (me.morphedAs) {
-      orbs.push({ ico: '🎭', txt: `${me.morphedLeftSec}s`, cls: 'active', phrase: ORB_PHRASE.morph });
+      orbs.push({ ico: 'mask', txt: `${me.morphedLeftSec}s`, cls: 'active', phrase: ORB_PHRASE.morph });
     } else if (!remembered.length && !me.morphSampleName) {
-      orbs.push({ ico: '🧠', txt: '记样貌', cls: 'cooling', phrase: ORB_PHRASE.morph, extraTip: '靠近好人待约2.5秒记住样貌（可记多人）' });
+      orbs.push({ ico: 'scan', txt: '记样貌', cls: 'cooling', phrase: ORB_PHRASE.morph, extraTip: '靠近好人待约2.5秒记住样貌（可记多人）' });
     } else {
       const label = remembered.length > 1 ? `记${remembered.length}人` : remembered[0] || me.morphSampleName;
       const listTxt = remembered.length ? remembered.join('、') : me.morphSampleName;
       orbs.push({
-        ...cdOrb('🎭', me.morphCd, label, ORB_PHRASE.morph),
+        ...cdOrb('mask', me.morphCd, label, ORB_PHRASE.morph),
         extraTip: `已记样貌：${listTxt}（可发密令指定「变形成某号」）`
       });
     }
@@ -1261,21 +1352,21 @@ function buildSkillOrbs(me) {
   if (me.roleId === 'detective') {
     orbs.push(
       me.inspectedThisRound
-        ? { ico: '🔍', txt: '已验', cls: 'cooling', phrase: ORB_PHRASE.inspect }
-        : cdOrb('🔍', me.inspectCd, '查验', ORB_PHRASE.inspect)
+        ? { ico: 'search', txt: '已验', cls: 'cooling', phrase: ORB_PHRASE.inspect }
+        : cdOrb('search', me.inspectCd, '查验', ORB_PHRASE.inspect)
     );
   }
   if (me.roleId === 'pelican') {
-    orbs.push(cdOrb('🦅', me.eatCd, '吞噬', ORB_PHRASE.swallow));
-    if (me.swallowedCount > 0) orbs.push({ ico: '🫄', txt: `${me.swallowedCount}人`, cls: 'active' });
+    orbs.push(cdOrb('swallow', me.eatCd, '吞噬', ORB_PHRASE.swallow));
+    if (me.swallowedCount > 0) orbs.push({ ico: 'belly', txt: `${me.swallowedCount}人`, cls: 'active' });
   }
   if (isDuckRole(me.roleId)) {
-    orbs.push(cdOrb('⚡', me.sabotageCd, '停电', ORB_PHRASE.lights));
-    orbs.push(cdOrb('🚪', me.doorLockCd, '锁门', ORB_PHRASE.door));
+    orbs.push(cdOrb('bolt', me.sabotageCd, '停电', ORB_PHRASE.lights));
+    orbs.push(cdOrb('door', me.doorLockCd, '锁门', ORB_PHRASE.door));
   } else if (me.roleId !== 'pelican' && me.roleId !== 'dodo') {
-    orbs.push({ ico: '📋', txt: '做任务', cls: 'cooling', phrase: ORB_PHRASE.tasks });
+    orbs.push({ ico: 'tasks', txt: '做任务', cls: 'cooling', phrase: ORB_PHRASE.tasks });
   }
-  orbs.push({ ico: '🔔', txt: `×${me.meetingsLeft ?? 0}`, cls: 'cooling', phrase: ORB_PHRASE.bell });
+  orbs.push({ ico: 'bell', txt: `×${me.meetingsLeft ?? 0}`, cls: 'cooling', phrase: ORB_PHRASE.bell });
   return orbs;
 }
 
@@ -1292,7 +1383,8 @@ function renderSkillOrbs(me, phase) {
       const baseTip = click ? `点击填入密令：「${o.phrase}」` : o.phrase ? '本轮密令已用完，技能由 AI 自主释放' : '';
       const tip = o.extraTip ? (baseTip ? `${o.extraTip} · ${baseTip}` : o.extraTip) : baseTip;
       const attrs = click ? `role="button" tabindex="0" data-phrase="${esc(o.phrase)}"` : '';
-      return `<div class="skill-orb ${o.cls} ${click ? 'clickable' : 'locked'}" ${attrs} title="${esc(tip)}"><span class="orb-ico">${o.ico}</span><span class="orb-txt">${esc(o.txt)}</span></div>`;
+      const badge = click ? `<span class="orb-order-badge">${uiIcon('earpiece', 'ui-ico-xs')}</span>` : '';
+      return `<div class="skill-orb ${o.cls} ${click ? 'clickable' : 'locked'}" ${attrs} title="${esc(tip)}">${badge}<span class="orb-ico">${uiIcon(o.ico)}</span><span class="orb-txt">${esc(o.txt)}</span></div>`;
     })
     .join('');
 }
@@ -1328,7 +1420,7 @@ function updateRoamHud(state) {
   const me = state.me;
   const selfEntity = state.players.find((p) => p.id === state.selfId);
   const viewerMode = state.viewerMode || (state.omniscient ? 'spectator' : 'coach');
-  els.godHint.classList.toggle('hidden', viewerMode !== 'spectator' || specMode !== 'free');
+  els.godHint.classList.add('hidden');
   els.spectatorBar?.classList.toggle('hidden', viewerMode !== 'spectator');
   if (viewerMode !== 'spectator') {
     els.specSplitPrompt?.classList.add('hidden');
@@ -1346,9 +1438,9 @@ function updateRoamHud(state) {
     els.roamChatFeed.innerHTML = chats
       .map(
         (c) =>
-          `<div class="roam-chat-item ${c.replyToId ? 'is-reply' : ''}" style="border-left-color:${c.color}">${
+          `<div class="roam-chat-item ${c.replyToId ? 'is-reply' : ''}" style="border-left-color:${readableColor(c.color)}">${
             ROAM_INTENT_TAG[c.intent] ? `<span class="roam-intent-tag">${ROAM_INTENT_TAG[c.intent]}</span>` : ''
-          }<strong style="color:${c.color}">${esc(
+          }<strong style="color:${readableColor(c.color)}">${esc(
             c.speakerName
           )}</strong>${
             c.targetName ? `<span class="roam-chat-arrow"> → ${esc(c.targetName)}</span>` : ''
@@ -1363,21 +1455,21 @@ function updateRoamHud(state) {
         els.hudAvatarImg.dataset.color = selfEntity.color;
         els.hudAvatarImg.src = getCharacterUrl(selfEntity.color);
       }
-      els.hudAvatarImg.style.borderColor = me.roleColor;
+      if (els.hudAvatarFrame) els.hudAvatarFrame.style.borderColor = me.roleColor;
     }
     els.hudRoleName.textContent = me.alive
       ? `${me.name} · ${me.roleName}`
-      : `${me.name} · ${me.roleName} 👻`;
+      : `${me.name} · ${me.roleName}（已淘汰）`;
     els.hudRoleName.style.color = me.roleColor;
     els.hudRoomName.textContent = selfEntity?.roomName || '宴会厅';
     els.hudRoomName.classList.toggle('hidden', !me.alive);
     els.bombBanner.classList.toggle('hidden', !(me.alive && me.bombLeftSec > 0));
     if (me.alive && me.bombLeftSec > 0) {
-      els.bombBanner.textContent = `💣 身上绑着定时炸弹（${me.bombLeftSec}s）！AI 正狂奔传弹！`;
+      els.bombBanner.innerHTML = `${uiIcon('bomb', 'ui-ico-sm')}<span>身上绑着定时炸弹（${me.bombLeftSec}s）！AI 正狂奔传弹！</span>`;
     }
     els.bellyBanner.classList.toggle('hidden', !(me.alive && me.swallowedBy));
     if (me.alive && me.swallowedBy) {
-      els.bellyBanner.textContent = `🦅 被鹈鹕（${me.swallowedByName || ''}）吞进肚中！杀掉它就能复活！`;
+      els.bellyBanner.innerHTML = `${uiIcon('swallow', 'ui-ico-sm')}<span>被鹈鹕（${esc(me.swallowedByName || '')}）吞进肚中！杀掉它就能复活！</span>`;
     }
 
     // Mobile-style circular skill orbs (bottom-right) — clickable order shortcuts
@@ -1386,13 +1478,13 @@ function updateRoamHud(state) {
 
     els.hudAiStatus.textContent = me.alive
       ? me.swallowedBy
-        ? `🦅 困在鹈鹕（${me.swallowedByName || ''}）肚中，等待救援…`
-        : me.statusText || '🧭 AI 正在自主探索庄园…'
+        ? `困在鹈鹕（${me.swallowedByName || ''}）肚中，等待救援…`
+        : plainLabel(me.statusText) || 'AI 正在自主探索庄园…'
       : viewerMode === 'guess'
-        ? '🕵️ 已淘汰 · 悬念观猜中（可随时揭晓身份转观战）'
-        : '👁️ 已揭晓全场身份 · 自由观战中';
-    els.hudAiThought.textContent = me.thought ? me.thought : '💭 正在观察周围动静…';
-    els.hudAiPlaybook.textContent = me.playbookHint ? `🎭 ${me.playbookHint}` : '';
+        ? '已淘汰 · 悬念观猜中（可随时揭晓身份转观战）'
+        : '已揭晓全场身份 · 自由观战中';
+    els.hudAiThought.textContent = me.thought ? plainLabel(me.thought) : '正在观察周围动静…';
+    els.hudAiPlaybook.textContent = me.playbookHint ? plainLabel(me.playbookHint) : '';
 
     const myTasksKey = me.tasks.map((t) => `${t.id}:${t.done ? 1 : 0}`).join(',');
     if (myTasksKey !== lastMyTasksKey) {
@@ -1400,7 +1492,7 @@ function updateRoamHud(state) {
       els.hudMyTasks.innerHTML = me.tasks
         .map(
           (t) =>
-            `<div class="task-row ${t.done ? 'done' : ''}">${t.done ? '✓' : t.icon} ${t.roomName} · ${t.label}</div>`
+            `<div class="task-row ${t.done ? 'done' : ''}"><span class="task-dot"></span><span>${esc(t.roomName)} · ${esc(t.label)}</span></div>`
         )
         .join('');
     }
@@ -1409,10 +1501,10 @@ function updateRoamHud(state) {
     els.bellyBanner.classList.add('hidden');
     els.hudSkillPills.innerHTML = '';
     lastSkillPillsKey = '';
-    els.hudRoleName.textContent = '👁️ 上帝吃瓜模式';
-    els.hudRoleName.style.color = '#fcd34d';
+    els.hudRoleName.textContent = '上帝观战视角';
+    els.hudRoleName.style.color = '#e8c98c';
     els.hudRoomName.textContent = '全庄园无迷雾';
-    els.hudAiStatus.textContent = '全员身份透明可见，安心围观各位教练的 AI 互飙演技！';
+    els.hudAiStatus.textContent = '全员身份透明可见，自由围观各位教练的 AI 互飙演技';
     els.hudAiThought.textContent = '';
     els.hudMyTasks.innerHTML = '';
   }
@@ -1429,7 +1521,7 @@ function stopCoachReplayPlay() {
     clearInterval(coachReplayTimer);
     coachReplayTimer = null;
   }
-  if (els.btnReplayPlay) els.btnReplayPlay.textContent = '▶ 播放';
+  if (els.btnReplayPlay) els.btnReplayPlay.textContent = '播放';
 }
 
 function renderCoachReplayFrame() {
@@ -1442,10 +1534,10 @@ function renderCoachReplayFrame() {
   const sy = ch / WORLD_H;
 
   ctx.clearRect(0, 0, cw, ch);
-  ctx.fillStyle = frame.lightsOut ? '#05040a' : '#110d1b';
+  ctx.fillStyle = frame.lightsOut ? '#07060d' : '#110d18';
   ctx.fillRect(0, 0, cw, ch);
 
-  // Draw manor rooms (match minimap concise room labels, centered so narrow wings never clip)
+  // Draw manor rooms in matching antique-gold blueprint style
   const REPLAY_SHORT_ROOM = {
     星空观象台: '观象台',
     古典图书馆: '图书馆',
@@ -1465,19 +1557,23 @@ function renderCoachReplayFrame() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   for (const r of ROOMS) {
-    ctx.fillStyle = frame.lightsOut ? 'rgba(30,27,46,0.35)' : 'rgba(56,48,84,0.45)';
+    ctx.fillStyle = frame.lightsOut
+      ? 'rgba(26, 22, 38, 0.42)'
+      : r.id === 'dining'
+        ? 'rgba(104, 30, 46, 0.42)'
+        : 'rgba(46, 38, 60, 0.56)';
     ctx.fillRect(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.strokeStyle = 'rgba(168, 144, 112, 0.34)';
     ctx.lineWidth = 1;
     ctx.strokeRect(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
-    ctx.fillStyle = 'rgba(203,213,225,0.68)';
+    ctx.fillStyle = 'rgba(232, 214, 180, 0.72)';
     ctx.fillText(REPLAY_SHORT_ROOM[r.name] || r.name.slice(-3), (r.x + r.w / 2) * sx, r.y * sy + 3);
   }
   ctx.restore();
 
   // Draw closed doors
   for (const d of frame.closedDoors || []) {
-    ctx.fillStyle = '#f97316';
+    ctx.fillStyle = '#f43f5e';
     ctx.fillRect(d.x * sx, d.y * sy, Math.max(3, d.w * sx), Math.max(3, d.h * sy));
   }
 
@@ -1486,9 +1582,9 @@ function renderCoachReplayFrame() {
   ctx.save();
   ctx.beginPath();
   ctx.arc(frame.myX * sx, frame.myY * sy, visRad, 0, Math.PI * 2);
-  ctx.fillStyle = frame.lightsOut ? 'rgba(251,191,36,0.12)' : 'rgba(56,189,248,0.14)';
+  ctx.fillStyle = frame.lightsOut ? 'rgba(244, 63, 94, 0.12)' : 'rgba(232, 201, 140, 0.13)';
   ctx.fill();
-  ctx.strokeStyle = frame.lightsOut ? 'rgba(251,191,36,0.55)' : 'rgba(56,189,248,0.55)';
+  ctx.strokeStyle = frame.lightsOut ? 'rgba(251, 113, 133, 0.6)' : 'rgba(232, 201, 140, 0.62)';
   ctx.lineWidth = 1.2;
   ctx.stroke();
   ctx.restore();
@@ -1502,18 +1598,18 @@ function renderCoachReplayFrame() {
     ctx.stroke();
     ctx.fillStyle = '#fda4af';
     ctx.font = 'bold 9px sans-serif';
-    ctx.fillText(`🔊${s.roomName}`, s.x * sx + 6, s.y * sy - 4);
+    ctx.fillText(`声·${s.roomName}`, s.x * sx + 6, s.y * sy - 4);
   }
 
   // Draw visible corpses
   for (const b of frame.visibleBodies || []) {
-    ctx.fillStyle = '#ef4444';
+    ctx.fillStyle = '#f43f5e';
     ctx.beginPath();
     ctx.arc(b.x * sx, b.y * sy, 5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#fecaca';
+    ctx.fillStyle = '#fecdd3';
     ctx.font = 'bold 9px sans-serif';
-    ctx.fillText(`⚡${b.victimName}`, b.x * sx + 6, b.y * sy + 3);
+    ctx.fillText(`倒地·${b.victimName}`, b.x * sx + 6, b.y * sy + 3);
   }
 
   // Draw ONLY visible characters (using perceived display identity — two "2号" stay two "2号"!)
@@ -1524,7 +1620,7 @@ function renderCoachReplayFrame() {
     ctx.arc(px, py, p.isSelf ? 6 : 5, 0, Math.PI * 2);
     ctx.fillStyle = p.color || '#fff';
     ctx.fill();
-    ctx.strokeStyle = p.isSelf ? '#38bdf8' : '#fff';
+    ctx.strokeStyle = p.isSelf ? '#e8c98c' : '#fff';
     ctx.lineWidth = p.isSelf ? 2 : 1;
     ctx.stroke();
     ctx.fillStyle = '#fff';
@@ -1533,7 +1629,7 @@ function renderCoachReplayFrame() {
   }
 
   if (els.replayCaption) {
-    els.replayCaption.textContent = `[${frame.time}] ${frame.lightsOut ? '⚡停电 · ' : ''}${frame.highlight}`;
+    els.replayCaption.textContent = `[${frame.time}] ${frame.lightsOut ? '停电 · ' : ''}${frame.highlight}`;
   }
   if (els.replayFramesList) {
     els.replayFramesList.querySelectorAll('.replay-frame-btn').forEach((btn, idx) => {
@@ -1586,41 +1682,80 @@ function updateMeetingUI(state) {
   const m = state.meeting;
   syncCoachReplay(state.coachReplay, state.coachReplayKey || '');
   const isVote = state.phase === 'vote';
-  els.meetTitle.textContent = m.reason === 'body' ? '⚡ 断电倒地案 · 圆桌对质' : '🔔 庄园紧急会议';
+  const meetTitleText = m.reason === 'body' ? '断电倒地案 · 圆桌对质' : '庄园紧急会议';
+  if (els.meetTitle.dataset.lastLabel !== meetTitleText) {
+    els.meetTitle.dataset.lastLabel = meetTitleText;
+    els.meetTitle.innerHTML = `${uiIcon(m.reason === 'body' ? 'bolt' : 'bell', 'ui-ico-sm')}<span>${meetTitleText}</span>`;
+  }
   els.meetSub.textContent =
     m.reason === 'body'
       ? `报警人：${m.reporterName} · 被害者：${m.victimName} · 地点：${m.location}`
       : `发起人：${m.reporterName}`;
 
   els.btnMeetReveal?.classList.toggle('hidden', !state.canRevealSpectator);
-  els.meetPhasePill.textContent = isVote
+  const phaseKind = isVote ? 'vote' : m.inFollowUp ? 'followup' : 'discuss';
+  const phaseLabel = isVote
     ? m.votingBusy
-      ? `⚡ 全员 AI 并行定票中（剩 ${m.timeLeft}s）`
-      : `🗳️ AI 陆续落票中（剩 ${m.timeLeft}s）`
+      ? `全员 AI 并行定票中（剩 ${m.timeLeft}s）`
+      : `AI 陆续落票中（剩 ${m.timeLeft}s）`
     : m.inFollowUp
-      ? `🔥 自由追问与回应 (${m.followUpCount || 0}/${m.followUpMax || 3})`
-      : '🎙️ AI 轮流陈述中';
+      ? `自由追问与回应 (${m.followUpCount || 0}/${m.followUpMax || 3})`
+      : 'AI 轮流陈述中';
+  if (els.meetPhasePill.dataset.lastLabel !== phaseLabel) {
+    els.meetPhasePill.dataset.lastLabel = phaseLabel;
+    const pIcon = phaseKind === 'vote' ? 'vote' : phaseKind === 'followup' ? 'flame' : 'mic';
+    els.meetPhasePill.innerHTML = `${uiIcon(pIcon, 'ui-ico-sm')}<span>${esc(phaseLabel)}</span>`;
+  }
+  els.meetPhasePill.classList.toggle('phase-vote', phaseKind === 'vote');
+  els.meetPhasePill.classList.toggle('phase-followup', phaseKind === 'followup');
 
   const curSpeaker = state.players.find((p) => p.id === m.currentSpeakerId);
+  let bannerText = '';
+  let bannerIcon = 'mic';
   if (isVote) {
-    els.speakerBanner.textContent = m.votingBusy
-      ? '⚡ 全部 AI 发言完毕！正在综合全场证据并行定票…'
-      : '🗳️ 各位 AI 选手正在陆续落票，全员落票后立即公布放逐结果！';
+    bannerIcon = 'vote';
+    bannerText = m.votingBusy
+      ? '全部 AI 发言完毕，正在综合全场证据并行定票…'
+      : '各位 AI 选手正在陆续落票，全员落票后立即公布放逐结果';
   } else if (curSpeaker) {
-    els.speakerBanner.textContent = m.inFollowUp
-      ? `🔥 自由追问轮 · 正在聆听【${curSpeaker.name}】回应${m.liveSpeech ? '（实时流式输出中…）' : '…'}`
-      : `🎙️ 正在聆听【${curSpeaker.name}】发言${m.liveSpeech ? '（实时流式输出中…）' : '…'}`;
+    bannerIcon = m.inFollowUp ? 'flame' : 'mic';
+    bannerText = m.inFollowUp
+      ? `自由追问 · 正在聆听【${curSpeaker.name}】回应${m.liveSpeech ? '（实时流式输出中…）' : '…'}`
+      : `正在聆听【${curSpeaker.name}】发言${m.liveSpeech ? '（实时流式输出中…）' : '…'}`;
+  }
+  const showSpeakerPortrait = Boolean(!isVote && curSpeaker?.color);
+  els.speakerPortraitWrap?.classList.toggle('hidden', !showSpeakerPortrait);
+  els.speakerBanner?.classList.toggle('has-portrait', showSpeakerPortrait);
+  if (showSpeakerPortrait && els.speakerPortrait) {
+    const nextSrc = getBigPortraitUrl(curSpeaker.color);
+    if (els.speakerPortrait.dataset.src !== nextSrc) {
+      els.speakerPortrait.dataset.src = nextSrc;
+      els.speakerPortrait.src = nextSrc;
+      els.speakerPortrait.classList.remove('is-swapping');
+      void els.speakerPortrait.offsetWidth;
+      els.speakerPortrait.classList.add('is-swapping');
+    }
+    els.speakerBanner.style.setProperty('--speaker-tint', readableColor(curSpeaker.color));
+  }
+  if (bannerText && els.speakerBannerText && els.speakerBannerText.dataset.lastLabel !== bannerText) {
+    els.speakerBannerText.dataset.lastLabel = bannerText;
+    els.speakerBannerText.innerHTML = `${uiIcon(bannerIcon, 'ui-ico-sm')}<span>${esc(bannerText)}</span>`;
   }
 
   updateWhisperWidgets(state.me, state.phase);
 
   const aliveCount = state.players.filter((p) => p.alive).length;
   if (els.tableCenterPlaque) {
-    els.tableCenterPlaque.textContent = isVote
-      ? `🗳️ 落票 ${m.votedIds.length}/${aliveCount}`
+    const plaqueText = isVote
+      ? `落票 ${m.votedIds.length}/${aliveCount}`
       : curSpeaker
-        ? `🎙️ ${curSpeaker.name} 发言中`
-        : '🔔 圆桌对质';
+        ? `${curSpeaker.name} 发言中`
+        : '圆桌对质';
+    if (els.tableCenterPlaque.dataset.lastLabel !== plaqueText) {
+      els.tableCenterPlaque.dataset.lastLabel = plaqueText;
+      const pqIcon = isVote ? 'vote' : curSpeaker ? 'mic' : 'bell';
+      els.tableCenterPlaque.innerHTML = `${uiIcon(pqIcon, 'ui-ico-xs')}<span>${esc(plaqueText)}</span>`;
+    }
   }
 
   const canPushOrder = Boolean(!isVote && state.me?.alive && (state.me?.whispersLeft ?? 0) > 0);
@@ -1636,11 +1771,14 @@ function updateMeetingUI(state) {
   if (gridKey !== lastSuspectGridKey) {
     lastSuspectGridKey = gridKey;
     const total = state.players.length || 1;
+    const chairSlots = CHAIR_SLOTS_BY_COUNT[total] || null;
     els.suspectGrid.innerHTML = state.players
       .map((p, idx) => {
-        const ang = -Math.PI / 2 + (idx / total) * Math.PI * 2;
-        const lx = (50 + Math.cos(ang) * 38).toFixed(1);
-        const ly = (50 + Math.sin(ang) * 36).toFixed(1);
+        const ang = chairSlots
+          ? -Math.PI / 2 + (chairSlots[idx] / 8) * Math.PI * 2
+          : -Math.PI / 2 + (idx / total) * Math.PI * 2;
+        const lx = (50 + Math.cos(ang) * 37.5).toFixed(1);
+        const ly = (50 + Math.sin(ang) * 36.5).toFixed(1);
         const voted = m.votedIds.includes(p.id);
         const isSpeaking = !isVote && m.currentSpeakerId === p.id;
         const isMine = p.id === state.selfId;
@@ -1659,28 +1797,34 @@ function updateMeetingUI(state) {
                         : '#7dd3fc'
               }">[${esc(p.roleName)}]</span>`
             : '';
-        const corner = !p.alive
-          ? '☠️'
+        const cornerIcon = !p.alive
+          ? 'dead'
           : isSpeaking
-            ? '🎙️'
+            ? 'mic'
             : voted
-              ? '🗳️✓'
+              ? 'check'
               : p.id === m.reporterId
-                ? '📣'
+                ? 'bell'
                 : isMine
-                  ? '🎧'
+                  ? 'earpiece'
                   : '';
+        const cornerCls = !p.alive ? 'is-dead' : isSpeaking ? 'is-speaking' : voted ? 'is-voted' : '';
         const note = NOTE_META[suspectNotes.get(p.name) || ''];
         const showPush = canPushOrder && p.alive && !isMine;
+        const pTint = readableColor(p.color);
         return `
         <div class="${cls}" style="left:${lx}%;top:${ly}%" data-seat-name="${esc(p.name)}" title="点击切换个人嫌疑标记（好/疑/狼）">
           <div class="seat-avatar-wrap">
-            <img class="seat-avatar" src="${getCharacterUrl(p.color)}" alt="" style="border-color:${p.color}" />
-            ${corner ? `<span class="seat-corner-badge">${corner}</span>` : ''}
-            ${showPush ? `<button type="button" class="seat-push-btn" data-push-name="${esc(p.name)}" title="填入拉票密令：把票投给${esc(p.name)}">🎯</button>` : ''}
+            ${avatarBustHtml(p.color, 'seat-avatar', pTint)}
+            ${cornerIcon ? `<span class="seat-corner-badge ${cornerCls}">${uiIcon(cornerIcon, 'ui-ico-xs')}</span>` : ''}
+            ${showPush ? `<button type="button" class="seat-push-btn" data-push-name="${esc(p.name)}" title="填入拉票密令：把票投给${esc(p.name)}">${uiIcon('target', 'ui-ico-xs')}</button>` : ''}
           </div>
-          <div class="seat-label"><span style="color:${p.color}">${esc(p.name)}</span>${roleBadge}</div>
-          ${!isMine ? `<span class="seat-note-chip ${note.cls}">${note.txt}</span>` : '<span class="seat-note-chip good">我的AI</span>'}
+          <div class="seat-label"><span style="color:${pTint}">${esc(p.name)}</span>${roleBadge}</div>
+          ${
+            !isMine
+              ? `<span class="seat-note-chip ${note.cls}">${note.cls !== 'none' ? '<i class="note-dot"></i>' : ''}${note.txt}</span>`
+              : '<span class="seat-note-chip good">我的AI</span>'
+          }
         </div>`;
       })
       .join('');
@@ -1693,20 +1837,21 @@ function updateMeetingUI(state) {
       .map((t) => {
         const speedTag =
           t.source === 'llm' && t.latencyMs
-            ? `<span class="speed-tag">⚡ ${(t.latencyMs / 1000).toFixed(1)}s</span>`
+            ? `<span class="speed-tag">${(t.latencyMs / 1000).toFixed(1)}s</span>`
             : t.source === 'local'
-              ? '<span class="speed-tag local">⚡ 瞬算</span>'
+              ? '<span class="speed-tag local">瞬算</span>'
               : '';
         const followTag = t.isFollowUp
-          ? `<span class="follow-tag">🔥 追问回应${t.replyToName ? ` · 回应${esc(t.replyToName)}` : ''}</span>`
+          ? `<span class="follow-tag">追问回应${t.replyToName ? ` · 回应${esc(t.replyToName)}` : ''}</span>`
           : '';
+        const tTint = readableColor(t.color);
         return `
-        <div class="speech-bubble ${t.isFollowUp ? 'is-followup' : ''}" style="border-left-color:${t.color}">
+        <div class="speech-bubble ${t.isFollowUp ? 'is-followup' : ''}" style="border-left-color:${tTint}">
           <div class="speech-row">
-            <img class="mini-avatar" src="${getCharacterUrl(t.color)}" alt="" style="border-color:${t.color}" />
-            <div>
-              <div><strong style="color:${t.color}">${esc(t.speakerName)}</strong>${followTag}${speedTag}：${esc(t.text)}</div>
-              ${t.thought ? `<div class="speech-thought">💭 ${esc(t.thought)}</div>` : ''}
+            ${avatarBustHtml(t.color, 'mini-avatar', tTint)}
+            <div class="speech-content">
+              <div><strong style="color:${tTint}">${esc(t.speakerName)}</strong>${followTag}${speedTag}：${esc(t.text)}</div>
+              ${t.thought ? `<div class="speech-thought">内心：${esc(t.thought)}</div>` : ''}
             </div>
           </div>
         </div>`;
@@ -1722,10 +1867,11 @@ function updateMeetingUI(state) {
   }
 
   if (m.liveSpeech) {
+    const liveTint = readableColor(m.liveSpeech.color);
     els.liveSpeechBox.classList.remove('hidden');
-    els.liveSpeechBox.style.borderLeftColor = m.liveSpeech.color;
+    els.liveSpeechBox.style.borderLeftColor = liveTint;
     const text = m.liveSpeech.text ? esc(m.liveSpeech.text) : '快速组织语言中…';
-    els.liveSpeechBox.innerHTML = `<strong style="color:${m.liveSpeech.color}">${esc(
+    els.liveSpeechBox.innerHTML = `<strong style="color:${liveTint}">${esc(
       m.liveSpeech.speakerName
     )}</strong>：${text}<span class="stream-cursor">▍</span>`;
   } else {
@@ -1742,10 +1888,10 @@ function updateMeetingUI(state) {
         ? state.ghostChat
             .map(
               (g) =>
-                `<div class="chat-line"><strong style="color:${g.color}">${esc(g.name)}</strong>：${esc(g.text)}</div>`
+                `<div class="chat-line"><strong style="color:${readableColor(g.color)}">${esc(g.name)}</strong>：${esc(g.text)}</div>`
             )
             .join('')
-        : '<div class="chat-empty">👻 淘汰教练和上帝观战者可以在此悄悄吐槽…</div>';
+        : '<div class="chat-empty">淘汰教练和上帝观战者可以在此悄悄吐槽…</div>';
       els.ghostChatList.scrollTop = els.ghostChatList.scrollHeight;
     }
   }
@@ -1766,12 +1912,12 @@ function renderSummary(sum) {
   );
   w.style.color =
     sum.winner === 'goose'
-      ? '#38bdf8'
+      ? '#86efac'
       : sum.winner === 'dodo'
-        ? '#facc15'
+        ? '#e8c98c'
         : sum.winner === 'pelican'
-          ? '#a78bfa'
-          : '#fb7185';
+          ? '#c4b5fd'
+          : '#fda4af';
   const durMin = Math.floor((sum.durationSec || 0) / 60);
   const durSec = (sum.durationSec || 0) % 60;
   const durLabel = sum.durationSec ? ` · 用时 ${durMin > 0 ? `${durMin}分` : ''}${durSec}秒` : '';
@@ -1798,12 +1944,13 @@ function renderSummary(sum) {
         ? `<span class="sum-coach-pill human">教练 ${esc(p.coachName || '真人')}</span>`
         : `<span class="sum-coach-pill">系统 AI</span>`;
       const modelTag = `<span class="sum-model-pill">${esc(p.llmModel || '内置瞬算')}</span>`;
+      const pTint = readableColor(p.color);
       return `
-      <div class="sum-person ${p === mvp ? 'is-mvp' : ''}" style="border-left-color:${p.color};--i:${i}">
+      <div class="sum-person ${p === mvp ? 'is-mvp' : ''}" style="border-left-color:${pTint};--i:${i}">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           <div style="display:flex;align-items:center;gap:7px;min-width:0">
-            <img class="mini-avatar" src="${getCharacterUrl(p.color)}" alt="" style="border-color:${p.color}" />
-            <strong style="color:${p.color};font-size:14px">${esc(p.name)}</strong>${mvpTag}
+            ${avatarBustHtml(p.color, 'mini-avatar', pTint)}
+            <strong style="color:${pTint};font-size:14px">${esc(p.name)}</strong>${mvpTag}
           </div>
           <span style="font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.08);color:${
             p.faction === 'duck'
@@ -1835,7 +1982,7 @@ function renderSummary(sum) {
         const preLabel = sw.preSource === 'rule_estimate' ? '讨论前规则估算' : '讨论前初步倾向';
         return `
       <div class="swing-card">
-        <div><strong>第${sw.round}轮</strong> · <strong style="color:${sw.voterColor}">${esc(sw.voterName)}</strong>：${preLabel} <b>${esc(
+        <div><strong>第${sw.round}轮</strong> · <strong style="color:${readableColor(sw.voterColor)}">${esc(sw.voterName)}</strong>：${preLabel} <b>${esc(
           sw.fromName
         )}</b> → 最终落票 <b>${esc(sw.toName)}</b></div>
         ${desc.note ? `<div class="swing-catalyst">${esc(desc.note)}</div>` : ''}
@@ -1850,7 +1997,7 @@ function renderSummary(sum) {
     const renderTimelineRow = (ev, extraClass = '') => `
       <div class="timeline-item kind-${esc(ev.kind || 'info')}${extraClass}">
         <span class="timeline-time">${esc(ev.time || '00:00')}</span>
-        <span>${esc(ev.icon || '•')}</span>
+        <span class="timeline-dot" aria-hidden="true"></span>
         ${ev.room ? `<span class="timeline-room">${esc(ev.room)}</span>` : ''}
         <span class="timeline-text">${esc(ev.text || '')}</span>
       </div>`;
@@ -1903,25 +2050,26 @@ function renderSummary(sum) {
             const mr = grp.meta;
             const summaryParts = [];
             if (mr?.reason === 'body' && mr?.victimName) {
-              summaryParts.push(`📣 ${mr.reporterName || ''}报案（${mr.victimName}${mr.location ? '@' + mr.location : ''}）`);
+              summaryParts.push(`${mr.reporterName || ''}报案（${mr.victimName}${mr.location ? ' @ ' + mr.location : ''}）`);
             } else if (mr?.reason === 'emergency') {
-              summaryParts.push(`🔔 ${mr.reporterName || ''}紧急摇铃`);
+              summaryParts.push(`${mr.reporterName || ''}紧急摇铃`);
             }
             if (mr?.ejectTitle) summaryParts.push(mr.ejectTitle);
             const summaryText = summaryParts.join(' · ');
             const itemsHtml = grp.items
-              .map(
-                ({ q, idx }) => `
-              <div class="speech-bubble quote-checkable" data-qidx="${idx}" style="border-left-color:${q.color}">
+              .map(({ q, idx }) => {
+                const qTint = readableColor(q.color);
+                return `
+              <div class="speech-bubble quote-checkable" data-qidx="${idx}" style="border-left-color:${qTint}">
                 <div class="quote-main">
-                  <div><span class="quote-check-hint">🔍 点此核对</span><strong style="color:${q.color}">${esc(
+                  <div><span class="quote-check-hint">核对</span><strong style="color:${qTint}">${esc(
                     q.speakerName
                   )}</strong>（${esc(q.roleName || '')}${q.isFollowUp ? ' · 追问' : ''}）：“${esc(q.text)}”</div>
-                  <div class="speech-thought">💭 真实内心 OS：${esc(q.thought || '（无）')}</div>
+                  <div class="speech-thought">真实内心：${esc(q.thought || '（无）')}</div>
                 </div>
                 <div class="quote-fact-inline hidden"></div>
-              </div>`
-              )
+              </div>`;
+              })
               .join('');
             return `
             <div class="quote-round-group${isOpen ? ' open' : ''}" data-round="${grp.round}">
@@ -1961,7 +2109,7 @@ function buildInlineFactCheckHtml(quote, sum) {
     const forward = Boolean(pairsRound[keyA]);
     const rec = pairsRound[keyA] || pairsRound[keyB] || null;
     if (!rec || !rec.shared?.length) {
-      return `<div class="fact-pair-row">👥 与 <b>${esc(otherName)}</b> 同行记录：第${round}轮两人在记录中<b>未同房近距离同行</b>。</div>`;
+      return `<div class="fact-pair-row">与 <b>${esc(otherName)}</b> 同行记录：第${round}轮未同房近距离同行</div>`;
     }
     const segs = rec.shared
       .map((s) => `${esc(s.startTime)}-${esc(s.endTime)} 在<b>${esc(s.room)}</b>`)
@@ -1972,20 +2120,20 @@ function buildInlineFactCheckHtml(quote, sum) {
       const otherRoom = forward ? rec.split.roomB : rec.split.roomA;
       splitTxt = `${esc(rec.split.time)} 分开（${esc(quote.speakerName)}在${esc(myRoom)}，${esc(otherName)}在${esc(otherRoom)}）`;
     }
-    return `<div class="fact-pair-row">👥 与 <b>${esc(otherName)}</b> 实际同行：${segs}。<br/>⏱️ 分开节点：${splitTxt}</div>`;
+    return `<div class="fact-pair-row">与 <b>${esc(otherName)}</b> 实际同行：${segs}。<br/>分开节点：${splitTxt}</div>`;
   });
 
   const morphNotes = (fc.morphLog || [])
     .filter((m) => m.round === round && (m.realName === quote.speakerName || m.asName === quote.speakerName || mentioned.includes(m.asName)))
     .map(
       (m) =>
-        `<div class="fact-pair-row">🎭 伪装记录：${esc(m.startTime)}-${esc(m.endTime)} ${esc(m.realName)} 在${esc(m.room)}曾伪装成 <b>${esc(
+        `<div class="fact-pair-row">伪装记录：${esc(m.startTime)}-${esc(m.endTime)} ${esc(m.realName)} 在${esc(m.room)}曾伪装成 <b>${esc(
           m.asName
         )}</b></div>`
     );
 
   return `
-    <div class="fact-col-title">📍 真实行动记录（第${round}轮 · 自行判断记错还是撒谎）</div>
+    <div class="fact-col-title">真实行动记录 · 第${round}轮（对照判断记错或撒谎）</div>
     <div class="fact-box">
       <div><b>${esc(quote.speakerName)}</b> 实际路线：${trailHtml}</div>
       ${pairBlocks.join('')}
@@ -1999,14 +2147,14 @@ function describeVoteSwing(sw) {
   if (sw.catalyst?.kind === 'coach_whisper') {
     return {
       base,
-      note: `🎧 ${sw.catalyst.speakerName || '执行教练密令'}：“${sw.catalyst.text}”`,
+      note: `${sw.catalyst.speakerName || '执行教练密令'}：“${sw.catalyst.text}”`,
       kind: 'causal'
     };
   }
   if (sw.catalyst?.kind === 'speech') {
     return {
       base,
-      note: `💬 受 ${sw.catalyst.speakerName} 发言影响：“${sw.catalyst.text}”`,
+      note: `受 ${sw.catalyst.speakerName} 发言影响：“${sw.catalyst.text}”`,
       kind: 'causal'
     };
   }
@@ -2014,7 +2162,7 @@ function describeVoteSwing(sw) {
   if (rel) {
     return {
       base,
-      note: `🔎 同期相关发言（仅供查证，非归因）· ${rel.speakerName}：“${rel.text}”`,
+      note: `同期相关发言（仅供查证）· ${rel.speakerName}：“${rel.text}”`,
       kind: 'related'
     };
   }
@@ -2318,15 +2466,15 @@ els.btnClearKey?.addEventListener('click', () => {
   if (els.myRememberKey) els.myRememberKey.checked = false;
   saveMyLlm();
   syncHuman(true);
-  els.llmTestStatus.textContent = '🗑️ 已彻底清除本地与本房内存中的 API Key';
+  els.llmTestStatus.textContent = '已彻底清除本地与本房内存中的 API Key';
   els.llmTestStatus.style.color = '#6ee7b7';
 });
 
 els.btnFetchModels?.addEventListener('click', async () => {
   flushHumanSync();
   els.btnFetchModels.disabled = true;
-  els.llmTestStatus.textContent = '⏳ 正在向接口拉取可用模型列表…';
-  els.llmTestStatus.style.color = '#fcd34d';
+  els.llmTestStatus.textContent = '正在向接口拉取可用模型列表…';
+  els.llmTestStatus.style.color = '#e8c98c';
   try {
     const res = await fetch('/api/models', {
       method: 'POST',
@@ -2347,14 +2495,14 @@ els.btnFetchModels?.addEventListener('click', async () => {
         els.myModelSelect.value = myLlm.model;
         syncHuman();
       }
-      els.llmTestStatus.textContent = `✅ 已获取 ${data.models.length} 个模型（${data.latencyMs}ms），可在下拉框直接切换`;
-      els.llmTestStatus.style.color = '#4ade80';
+      els.llmTestStatus.textContent = `已获取 ${data.models.length} 个模型（${data.latencyMs}ms），可在下拉框直接切换`;
+      els.llmTestStatus.style.color = '#6ee7b7';
     } else {
-      els.llmTestStatus.textContent = `❌ ${data.error || '未能获取模型列表'}`;
+      els.llmTestStatus.textContent = data.error || '未能获取模型列表';
       els.llmTestStatus.style.color = '#fb7185';
     }
   } catch {
-    els.llmTestStatus.textContent = '❌ 获取模型列表失败';
+    els.llmTestStatus.textContent = '获取模型列表失败';
     els.llmTestStatus.style.color = '#fb7185';
   } finally {
     els.btnFetchModels.disabled = false;
@@ -2364,8 +2512,8 @@ els.btnFetchModels?.addEventListener('click', async () => {
 els.btnProbeThinking?.addEventListener('click', async () => {
   flushHumanSync();
   els.btnProbeThinking.disabled = true;
-  els.llmTestStatus.textContent = '⏳ 正在探测当前模型是否支持思考深度…';
-  els.llmTestStatus.style.color = '#fcd34d';
+  els.llmTestStatus.textContent = '正在探测当前模型是否支持思考深度…';
+  els.llmTestStatus.style.color = '#e8c98c';
   try {
     const res = await fetch('/api/probe-thinking', {
       method: 'POST',
@@ -2382,14 +2530,14 @@ els.btnProbeThinking?.addEventListener('click', async () => {
       els.myThinkingEffort.value = nextVal;
       myLlm.thinkingEffort = nextVal;
       syncHuman();
-      els.llmTestStatus.textContent = `${data.supported ? '✅' : 'ℹ️'} ${data.note}`;
-      els.llmTestStatus.style.color = data.supported ? '#4ade80' : '#fcd34d';
+      els.llmTestStatus.textContent = data.note || '';
+      els.llmTestStatus.style.color = data.supported ? '#6ee7b7' : '#e8c98c';
     } else {
-      els.llmTestStatus.textContent = `❌ ${data.error || '探测思考深度失败'}`;
+      els.llmTestStatus.textContent = data.error || '探测思考深度失败';
       els.llmTestStatus.style.color = '#fb7185';
     }
   } catch {
-    els.llmTestStatus.textContent = '❌ 探测思考深度请求失败';
+    els.llmTestStatus.textContent = '探测思考深度请求失败';
     els.llmTestStatus.style.color = '#fb7185';
   } finally {
     els.btnProbeThinking.disabled = false;
@@ -2409,8 +2557,8 @@ for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
 els.btnTestLlm.addEventListener('click', async () => {
   flushHumanSync();
   els.btnTestLlm.disabled = true;
-  els.llmTestStatus.textContent = `⏳ 正在等模型回复，最多 ${MODEL_TEST_TIMEOUT_MS / 1000} 秒…`;
-  els.llmTestStatus.style.color = '#fcd34d';
+  els.llmTestStatus.textContent = `正在等模型回复，最多 ${MODEL_TEST_TIMEOUT_MS / 1000} 秒…`;
+  els.llmTestStatus.style.color = '#e8c98c';
   try {
     const res = await fetch('/api/test-llm', {
       method: 'POST',
@@ -2420,14 +2568,14 @@ els.btnTestLlm.addEventListener('click', async () => {
     const data = await res.json();
     if (data.ok) {
       const thinkTag = data.observedReasoning ? ' · 已启用思维链' : '';
-      els.llmTestStatus.textContent = `✅ 连接成功，模型回复用时 ${data.latencyMs}ms${thinkTag}`;
-      els.llmTestStatus.style.color = '#4ade80';
+      els.llmTestStatus.textContent = `连接成功，模型回复用时 ${data.latencyMs}ms${thinkTag}`;
+      els.llmTestStatus.style.color = '#6ee7b7';
     } else {
-      els.llmTestStatus.textContent = `❌ ${data.error}`;
+      els.llmTestStatus.textContent = data.error || '连接失败';
       els.llmTestStatus.style.color = '#fb7185';
     }
   } catch {
-    els.llmTestStatus.textContent = '❌ 测速请求失败';
+    els.llmTestStatus.textContent = '测速请求失败';
     els.llmTestStatus.style.color = '#fb7185';
   } finally {
     els.btnTestLlm.disabled = false;
@@ -2468,7 +2616,7 @@ els.btnReplayPlay?.addEventListener('click', () => {
     stopCoachReplayPlay();
     return;
   }
-  if (els.btnReplayPlay) els.btnReplayPlay.textContent = '⏸ 暂停';
+  if (els.btnReplayPlay) els.btnReplayPlay.textContent = '暂停';
   coachReplayTimer = setInterval(() => {
     if (!coachReplayOpen || !coachReplayFrames.length) {
       stopCoachReplayPlay();
@@ -2532,7 +2680,7 @@ document.getElementById('sum-quotes')?.addEventListener('click', (e) => {
     const inlineBox = el.querySelector('.quote-fact-inline');
     if (inlineBox) inlineBox.classList.add('hidden');
     const hint = el.querySelector('.quote-check-hint');
-    if (hint) hint.textContent = '🔍 点此核对';
+    if (hint) hint.textContent = '核对';
   });
   if (wasSelected) return;
 
@@ -2543,7 +2691,7 @@ document.getElementById('sum-quotes')?.addEventListener('click', (e) => {
     inlineBox.classList.remove('hidden');
   }
   const hint = card.querySelector('.quote-check-hint');
-  if (hint) hint.textContent = '▲ 收起核对';
+  if (hint) hint.textContent = '收起';
 });
 
 els.btnElimGuess?.addEventListener('click', () => {
@@ -2659,22 +2807,11 @@ els.portalRoomList?.addEventListener('click', (e) => {
   connect(btn.dataset.joinCode);
 });
 
-// Line icons for the HUD buttons (emoji rendered as dark blobs on some systems and clashed with the theme).
-const ICON_PATHS = {
-  speech: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>',
-  speechOff: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="m9 8 6 6M15 8l-6 6"/>',
-  sound: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
-  mute: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
-  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
-  list: '<path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/>'
-};
-function uiIcon(name) {
-  return `<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
-}
 els.btnTts.innerHTML = uiIcon(audio.ttsEnabled ? 'speech' : 'speechOff');
 els.btnMute.innerHTML = uiIcon(audio.muted ? 'mute' : 'sound');
 els.btnLobby.innerHTML = uiIcon('home');
 if (els.btnHudDetail) els.btnHudDetail.innerHTML = uiIcon('list');
+hydrateStaticIcons();
 
 els.btnTts.addEventListener('click', () => {
   audio.ttsEnabled = !audio.ttsEnabled;
@@ -2744,8 +2881,8 @@ els.ghostChatForm.addEventListener('submit', (e) => {
 const isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches;
 if (els.godHint) {
   els.godHint.textContent = isTouchDevice
-    ? '👁️ 幽灵观战视角 · 单指拖动平移 · 双指捏合缩放'
-    : '👁️ 幽灵观战视角 · WASD / 拖动平移 · 滚轮缩放';
+    ? '幽灵观战视角 · 单指拖动平移 · 双指捏合缩放'
+    : '幽灵观战视角 · WASD / 拖动平移 · 滚轮缩放';
 }
 
 window.addEventListener('keydown', (e) => {
@@ -2798,7 +2935,7 @@ function setSpectatorMode(nextMode) {
   els.spectatorBar?.querySelectorAll('.spec-mode-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.specMode === specMode);
   });
-  els.godHint?.classList.toggle('hidden', latestState?.viewerMode !== 'spectator' || specMode !== 'free');
+  els.godHint?.classList.add('hidden');
   if (specMode !== 'pair') els.specSplitPrompt?.classList.add('hidden');
   if (latestState) renderSpectatorSeatPills(latestState);
 }
@@ -2814,7 +2951,7 @@ function renderSpectatorSeatPills(state) {
       const sel = specFollowIds.includes(p.id);
       return `<button type="button" class="spec-seat-pill ${sel ? 'selected' : ''} ${p.alive ? '' : 'dead'}" data-spec-pid="${esc(
         p.id
-      )}" style="border-left:3px solid ${p.color}">${esc(p.name)}·${esc(p.roleName)}</button>`;
+      )}" style="border-left:2.5px solid ${readableColor(p.color)}">${esc(p.name)}·${esc(p.roleName)}</button>`;
     })
     .join('');
 }
@@ -2847,7 +2984,7 @@ function pickDirectorArc(state, now) {
     return {
       kind: 'morph',
       ids: [morphed.id],
-      label: `🎬 跟拍 ${morphed.name}（伪装成 ${morphed.morphedAs}）`,
+      label: `跟拍 ${morphed.name}（伪装成 ${morphed.morphedAs}）`,
       lockedUntil: now + 11000
     };
   }
@@ -2857,7 +2994,7 @@ function pickDirectorArc(state, now) {
     return {
       kind: 'commitment',
       ids: [commit.requesterId, commit.keeperId],
-      label: `🎬 跟拍 ${commit.requesterName}×${commit.keeperName}（${commit.kindLabel}）`,
+      label: `跟拍 ${commit.requesterName}×${commit.keeperName}（${commit.kindLabel}）`,
       lockedUntil: now + 9000
     };
   }
@@ -2867,7 +3004,7 @@ function pickDirectorArc(state, now) {
     return {
       kind: 'bomb',
       ids: [bomber.id],
-      label: `🎬 跟拍 ${bomber.name}（定时炸弹 ${bomber.bombLeftSec}s）`,
+      label: `跟拍 ${bomber.name}（定时炸弹 ${bomber.bombLeftSec}s）`,
       lockedUntil: now + 8000
     };
   }
@@ -2877,7 +3014,7 @@ function pickDirectorArc(state, now) {
     return {
       kind: 'pelican',
       ids: [peli.id],
-      label: `🎬 跟拍 ${peli.name}（鹈鹕腹中 ${peli.swallowedCount} 人）`,
+      label: `跟拍 ${peli.name}（鹈鹕腹中 ${peli.swallowedCount} 人）`,
       lockedUntil: now + 8500
     };
   }
@@ -2890,7 +3027,7 @@ function pickDirectorArc(state, now) {
       return {
         kind: 'chat',
         ids: [a.id, b.id],
-        label: `🎬 跟拍 ${a.name}×${b.name}（${chat.roomName}对话）`,
+        label: `跟拍 ${a.name}×${b.name}（${chat.roomName}对话）`,
         lockedUntil: now + 7000
       };
     }
@@ -2900,7 +3037,7 @@ function pickDirectorArc(state, now) {
   return {
     kind: 'stalk',
     ids: [predator.id],
-    label: `🎬 跟拍 ${predator.name}（${predator.roomName || '庄园巡查'}）`,
+    label: `跟拍 ${predator.name}（${predator.roomName || '庄园巡查'}）`,
     lockedUntil: now + 7000
   };
 }
@@ -2908,7 +3045,9 @@ function pickDirectorArc(state, now) {
 function stepSpectatorCamera(state, now) {
   if (!state || state.phase !== 'roam' || state.viewerMode !== 'spectator') return;
   if (specMode === 'free') {
-    if (els.specDirectorStatus) els.specDirectorStatus.textContent = '🖐️ 自由漫游视角';
+    if (els.specDirectorStatus) {
+      els.specDirectorStatus.textContent = isTouchDevice ? '自由镜头 · 拖动平移 · 双指缩放' : '自由镜头 · WASD/拖动平移 · 滚轮缩放';
+    }
     els.specSplitPrompt?.classList.add('hidden');
     return;
   }
@@ -2924,12 +3063,12 @@ function stepSpectatorCamera(state, now) {
     }
   } else if (specMode === 'single') {
     const p = state.players.find((pl) => pl.id === specFollowIds[0] && pl.x > -1000);
-    statusTxt = p ? `🎯 锁定 ${p.name}（${p.roomName || '庄园'}）` : '🎯 点下方座号锁定角色';
+    statusTxt = p ? `锁定 ${p.name}（${p.roomName || '庄园'}）` : '点下方座号锁定角色';
   } else if (specMode === 'pair') {
     const a = state.players.find((pl) => pl.id === specFollowIds[0] && pl.x > -1000);
     const b = state.players.find((pl) => pl.id === specFollowIds[1] && pl.x > -1000);
     statusTxt =
-      a && b ? `👥 双人追戏：${a.name} × ${b.name}` : a ? `👥 已选 ${a.name}，再点 1 人组双人追戏` : '👥 点下方选 2 人追戏';
+      a && b ? `双人追戏：${a.name} × ${b.name}` : a ? `已选 ${a.name}，再点 1 人组双人追戏` : '点下方选 2 人追戏';
   }
   if (els.specDirectorStatus) els.specDirectorStatus.textContent = statusTxt;
 
@@ -2953,7 +3092,7 @@ function stepSpectatorCamera(state, now) {
       targetZoom = Math.max(0.44, Math.min(0.84, 520 / Math.max(260, d + 180)));
       if (specMode === 'pair' && d > 680 && !specSplitDismissed) {
         els.specSplitPrompt?.classList.remove('hidden');
-        if (els.specSplitText) els.specSplitText.textContent = `⚡ ${a.name} 与 ${b.name} 分开了！`;
+        if (els.specSplitText) els.specSplitText.textContent = `${a.name} 与 ${b.name} 分开了`;
         if (els.btnSplitA) {
           els.btnSplitA.textContent = `跟 ${a.name}`;
           els.btnSplitA.dataset.pid = a.id;

@@ -1839,10 +1839,18 @@ export class ManorMeetingBrain {
           speech: `${sheriffClaim}我${stackWitnessStatement(rawClue)}！铁票出${hardSuspect}。`
         };
       }
-      const cleanClue = rawClue.split(/[（(]/)[0].replace(/[！!。，,]+$/, '').trim();
+      const cleanClue = rawClue
+        .replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '')
+        .replace(/[（(][^（）()]{5,}[）)]\s*$/, '')
+        .split(/[！!。]/)[0]
+        .replace(/[！!。，,]+$/, '')
+        .trim();
+      const lead = /^我/.test(cleanClue)
+        ? cleanClue.replace(/^我\s*[（(]警长[）)]/, '我警长，')
+        : `${sheriffClaim}${/^侦探/.test(cleanClue) ? '我是' : '我'}${cleanClue}`;
       return {
         thought: `铁证直出${hardSuspect}`,
-        speech: `${sheriffClaim}我${cleanClue}！铁票出${hardSuspect}。`
+        speech: `${lead}！铁票出${hardSuspect}。`
       };
     }
 
