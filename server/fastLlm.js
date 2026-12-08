@@ -19,6 +19,31 @@ const THINKING_TOKEN_HEADROOM = { low: 2200, medium: 3400, high: 4500, max: 6500
 const THINKING_TIMEOUT_BONUS_MS = { low: 10000, medium: 12000, high: 16000, max: 20000 };
 const alwaysThinkingModels = new Set();
 const noReasoningEffortModels = new Set();
+const useMaxCompletionTokensModels = new Set();
+const fixedTemperatureModels = new Set();
+
+function detectModelProfile(url, model) {
+  const m = String(model || '').trim();
+  const host = url.hostname.toLowerCase();
+  const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(m);
+  const isQwen = host.includes('dashscope') || /^qwen/i.test(m);
+  const isZhipu = host.includes('bigmodel.cn') || host.includes('z.ai') || host.includes('zhipu') || /^glm/i.test(m);
+  const isKimiAlwaysThink = /^kimi-k3/i.test(m);
+  const isGemini3Plus = /^gemini-[34]/i.test(m);
+  const isGrokAlwaysThink = /^grok-4\.7/i.test(m);
+  const isOpenAiReasoning = /^(?:gpt-5|o1|o3|o4)(?:$|[.-])/i.test(m);
+  const isAnthropic = host.includes('anthropic.com') || /^claude/i.test(m);
+  return {
+    isDeepSeek,
+    isQwen,
+    isZhipu,
+    isKimiAlwaysThink,
+    isGemini3Plus,
+    isGrokAlwaysThink,
+    isOpenAiReasoning,
+    isAnthropic
+  };
+}
 
 function modelCapabilityKey(url, model) {
   return `${url.origin}|${String(model || '').trim().toLowerCase()}`;
@@ -267,23 +292,29 @@ function buildApiUrl(baseUrl, endpoint) {
   return url;
 }
 
+function isKnownAlwaysThinkingModel(url, model) {
+  const key = modelCapabilityKey(url, model);
+  const { isKimiAlwaysThink, isGrokAlwaysThink } = detectModelProfile(url, model);
+  return alwaysThinkingModels.has(key) || isKimiAlwaysThink || isGrokAlwaysThink;
+}
+
 function applyThinkingParams(body, url, cfg, { allowAlwaysThinkingUpgrade = true } = {}) {
   const key = modelCapabilityKey(url, body.model);
+  const profile = detectModelProfile(url, body.model);
+  const { isDeepSeek, isQwen, isZhipu, isKimiAlwaysThink, isGemini3Plus, isGrokAlwaysThink, isOpenAiReasoning } = profile;
   let eff = resolveEffectiveEffort(cfg, url, body.model);
-  if (eff === 'none' && allowAlwaysThinkingUpgrade && alwaysThinkingModels.has(key)) {
+  if (eff === 'none' && allowAlwaysThinkingUpgrade && isKnownAlwaysThinkingModel(url, body.model)) {
     eff = 'low';
   }
-  const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(body.model);
-  const isQwen = url.hostname.includes('dashscope') || /^qwen/i.test(body.model);
-  const isZhipu =
-    url.hostname.includes('bigmodel.cn') ||
-    url.hostname.includes('z.ai') ||
-    url.hostname.includes('zhipu') ||
-    /^glm/i.test(body.model);
 
   if (eff === 'none') {
     if (isDeepSeek || isZhipu) body.thinking = { type: 'disabled' };
     else if (isQwen) body.enable_thinking = false;
+    else if (isGemini3Plus) {
+      // Gemini 3/4 cannot turn thinking fully off; 'minimal' is the lowest supported tier.
+      body.reasoning_effort = 'minimal';
+      body.max_tokens = (body.max_tokens || 64) + 512;
+    }
   } else if (eff === 'low' || eff === 'medium' || eff === 'high' || eff === 'max') {
     if (isDeepSeek) {
       body.thinking = { type: 'enabled' };
@@ -297,11 +328,25 @@ function applyThinkingParams(body, url, cfg, { allowAlwaysThinkingUpgrade = true
     } else if (isQwen) {
       body.enable_thinking = true;
       body.thinking_budget = { low: 512, medium: 1536, high: 3072, max: 6144 }[eff];
+    } else if (isKimiAlwaysThink) {
+      body.reasoning_effort = eff === 'medium' ? 'high' : eff;
+    } else if (isGemini3Plus) {
+      body.reasoning_effort = eff === 'max' && /^gemini-3/i.test(body.model) ? 'high' : eff;
+    } else if (isOpenAiReasoning || isGrokAlwaysThink) {
+      body.reasoning_effort = eff === 'max' ? 'xhigh' : eff;
     } else {
       body.reasoning_effort = eff;
     }
     const headroom = THINKING_TOKEN_HEADROOM[eff] || 650;
     body.max_tokens = (body.max_tokens || 64) + headroom;
+  }
+
+  if (isKimiAlwaysThink || fixedTemperatureModels.has(key)) {
+    delete body.temperature;
+  }
+  if ((isOpenAiReasoning || useMaxCompletionTokensModels.has(key)) && body.max_tokens !== undefined) {
+    body.max_completion_tokens = body.max_tokens;
+    delete body.max_tokens;
   }
   return eff;
 }
@@ -346,6 +391,28 @@ async function requestCompletion(
           messages,
           { maxTokens, temperature, stream, signal, allowAlwaysThinkingUpgrade, _retried: true }
         );
+      }
+      if (body.max_tokens !== undefined && /max_completion_tokens|unsupported parameter.*max_tokens/i.test(detail)) {
+        useMaxCompletionTokensModels.add(key);
+        return requestCompletion(cfg, messages, {
+          maxTokens,
+          temperature,
+          stream,
+          signal,
+          allowAlwaysThinkingUpgrade,
+          _retried: true
+        });
+      }
+      if (body.temperature !== undefined && /temperature.*(?:only|must|unsupported|not supported|fixed|1\.0)/i.test(detail)) {
+        fixedTemperatureModels.add(key);
+        return requestCompletion(cfg, messages, {
+          maxTokens,
+          temperature,
+          stream,
+          signal,
+          allowAlwaysThinkingUpgrade,
+          _retried: true
+        });
       }
       if (body.reasoning_effort && /reasoning_effort/i.test(detail)) {
         noReasoningEffortModels.add(key);
@@ -392,8 +459,7 @@ export async function fastSingleCompletion(
     const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens || 0;
     if (!content.trim() && isThinkingEnabledEffort(cfg) && !_retried) {
       clearTimeout(timer);
-      const key = modelCapabilityKey(new URL(cfg.baseUrl.trim()), cfg.model.trim());
-      const alwaysOn = alwaysThinkingModels.has(key);
+      const alwaysOn = isKnownAlwaysThinkingModel(new URL(cfg.baseUrl.trim()), cfg.model.trim());
       const retry = await fastSingleCompletion(
         { ...cfg, thinkingEffort: alwaysOn ? 'low' : 'none' },
         messages,
@@ -522,8 +588,7 @@ export async function streamChatCompletion(
 
     if (!full.trim() && isThinkingEnabledEffort(cfg) && !_retried) {
       clearTimeout(timer);
-      const key = modelCapabilityKey(new URL(cfg.baseUrl.trim()), cfg.model.trim());
-      const alwaysOn = alwaysThinkingModels.has(key);
+      const alwaysOn = isKnownAlwaysThinkingModel(new URL(cfg.baseUrl.trim()), cfg.model.trim());
       const retry = await streamChatCompletion(
         { ...cfg, thinkingEffort: alwaysOn ? 'low' : 'none' },
         messages,
@@ -598,13 +663,8 @@ export async function detectThinkingSupport(cfg) {
   } catch (err) {
     return { ok: false, error: err.message };
   }
-  const isDeepSeek = url.origin === 'https://api.deepseek.com' || /^deepseek/i.test(model);
-  const isQwen = url.hostname.includes('dashscope') || /^qwen/i.test(model);
-  const isZhipu =
-    url.hostname.includes('bigmodel.cn') ||
-    url.hostname.includes('z.ai') ||
-    url.hostname.includes('zhipu') ||
-    /^glm/i.test(model);
+  const { isDeepSeek, isQwen, isZhipu, isKimiAlwaysThink, isGemini3Plus, isGrokAlwaysThink, isAnthropic } =
+    detectModelProfile(url, model);
 
   try {
     const probe = await fastSingleCompletion(
@@ -617,7 +677,7 @@ export async function detectThinkingSupport(cfg) {
       return { ok: false, error: '探测接口已返回，但内容为空，请确认模型名正确。' };
     }
     const key = modelCapabilityKey(url, model);
-    let alwaysThinking = alwaysThinkingModels.has(key);
+    let alwaysThinking = alwaysThinkingModels.has(key) || isKimiAlwaysThink || isGrokAlwaysThink;
     if (observedReasoning && !alwaysThinking) {
       try {
         await fastSingleCompletion(
@@ -632,7 +692,7 @@ export async function detectThinkingSupport(cfg) {
         }
       }
     }
-    const baseLevels = isDeepSeek || alwaysThinking
+    const baseLevels = isDeepSeek || isKimiAlwaysThink || alwaysThinking
       ? [
           { value: 'none', label: '关闭（极速）' },
           { value: 'low', label: '低思考（推荐推理）' },
@@ -648,10 +708,25 @@ export async function detectThinkingSupport(cfg) {
           { value: 'auto', label: '跟随模型默认' }
         ];
     const levels = alwaysThinking ? baseLevels.filter((l) => l.value !== 'none') : baseLevels;
+    const mode = isDeepSeek
+      ? 'deepseek'
+      : isZhipu
+        ? 'zhipu'
+        : isQwen
+          ? 'qwen'
+          : isKimiAlwaysThink
+            ? 'kimi'
+            : isGemini3Plus
+              ? 'gemini'
+              : isGrokAlwaysThink
+                ? 'grok'
+                : isAnthropic
+                  ? 'anthropic'
+                  : 'openai';
     return {
       ok: true,
       supported: true,
-      mode: isDeepSeek ? 'deepseek' : isZhipu ? 'zhipu' : isQwen ? 'qwen' : 'openai',
+      mode,
       levels,
       recommended: observedReasoning ? 'low' : 'none',
       observedReasoning,

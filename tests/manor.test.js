@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   BELL_POINT,
   CCTV_CAMERAS,
@@ -5871,6 +5872,123 @@ test('Opt 5: Coach replay is sent full once per room/match/round/coach, reused a
   rm.stepAll(0.03, 42100);
   assert.ok(Array.isArray(sent1[0].state.coachReplay), 'Rematch sends fresh full replay');
   assert.ok(sent1[0].state.coachReplayKey.includes(`|${g.matchSeq}|`), 'Replay key tracks matchSeq to prevent cross-match bleed');
+});
+
+test('Model presets cover all 8 AI-girl providers with up-to-date models and explicit thinking defaults', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const drawerStart = html.indexOf('id="my-llm-drawer"');
+  const drawerEnd = html.indexOf('id="my-base-url"', drawerStart);
+  assert.ok(drawerStart > 0 && drawerEnd > drawerStart, 'LLM drawer preset section exists');
+  const section = html.slice(drawerStart, drawerEnd);
+  const matches = [...section.matchAll(/<button[^>]*class="preset-btn"[^>]*data-url="([^"]+)"[^>]*data-model="([^"]+)"[^>]*data-thinking="([^"]+)"[^>]*>([^<]+)<\/button>/g)];
+  const byLabel = Object.fromEntries(matches.map((m) => [m[4].trim(), { url: m[1], model: m[2], thinking: m[3] }]));
+
+  assert.equal(matches.length, 8, 'All 8 AI-girl provider presets exist with data-thinking');
+  assert.deepEqual(byLabel.DeepSeek, { url: 'https://api.deepseek.com', model: 'deepseek-flash', thinking: 'none' });
+  assert.deepEqual(byLabel['智谱GLM'], { url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flash', thinking: 'low' });
+  assert.deepEqual(byLabel['通义千问'], { url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-flash', thinking: 'none' });
+  assert.deepEqual(byLabel.Kimi, { url: 'https://api.moonshot.cn/v1', model: 'kimi-k3', thinking: 'low' });
+  assert.deepEqual(byLabel.OpenAI, { url: 'https://api.openai.com/v1', model: 'gpt-5.4-mini', thinking: 'none' });
+  assert.deepEqual(byLabel.Gemini, { url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash', thinking: 'low' });
+  assert.deepEqual(byLabel.Claude, { url: 'https://api.anthropic.com/v1', model: 'claude-haiku-5-5', thinking: 'none' });
+  assert.deepEqual(byLabel.Grok, { url: 'https://api.x.ai/v1', model: 'grok-4.7', thinking: 'low' });
+});
+
+test('Updated presets adapt OpenAI GPT-5 max_completion_tokens, Kimi K3 fixed temp, Gemini 3 minimal, Grok 4.7 xhigh, and 400 fallbacks', async (t) => {
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    if (body.model === 'custom-strict-model' && body.max_tokens !== undefined) {
+      return Response.json({ error: { message: "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead." } }, { status: 400 });
+    }
+    if (body.model === 'custom-fixed-temp' && body.temperature !== undefined) {
+      return Response.json({ error: { message: 'invalid_request_error: temperature only 1.0 is supported' } }, { status: 400 });
+    }
+    return Response.json({ choices: [{ message: { content: '好' } }] });
+  });
+
+  // 1) OpenAI gpt-5.4-mini: uses max_completion_tokens and maps max -> xhigh
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-oa', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4-mini', thinkingEffort: 'max' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64 }
+  );
+  assert.equal(bodies.at(-1).max_tokens, undefined);
+  assert.ok(bodies.at(-1).max_completion_tokens >= 6564);
+  assert.equal(bodies.at(-1).reasoning_effort, 'xhigh');
+
+  // 2) Kimi kimi-k3: omits temperature, upgrades none -> low, maps medium -> high
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-km', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3', thinkingEffort: 'none' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64, temperature: 0.7 }
+  );
+  assert.equal(bodies.at(-1).temperature, undefined);
+  assert.equal(bodies.at(-1).reasoning_effort, 'low');
+
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-km', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3', thinkingEffort: 'medium' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64, temperature: 0.7 }
+  );
+  assert.equal(bodies.at(-1).reasoning_effort, 'high');
+
+  // 3) Gemini 3.8 Flash: maps none -> minimal and max -> high
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-gm', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash', thinkingEffort: 'none' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64 }
+  );
+  assert.equal(bodies.at(-1).reasoning_effort, 'minimal');
+
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-gm', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash', thinkingEffort: 'max' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64 }
+  );
+  assert.equal(bodies.at(-1).reasoning_effort, 'high');
+
+  // 4) Grok 4.7: upgrades none -> low and maps max -> xhigh
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-gk', baseUrl: 'https://api.x.ai/v1', model: 'grok-4.7', thinkingEffort: 'none' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64 }
+  );
+  assert.equal(bodies.at(-1).reasoning_effort, 'low');
+
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-gk', baseUrl: 'https://api.x.ai/v1', model: 'grok-4.7', thinkingEffort: 'max' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64 }
+  );
+  assert.equal(bodies.at(-1).reasoning_effort, 'xhigh');
+
+  // 5) Qwen qwen-flash: disables thinking cleanly when effort is none
+  await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-qw', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-flash', thinkingEffort: 'none' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64 }
+  );
+  assert.equal(bodies.at(-1).enable_thinking, false);
+
+  // 6) Generic HTTP 400 fallback for max_completion_tokens and fixed temperature
+  const r1 = await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-c1', baseUrl: 'https://api.openai.com/v1', model: 'custom-strict-model', thinkingEffort: 'none' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64 }
+  );
+  assert.equal(r1.content, '好');
+  assert.equal(bodies.at(-1).max_tokens, undefined);
+  assert.equal(bodies.at(-1).max_completion_tokens, 64);
+
+  const r2 = await fastSingleCompletion(
+    { enabled: true, apiKey: 'sk-c2', baseUrl: 'https://api.moonshot.cn/v1', model: 'custom-fixed-temp', thinkingEffort: 'none' },
+    [{ role: 'user', content: 'hi' }],
+    { maxTokens: 64, temperature: 0.6 }
+  );
+  assert.equal(r2.content, '好');
+  assert.equal(bodies.at(-1).temperature, undefined);
 });
 
 

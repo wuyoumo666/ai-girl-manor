@@ -539,6 +539,24 @@ function saveMyLlm() {
   }
 }
 
+const defaultThinkingOptionsHtml = els.myThinkingEffort ? els.myThinkingEffort.innerHTML : '';
+
+function syncLlmPresetActive() {
+  if (!els.myLlmDrawer) return;
+  const activeKey = normalizeProviderKey(myLlm.baseUrl);
+  for (const btn of els.myLlmDrawer.querySelectorAll('.preset-btn')) {
+    btn.classList.toggle('active', Boolean(activeKey) && normalizeProviderKey(btn.dataset.url) === activeKey);
+  }
+}
+
+function restoreThinkingOptionsIfNeeded(targetValue) {
+  if (!els.myThinkingEffort || !defaultThinkingOptionsHtml) return;
+  const hasOption = [...els.myThinkingEffort.options].some((o) => o.value === targetValue);
+  if (!hasOption) {
+    els.myThinkingEffort.innerHTML = defaultThinkingOptionsHtml;
+  }
+}
+
 function switchProviderBaseUrl(nextBaseUrl, { nextModel, nextThinking, syncNow = false } = {}) {
   const prevKey = lastProviderKey || normalizeProviderKey(myLlm.baseUrl);
   if (prevKey && String(myLlm.apiKey || '').trim()) {
@@ -552,15 +570,22 @@ function switchProviderBaseUrl(nextBaseUrl, { nextModel, nextThinking, syncNow =
     myLlm.model = nextModel;
     if (els.myModel) els.myModel.value = nextModel;
   }
+  if (providerChanged && els.myThinkingEffort && defaultThinkingOptionsHtml) {
+    els.myThinkingEffort.innerHTML = defaultThinkingOptionsHtml;
+  }
   if (nextThinking) {
+    restoreThinkingOptionsIfNeeded(nextThinking);
     myLlm.thinkingEffort = nextThinking;
     if (els.myThinkingEffort) els.myThinkingEffort.value = nextThinking;
+  } else if (providerChanged && els.myThinkingEffort) {
+    els.myThinkingEffort.value = myLlm.thinkingEffort || 'none';
   }
   if (providerChanged) {
     // Security: NEVER carry an old provider's API Key onto a different Base URL!
     const restored = (nextKey && providerKeyMap[nextKey]) || '';
     myLlm.apiKey = restored;
     if (els.myApiKey) els.myApiKey.value = restored;
+    els.myModelSelect?.classList.add('hidden');
     lastProviderKey = nextKey;
     if (!restored && els.llmTestStatus) {
       els.llmTestStatus.textContent = '已切换模型服务商并清空旧 Key，请填入新服务商的 API Key';
@@ -572,6 +597,7 @@ function switchProviderBaseUrl(nextBaseUrl, { nextModel, nextThinking, syncNow =
   if (els.myBaseUrl && els.myBaseUrl.value !== nextUrlStr) {
     els.myBaseUrl.value = nextUrlStr;
   }
+  syncLlmPresetActive();
   if (syncNow) syncHuman(providerChanged);
   else scheduleHumanSync(500);
 }
@@ -2406,6 +2432,7 @@ els.myModel.value = myLlm.model;
 els.myApiKey.value = myLlm.apiKey;
 if (els.myRememberKey) els.myRememberKey.checked = rememberApiKey;
 if (els.myThinkingEffort) els.myThinkingEffort.value = myLlm.thinkingEffort || 'none';
+syncLlmPresetActive();
 if (els.httpKeyWarning) {
   const isInsecurePublic =
     location.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(location.hostname);

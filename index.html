@@ -210,11 +210,14 @@
               </label>
               <div id="my-llm-drawer" class="api-drawer hidden">
                 <div class="preset-row">
-                  <button type="button" class="preset-btn" data-url="https://api.deepseek.com" data-model="deepseek-flash">DeepSeek</button>
+                  <button type="button" class="preset-btn" data-url="https://api.deepseek.com" data-model="deepseek-flash" data-thinking="none">DeepSeek</button>
                   <button type="button" class="preset-btn" data-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-5.3-flash" data-thinking="low">智谱GLM</button>
-                  <button type="button" class="preset-btn" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-turbo">通义千问</button>
-                  <button type="button" class="preset-btn" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
-                  <button type="button" class="preset-btn" data-url="https://api.moonshot.cn/v1" data-model="moonshot-v1-8k">Kimi</button>
+                  <button type="button" class="preset-btn" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-flash" data-thinking="none">通义千问</button>
+                  <button type="button" class="preset-btn" data-url="https://api.moonshot.cn/v1" data-model="kimi-k3" data-thinking="low">Kimi</button>
+                  <button type="button" class="preset-btn" data-url="https://api.openai.com/v1" data-model="gpt-5.4-mini" data-thinking="none">OpenAI</button>
+                  <button type="button" class="preset-btn" data-url="https://generativelanguage.googleapis.com/v1beta/openai" data-model="gemini-3.8-flash" data-thinking="low">Gemini</button>
+                  <button type="button" class="preset-btn" data-url="https://api.anthropic.com/v1" data-model="claude-haiku-5-5" data-thinking="none">Claude</button>
+                  <button type="button" class="preset-btn" data-url="https://api.x.ai/v1" data-model="grok-4.7" data-thinking="low">Grok</button>
                 </div>
                 <input id="my-base-url" value="https://api.deepseek.com" placeholder="Base URL" />
                 <input id="my-api-key" type="password" autocomplete="off" placeholder="API Key（默认关闭标签页自动销毁）" />
