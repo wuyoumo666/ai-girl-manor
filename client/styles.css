@@ -396,10 +396,10 @@ select option {
   border: none;
   background: transparent;
   padding: 2px 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--gold-bright);
   font-weight: 600;
-  text-align: center;
+  text-align: left;
 }
 
 .nickname-bar input:focus {
@@ -4472,9 +4472,38 @@ textarea:focus-visible,
 .nickname-bar {
   max-width: none;
   border-radius: 10px;
-  padding: 6px 12px;
-  background: rgba(0, 0, 0, 0.22);
-  border-color: rgba(255, 255, 255, 0.08);
+  padding: 7px 11px;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(232, 201, 140, 0.24);
+  cursor: text;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.nickname-bar:hover {
+  background: rgba(0, 0, 0, 0.38);
+  border-color: rgba(232, 201, 140, 0.48);
+}
+.nickname-label {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(232, 201, 140, 0.82);
+  padding-right: 8px;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  user-select: none;
+  cursor: pointer;
+}
+.nickname-edit-ico {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  pointer-events: none;
+  transition: color 0.16s ease;
+}
+.nickname-bar:hover .nickname-edit-ico,
+.nickname-bar:focus-within .nickname-edit-ico {
+  color: var(--gold-bright);
 }
 .avatar-choice {
   border-radius: 12px;

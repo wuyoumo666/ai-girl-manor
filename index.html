@@ -87,15 +87,19 @@
             </div>
           </div>
 
-          <div class="nickname-bar">
+          <div class="nickname-bar" title="点击填写或修改你的名字">
+            <label for="coach-nickname" class="nickname-label">你的名字</label>
             <input
               id="coach-nickname"
               type="text"
               maxlength="12"
               autocomplete="off"
-              placeholder="教练昵称（留空用角色名）"
-              aria-label="教练昵称"
+              placeholder="点击输入名字（留空用角色名）"
+              aria-label="你的名字"
             />
+            <svg class="nickname-edit-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 8.1-8.1Z" />
+            </svg>
           </div>
 
           <!-- 8 ZipZipPipe AI-Girl Avatar Selector -->
