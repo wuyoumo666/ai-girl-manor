@@ -65,7 +65,7 @@ import { stepAIRoam } from './aiMotion.js';
 import {
   canPlayerSeeBody,
   canPlayerSeePoint,
-  canReachBody,
+  isWithinReach,
   dist2D,
   isSegmentClear,
   resolveBodyCollisions,
@@ -215,6 +215,7 @@ export class ManorGameEngine {
     const povFrames = [];
     let prevRoom = '';
     let prevLights = false;
+    const seenBodyKeys = new Set();
     for (const f of roundFrames) {
       const meAt = f.players.find((p) => p.id === clientId);
       if (!meAt || !meAt.alive || meAt.swallowedBy) continue;
@@ -259,17 +260,23 @@ export class ManorGameEngine {
       }
       const twinNames = [...nameCounts.entries()].filter(([, cnt]) => cnt >= 2).map(([n]) => n);
       const visBodies = f.bodies.filter((b) => canPlayerSeeBody(observer, b, f.lightsOut, f.closedDoors));
+      const newlySeenBodies = visBodies.filter((b) => {
+        const key = b.id || `${b.victimName}@${b.roomName}`;
+        if (seenBodyKeys.has(key)) return false;
+        seenBodyKeys.add(key);
+        return true;
+      });
       const heardSounds = (f.sounds || []).filter((s) => dist2D(meAt.x, meAt.y, s.x, s.y) <= KILL_SOUND_RANGE);
 
       const tags = [];
       if (twinNames.length) tags.push(`🎭 同屏两个${twinNames.join('、')}`);
-      if (visBodies.length) tags.push(`⚡ 发现${visBodies[0].victimName}倒地`);
+      if (newlySeenBodies.length) tags.push(`⚡ 发现${newlySeenBodies[0].victimName}倒地`);
       if (heardSounds.length) tags.push(`🔊 听到${heardSounds[0].roomName}方向响动`);
       if (f.lightsOut && !prevLights) tags.push('⚡ 全场停电');
       if (meAt.roomName !== prevRoom) tags.push(`📍 进入${meAt.roomName}`);
       const priority =
         (twinNames.length ? 10 : 0) +
-        (visBodies.length ? 9 : 0) +
+        (newlySeenBodies.length ? 9 : 0) +
         (heardSounds.length ? 8 : 0) +
         (f.lightsOut !== prevLights ? 6 : 0) +
         (visibleOthers.length >= 2 ? 4 : visibleOthers.length ? 2 : 0) +
@@ -1935,7 +1942,7 @@ export class ManorGameEngine {
   inspectPlayer(detective, target, now = Date.now()) {
     if (this.phase !== 'roam' || !this.canInspect(detective, now)) return false;
     if (!target?.alive || target.swallowedBy || target.id === detective.id) return false;
-    if (dist2D(detective.x, detective.y, target.x, target.y) > 130) return false;
+    if (!isWithinReach(detective, target, 130, this.getClosedDoors(now))) return false;
 
     detective.inspectedThisRound = true;
     detective.lastInspectAt = now;
@@ -1988,7 +1995,7 @@ export class ManorGameEngine {
     if (!target?.alive || target.swallowedBy || target.id === demo.id || isDuckRole(target.role) || target.bomb) {
       return false;
     }
-    if (dist2D(demo.x, demo.y, target.x, target.y) > KILL_RANGE + 12) return false;
+    if (!isWithinReach(demo, target, KILL_RANGE + 12, this.getClosedDoors(now))) return false;
 
     demo.lastKillAt = now;
     demo.killedThisRound = true;
@@ -2035,7 +2042,7 @@ export class ManorGameEngine {
     }
     if (holder.id === target.id) return false;
     if (now < holder.bomb.armedAt || now - holder.bomb.lastPassAt < BOMB_PASS_COOLDOWN_MS) return false;
-    if (dist2D(holder.x, holder.y, target.x, target.y) > 98) return false;
+    if (!isWithinReach(holder, target, 98, this.getClosedDoors(now))) return false;
 
     const rm = getRoomAt(target.x, target.y).name;
     target.bomb = { ...holder.bomb, armedNotified: true, lastPassAt: now, prevHolderId: holder.id };
@@ -2262,7 +2269,7 @@ export class ManorGameEngine {
   pelicanSwallow(pelican, target, now = Date.now()) {
     if (this.phase !== 'roam' || !this.canPelicanEat(pelican, now)) return false;
     if (!target?.alive || target.swallowedBy || target.id === pelican.id) return false;
-    if (dist2D(pelican.x, pelican.y, target.x, target.y) > KILL_RANGE) return false;
+    if (!isWithinReach(pelican, target, KILL_RANGE, this.getClosedDoors(now))) return false;
 
     pelican.lastEatAt = now;
     pelican.killedThisRound = true;
@@ -2705,7 +2712,7 @@ export class ManorGameEngine {
     if (!this.canPlayerKill(killer, now)) return false;
     if (!target || !target.alive || target.swallowedBy || target.id === killer.id) return false;
     if (isDuckRole(killer.role) && isDuckRole(target.role)) return false;
-    if (dist2D(killer.x, killer.y, target.x, target.y) > KILL_RANGE) return false;
+    if (!isWithinReach(killer, target, KILL_RANGE, this.getClosedDoors(now))) return false;
 
     // Demolitionist plants a timed bomb instead of instant knife slash!
     if (killer.role === 'demolitionist') {
@@ -3152,6 +3159,7 @@ export class ManorGameEngine {
   }
 
   tallyVotesAndEject(now) {
+    if (this.phase !== 'vote' || !this.meeting) return;
     this.clearVoteRevealTimers();
     if (this.meeting?.pendingVotes?.size) {
       for (const [voterId, targetId] of this.meeting.pendingVotes.entries()) {
@@ -3473,20 +3481,18 @@ export class ManorGameEngine {
             for (const p of this.players) {
               if (!p.alive || ROLES[p.role].faction !== 'goose') continue;
               const otherPushers = lastPushers.filter((n) => livingNames.has(n) && n !== p.name);
-              const iHadHardProofOnEjected = Boolean(
-                lastEjected && (p.hardClues || []).some((c) => c.target === lastEjected && c.score >= 65)
-              );
+              const iHadHardProofOnEjected = lastEjected && p.ai.provenEjectedName === lastEjected;
               const primaryPusher = iHadHardProofOnEjected ? '' : otherPushers[0] || '';
               if (!p.ai.roundMemory) p.ai.roundMemory = [];
               if (lastEjected) {
                 const mem = primaryPusher
-                  ? `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，说明投错了或还剩最后一只威胁！带头推 ${lastEjected} 的 ${otherPushers.join('、')} 嫌疑飙升！`
-                  : `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，场上还剩最后一只狼/鹈鹕，千万别落单！`;
+                  ? `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束。要再核对主推他的 ${otherPushers.join('、')} 有什么证据。`
+                  : `🚨 3人决胜轮：上轮放逐了 ${lastEjected} 游戏仍没结束，场上还有威胁，千万别落单！`;
                 p.ai.roundMemory.push(mem);
                 p.addClue(mem, primaryPusher || null, primaryPusher ? 28 : 0, now);
                 p.lastThought = primaryPusher
                   ? `😱 投了${lastEjected}游戏居然没结束！上轮可能投错了，带头推${lastEjected}的${primaryPusher}最可疑！`
-                  : `😱 投了${lastEjected}游戏还没结束！只剩3个人了，场上还剩最后一只狼/鹈鹕，千万别落单！`;
+                  : `😱 投了${lastEjected}游戏还没结束！只剩3个人了，场上还有威胁，千万别落单！`;
                 this.setPlayerBubble(
                   p,
                   primaryPusher
@@ -3496,8 +3502,8 @@ export class ManorGameEngine {
                   5200
                 );
               } else {
-                p.lastThought = `😱 只剩3个人了，剩下两人里必有最后一只狼/鹈鹕，千万别落单！`;
-                this.setPlayerBubble(p, `😱 只剩3人了！必有最后一只凶手，别落单！`, now, 4800);
+                p.lastThought = '😱 只剩3个人了，另外两人里至少有一个能威胁好人，千万别落单！';
+                this.setPlayerBubble(p, '😱 只剩3人了！还有危险，别落单！', now, 4800);
               }
             }
           }
@@ -3529,7 +3535,7 @@ export class ManorGameEngine {
       const closedDoors = this.getClosedDoors(now);
       for (const p of this.players) {
         if (!p.alive || p.swallowedBy || ROLES[p.role].faction !== 'goose') continue;
-        const stepped = hiddenBodies.find((b) => canReachBody(p, b, HIDDEN_BODY_STEP_RANGE, closedDoors));
+        const stepped = hiddenBodies.find((b) => isWithinReach(p, b, HIDDEN_BODY_STEP_RANGE, closedDoors));
         if (stepped) {
           this.reportBody(p, stepped, now, false);
           return;

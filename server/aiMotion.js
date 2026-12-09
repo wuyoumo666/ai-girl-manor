@@ -27,7 +27,7 @@ import {
   detectTacticalTrigger,
   triggerFastTacticalDecision
 } from './aiTactical.js';
-import { canPlayerSeeBody, canPlayerSeePoint, canReachBody, dist2D, isSegmentClear } from './physics.js';
+import { canPlayerSeeBody, canPlayerSeePoint, isWithinReach, dist2D, isSegmentClear } from './physics.js';
 
 const WP_MAP = new Map(WAYPOINTS.map((w) => [w.id, w]));
 
@@ -706,7 +706,7 @@ function executeTacticalOrder(player, engine, dt, now) {
 
   if (tac.action === 'inspect' && player.role === 'detective' && engine.canInspect(player, now)) {
     player.statusText = `🔍 贴近查验 ${target.name} 是否带血`;
-    if (dist2D(player.x, player.y, target.x, target.y) <= 122) {
+    if (isWithinReach(player, target, 122, engine.getClosedDoors(now))) {
       engine.inspectPlayer(player, target, now);
       tac.action = null;
       return true;
@@ -732,7 +732,7 @@ function executeTacticalOrder(player, engine, dt, now) {
       return false;
     }
     player.statusText = `🦅 张嘴冲向 ${target.name} 吞噬`;
-    if (dist2D(player.x, player.y, target.x, target.y) <= KILL_RANGE - 6) {
+    if (isWithinReach(player, target, KILL_RANGE - 6, engine.getClosedDoors(now))) {
       if (!tac.fromWhisper && freeOthers > 2 && getKillWitnesses(player, target, engine, now).length > 0) {
         tac.action = null;
         return false;
@@ -768,7 +768,7 @@ function executeTacticalOrder(player, engine, dt, now) {
     const rawDispTarget = engine.getDisplayedIdentity ? engine.getDisplayedIdentity(target, now).name : target.name;
     const dispTarget = target.id !== player.id && rawDispTarget === player.name ? `假${player.name}` : rawDispTarget;
     player.statusText = player.role === 'demolitionist' ? `💣 贴近给 ${dispTarget} 埋定时炸弹` : `🔪 贴近锁定 ${dispTarget}`;
-    if (dist2D(player.x, player.y, target.x, target.y) <= KILL_RANGE - 6) {
+    if (isWithinReach(player, target, KILL_RANGE - 6, engine.getClosedDoors(now))) {
       const ok = engine.tryKill(player, target, now);
       if (ok && isDuckRole(player.role)) player.ai.fleeAfterKillUntil = now + 6000;
       tac.action = null;
@@ -888,7 +888,7 @@ export function stepAIRoam(player, engine, dt, now) {
       player.statusText = isSuspectTarget
         ? `💣 倒计时${secLeft}s！追杀嫌疑人 ${victim.name} 反手还雷`
         : `💣 炸弹倒计时${secLeft}s！狂奔传给 ${victim.name}`;
-      if (dist2D(player.x, player.y, victim.x, victim.y) <= 94) {
+      if (isWithinReach(player, victim, 94, engine.getClosedDoors(now))) {
         engine.tryPassBomb(player, victim, now);
         return;
       }
@@ -991,7 +991,7 @@ export function stepAIRoam(player, engine, dt, now) {
       // Dodo alternates between: (A) rushing to report corpse to impersonate a Wolf triggering Canadian auto-report!
       // and (B) dancing suspiciously beside the corpse so a passerby catches them hovering!
       if (player.ai.playbook?.dodoReportBluff) {
-        if (canReachBody(player, visibleBody, REPORT_RANGE, closedDoors)) {
+        if (isWithinReach(player, visibleBody, REPORT_RANGE, closedDoors)) {
           engine.reportBody(player, visibleBody, now);
           return;
         }
@@ -1009,7 +1009,7 @@ export function stepAIRoam(player, engine, dt, now) {
       ROLES[player.role].faction === 'goose' ||
       (player.role === 'pelican' && (player.swallowedIds?.length || 0) > 0);
     if (wantsReport) {
-      if (canReachBody(player, visibleBody, REPORT_RANGE, closedDoors)) {
+      if (isWithinReach(player, visibleBody, REPORT_RANGE, closedDoors)) {
         engine.reportBody(player, visibleBody, now);
         return;
       }
@@ -1150,7 +1150,7 @@ export function stepAIRoam(player, engine, dt, now) {
         if (myRoom.id !== 'dining' && myRoom.id !== 'garden' && engine.canDoorLock?.(now)) {
           engine.triggerDoorLock(player, now);
         }
-        if (dist2D(player.x, player.y, isolated.x, isolated.y) <= KILL_RANGE - 6) {
+        if (isWithinReach(player, isolated, KILL_RANGE - 6, engine.getClosedDoors(now))) {
           if (!isSafeDuckKill(player, isolated, engine, now)) {
             player.lastThought = '⚠️ 刚冒出目击者，立刻收手装路过！';
             return;
@@ -1226,7 +1226,7 @@ export function stepAIRoam(player, engine, dt, now) {
       const midRoundReady = now - engine.roamStartedAt >= waitSec * 1000;
       if (actionOccurred || midRoundReady) {
         player.statusText = `🔍 侦探贴近查验 ${top.name}`;
-        if (dist2D(player.x, player.y, top.x, top.y) <= 122) {
+        if (isWithinReach(player, top, 122, engine.getClosedDoors(now))) {
           engine.inspectPlayer(player, top, now);
           return;
         }
@@ -1255,7 +1255,7 @@ export function stepAIRoam(player, engine, dt, now) {
       );
       if (isolated) {
         player.statusText = `🦅 锁定吞噬 ${isolated.name}`;
-        if (dist2D(player.x, player.y, isolated.x, isolated.y) <= KILL_RANGE - 6) {
+        if (isWithinReach(player, isolated, KILL_RANGE - 6, engine.getClosedDoors(now))) {
           if (freeOthersCount > 2 && getKillWitnesses(player, isolated, engine, now).length > 0) {
             player.lastThought = '⚠️ 刚冒出目击者，立刻闭嘴假装路过！';
             return;
@@ -1299,7 +1299,7 @@ export function stepAIRoam(player, engine, dt, now) {
       );
       if (target) {
         player.statusText = isDuel ? `⚔️ 1v1决斗：追捕 ${target.name}` : `⭐ 警长缉凶：追捕 ${target.name}`;
-        if (dist2D(player.x, player.y, target.x, target.y) <= KILL_RANGE - 8) {
+        if (isWithinReach(player, target, KILL_RANGE - 8, engine.getClosedDoors(now))) {
           engine.tryKill(player, target, now);
           return;
         }

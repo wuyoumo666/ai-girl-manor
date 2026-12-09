@@ -168,6 +168,57 @@ export function initRoundPlaybook(player, engine) {
   };
 }
 
+/**
+ * Clause-level accusation extractor: only flags a candidate when the SAME clause directly
+ * connects that candidate to an accusation or vote (prevents "礼拜堂见4号，投1号" blaming 4号!).
+ */
+export function extractAccusedTargets(text, candidateNames) {
+  const clauses = assertedClauses(text);
+  const hits = new Map();
+  for (const clause of clauses) {
+    if (!clause.trim()) continue;
+    for (const name of candidateNames) {
+      if (!clause.includes(name)) continue;
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (
+        new RegExp(
+          `(?:别|不要|先不|暂不|不)(?:归票|投|出)(?:给)?${esc}|(?:两个|双|假冒|冒充|顶着)${esc}|假${esc}|${esc}[^，。！？]{0,10}(?:不是凶手|清白|无血迹|可信|作证|互证|互保|救出|脱险|跟我一起|一起赶到|一起走)`
+        ).test(clause)
+      ) {
+        continue;
+      }
+      // Never mistake a witness/detective/reporter citing someone else's crime for the accused culprit
+      // (e.g. "3号上轮就被7号目击吞人", "7号亲眼见3号吞人", "5号验出3号血手印").
+      if (
+        new RegExp(
+          `被${esc}(?:目击|亲眼|看见|看到|撞见|抓到?|拍到|查杀|验出|指认|指出)|${esc}(?:上轮|这轮|刚才|当时|也|刚|就|还|曾)?(?:亲眼(?:见|看到?)?|目击|看见|看到|撞见|拍到|验出|查杀|指认|指出|指控|怀疑|说|称)[^，。！？]{0,4}(?:\\d+号|他|你|我|有人|吞|刀|杀|钻|变身)`
+        ).test(clause)
+      ) {
+        continue;
+      }
+      const strong = new RegExp(
+        `${esc}[^，。！？]{0,12}(?:钻(?:地下)?密道|当面刀|一刀杀|刀人|刀了|吞掉了?|吞人|当面变身|现出真身|是坏鸭|是狼|是鹈鹕|血手印|报假路线|假做任务|纯属编|撒谎)|(?:铁证|铁票出|查杀|验出)[^，。！？]{0,10}${esc}`
+      ).test(clause);
+      const normal =
+        strong ||
+        new RegExp(
+          `(?:归票|投|出|踩|冲)(?:给|掉)?${esc}|${esc}[^，。！？]{0,8}(?:可疑|嫌疑|最像|偏狼|像鹈鹕|没抱团|先交代|交代动线|带头推|抗推|逃不掉)`
+        ).test(clause);
+      if (normal) {
+        const retaliatory = /别乱泼脏水|反手投|反投|急着踩我/.test(text);
+        const weight = strong ? 48 : retaliatory ? 16 : 22;
+        hits.set(name, Math.max(hits.get(name) || 0, weight));
+      }
+    }
+  }
+  return hits;
+}
+
+function defendsSeat(text, name) {
+  const support = new RegExp(`(?:别投|不要投|别出|偏保|力保|保|信)\\s*${name}|${name}\\s*(?:偏保|是好人|清白|可信|能作证|跟我一起)`);
+  return assertedClauses(text).some((clause) => support.test(clause));
+}
+
 // Keep the question mark and the qualifying words attached to the claim they modify.
 export function assertedClauses(text) {
   const sentences = String(text || '').match(/[^。！？!?;\n；]+[！？!?]?/g) || [];
@@ -268,8 +319,7 @@ export function recordRoundMemory(engine, ejectResult) {
             .filter(
               (t) =>
                 t.speakerName !== ejectedVictim &&
-                t.text.includes(ejectedVictim) &&
-                /坏鸭|凶手|投|出|踩|归票|归|假做任务|密道|管道/.test(t.text)
+                extractAccusedTargets(t.text, [ejectedVictim]).has(ejectedVictim)
             )
             .map((t) => t.speakerName)
         )
@@ -309,18 +359,18 @@ export function recordRoundMemory(engine, ejectResult) {
     const wasDuck = revealedRole ? isDuckRole(revealedRole) : false;
     const wasGoose = revealedRole ? ROLES[revealedRole]?.faction === 'goose' : false;
 
-    const accusers = new Set();
+    const accusers = ejectedPushers;
     const defenders = new Set();
     for (const t of transcript) {
       if (!t.text.includes(victimName)) continue;
-      if (/坏鸭|凶手|投|出|踩|假做任务|密道|管道/.test(t.text)) accusers.add(t.speakerName);
-      if (/好人|偏保|做任务|别投|保/.test(t.text)) defenders.add(t.speakerName);
+      if (defendsSeat(t.text, victimName)) defenders.add(t.speakerName);
     }
 
     for (const p of engine.players) {
       if (!p.alive) continue;
       if (!p.ai.roundMemory) p.ai.roundMemory = [];
 
+      p.ai.provenEjectedName = p.hardClues?.some((c) => c.target === victimName && c.score >= 65) ? victimName : '';
       if (wasDuck) {
         for (const def of defenders) {
           if (def === p.name || def === victimName) continue;
@@ -368,9 +418,9 @@ export function recordRoundMemory(engine, ejectResult) {
     // 2. Transcript vouches (+) vs direct accusations (-) against me
     for (const t of transcript) {
       if (t.speakerName === p.name || !t.text.includes(p.name)) continue;
-      if (/好人|偏保|作证|互证|互保|清白|可信|别投/.test(t.text)) {
+      if (defendsSeat(t.text, p.name)) {
         p.ai.relationScores.set(t.speakerName, (p.ai.relationScores.get(t.speakerName) || 0) + 16);
-      } else if (/坏鸭|凶手|投|出|踩|假做任务|密道|撒谎/.test(t.text)) {
+      } else if (extractAccusedTargets(t.text, [p.name]).has(p.name)) {
         p.ai.relationScores.set(t.speakerName, (p.ai.relationScores.get(t.speakerName) || 0) - 16);
       }
     }

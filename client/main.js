@@ -1261,6 +1261,13 @@ function updateUI(state) {
   if (state.phase !== 'discuss' && state.phase !== 'vote') {
     syncCoachReplay(null, '');
   }
+  if (state.phase === 'lobby' || state.phase === 'ended') {
+    if (detailOpen) {
+      detailOpen = false;
+      els.hudDetailDrawer?.classList.add('hidden');
+      els.btnHudDetail?.classList.remove('open');
+    }
+  }
   if (state.phase === 'lobby') {
     if (suspectNotes.size) suspectNotes.clear();
     if (els.roamWhisperInput) els.roamWhisperInput.value = '';
@@ -1727,6 +1734,19 @@ function renderCoachReplayFrame() {
   }
 
   // Draw ONLY visible characters (using perceived display identity — two "2号" stay two "2号"!)
+  // Place name labels with lightweight collision avoidance so crowded rooms stay readable.
+  const placedLabels = [];
+  const labelW = 24;
+  const labelH = 11;
+  const offsets = [
+    [7, 3],
+    [-26, 3],
+    [-10, -9],
+    [-10, 14],
+    [7, -8],
+    [7, 13]
+  ];
+  ctx.font = 'bold 10px sans-serif';
   for (const p of frame.visiblePlayers || []) {
     const px = p.x * sx;
     const py = p.y * sy;
@@ -1737,9 +1757,25 @@ function renderCoachReplayFrame() {
     ctx.strokeStyle = p.isSelf ? '#e8c98c' : '#fff';
     ctx.lineWidth = p.isSelf ? 2 : 1;
     ctx.stroke();
+
+    let lx = px + 7;
+    let ly = py + 3;
+    for (const [dx, dy] of offsets) {
+      const cx = Math.max(2, Math.min(cw - labelW - 2, px + dx));
+      const cy = Math.max(labelH, Math.min(ch - 2, py + dy));
+      const overlaps = placedLabels.some(
+        (b) => Math.abs(b.x - cx) < labelW && Math.abs(b.y - cy) < labelH
+      );
+      lx = cx;
+      ly = cy;
+      if (!overlaps) break;
+    }
+    placedLabels.push({ x: lx, y: ly });
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = 'rgba(10, 8, 16, 0.88)';
+    ctx.strokeText(p.name, lx, ly);
     ctx.fillStyle = '#fff';
-    ctx.font = 'bold 10px sans-serif';
-    ctx.fillText(p.name, px + 7, py + 3);
+    ctx.fillText(p.name, lx, ly);
   }
 
   if (els.replayCaption) {

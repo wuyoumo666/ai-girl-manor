@@ -23,9 +23,9 @@ export function canPlayerSeeBody(viewer, body, lightsOut, closedDoors) {
   return canPlayerSeePoint(viewer, body.x, body.y, lightsOut, closedDoors);
 }
 
-export function canReachBody(player, body, range, closedDoors) {
-  return dist2D(player.x, player.y, body.x, body.y) <= range &&
-    isSegmentClear(player.x, player.y, body.x, body.y, 0, false, closedDoors);
+export function isWithinReach(player, target, range, closedDoors) {
+  return dist2D(player.x, player.y, target.x, target.y) <= range &&
+    isSegmentClear(player.x, player.y, target.x, target.y, 0, false, closedDoors);
 }
 
 export function resolveWallCollision(x, y, radius = PLAYER_RADIUS, closedDoors = []) {

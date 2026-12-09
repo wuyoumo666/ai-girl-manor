@@ -975,10 +975,10 @@ test('Kill sound notifies only nearby AIs (<= 560px) to investigate & find the c
     p.y = 1280;
   });
 
-  // Kill occurs inside Observatory (x=540, y=180); nearListener is across solid wall in Library (x=720, y=180 -> 180px away, out of sight!)
-  duck.x = 520;
+  // Kill on the open Observatory floor, within earshot across the Library wall.
+  duck.x = 462;
   duck.y = 180;
-  victim.x = 540;
+  victim.x = 490;
   victim.y = 180;
   nearListener.x = 720;
   nearListener.y = 180;
@@ -1255,11 +1255,11 @@ test('Demolitionist plants 12s timed bomb, victim hot-potato passes it, and expl
     p.y = 1280;
   });
 
-  demo.x = 1000;
+  demo.x = 910;
   demo.y = 220;
-  firstVictim.x = 1040;
+  firstVictim.x = 950;
   firstVictim.y = 220;
-  secondVictim.x = 1110;
+  secondVictim.x = 1020;
   secondVictim.y = 220;
 
   const tPlant = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
@@ -1434,11 +1434,11 @@ test('Playtest regressions: Duck never face-vents or rats out Duck mate; no hall
   // 5. Passing a bomb triggers fleeBombUntil so passer sprints away instead of ping-ponging!
   goose.alive = true;
   const tBomb = 1000 + (OPENING_KILL_LOCK_SEC + 2) * 1000;
-  duck2.x = 1000;
+  duck2.x = 910;
   duck2.y = 220;
-  goose.x = 1040;
+  goose.x = 950;
   goose.y = 220;
-  p5.x = 1100;
+  p5.x = 1010;
   p5.y = 220;
   assert.equal(engine.tryKill(duck2, goose, tBomb), true);
   assert.ok(duck2.ai.fleeBombUntil > tBomb, 'Demolitionist immediately flees after planting bomb');
@@ -1492,11 +1492,11 @@ test('Strict hidden-info rules: bombs only visible to carrier (after pass/arm), 
   prey.role = 'goose';
   g6.role = 'goose';
 
-  demo.x = 1000;
+  demo.x = 910;
   demo.y = 220;
-  victimA.x = 1040;
+  victimA.x = 950;
   victimA.y = 220;
-  bystanderB.x = 1110;
+  bystanderB.x = 1020;
   bystanderB.y = 220;
   pelican.x = 200;
   pelican.y = 140;
@@ -4085,20 +4085,28 @@ test('Playtest round-7 bug fixes: self-face Morphling avoid says "假1号", hard
   morph.alive = true;
   p1.addClue(`当面看见 ${morph.name} 解除变身`, morph.name, 100, 26000, true);
   e.startMeeting(p1, 'body', p5.name, '幽暗地窖', 27000);
+  e.meeting.transcript.push({ speakerId: p3.id, speakerName: p3.name, text: `我投${morph.name}。` });
+  e.meeting.transcript.push({ speakerId: p4.id, speakerName: p4.name, text: `别投${morph.name}，我投${p3.name}。` });
   e.phase = 'vote';
   e.castVote(p1.id, morph.id, 27100);
   e.castVote(p3.id, morph.id, 27200);
   e.castVote(p4.id, morph.id, 27300);
   e.castVote(morph.id, p1.id, 27400);
   e.tallyVotesAndEject(28000);
+  assert.equal(e.meetingHistory.length, 1, 'The last ballot and the deadline settle the meeting only once');
   const p3SusBefore = p1.suspectScores.get(p3.name) || 0;
   e.phaseEndsAt = 34000;
   e.step(0.05, 34050);
+  assert.deepEqual(e.meetingHistory.at(-1).ejectedPushers, [p3.name]);
   assert.equal(p1.suspectScores.get(p3.name) || 0, p3SusBefore, 'Player with hard proof on ejected morph must not falsely gain +28 suspicion on co-voter');
 
   // 3) Local speech & alibi check: when p4 presses p1 ("上轮1号带头推...1号先交代"), p1 must rebut p4 instead of saying "和4号互证"!
   p1.suspectScores.set(p4.name, -18);
   e.startMeeting(p4, 'bell', null, '红毯宴会厅', 40000);
+  const others = [p3.name, p4.name];
+  assert.ok(!buildCompactContext(p1, e, others, null, 'speech').includes('重点复盘是不是他在带节奏'));
+  assert.ok(!buildCompactContext(p4, e, [p1.name, p3.name], null, 'vote').includes('3人决胜轮复盘'));
+  assert.match(buildCompactContext(p3, e, [p1.name, p4.name], null, 'vote'), /至少一人/);
   e.meeting.transcript.push({
     speakerId: p4.id,
     speakerName: p4.name,
@@ -6076,6 +6084,32 @@ test('Tea Room dual-door synchronized lock + Birdwatcher X-ray vision across 1 w
   assert.equal(g.phase, 'alert', 'Birdwatcher can report from the same side of the door');
 });
 
+test('Close-range role abilities cannot cross the locked tea room door', async t => {
+  const cases = [
+    ['duck', 'tryKill'], ['sheriff', 'tryKill'], ['professional', 'tryKill'],
+    ['demolitionist', 'plantBomb'], ['detective', 'inspectPlayer'],
+    ['pelican', 'pelicanSwallow'], ['goose', 'tryPassBomb']
+  ];
+  for (const [role, action] of cases) {
+    await t.test(action + ' ' + role, () => {
+      const g = new ManorGameEngine();
+      g.registerHuman('host', {});
+      g.startMatch('host', 1000);
+      const [actor, target, locker] = g.players;
+      actor.role = role;
+      target.role = role === 'sheriff' ? 'duck' : 'goose';
+      locker.role = 'duck';
+      locker.x = 310; locker.y = 730;
+      actor.x = 503; actor.y = 730;
+      target.x = 578; target.y = 730;
+      if (action === 'tryPassBomb') actor.bomb = { armedAt: 1000, lastPassAt: 1000, explodesAt: 80000 };
+      assert.ok(g.triggerDoorLock(locker, 50000));
+      assert.equal(g[action](actor, target, 50100), false, 'Closed door blocks contact');
+      assert.ok(g[action](actor, target, 70000), 'Same actors can interact when the door opens');
+    });
+  }
+});
+
 test('Dual-valve Fire Crisis: blocks bell, clears when both West & East valves close, and awards Duck win on 40s timeout', () => {
   const g = new ManorGameEngine();
   g.registerHuman('h_fire', { name: '救火测试' });
@@ -6324,7 +6358,8 @@ test('Autonomous strategy prompt, cross-round private strategy notes, and freefo
   // 1. Speech system prompt uses first-principles strategic thinking and allows natural freeform / short pass speech
   const sysPrompt = buildSpeechSystemPrompt(duck1, game);
   assert.ok(sysPrompt.includes('自主博弈心法') && sysPrompt.includes('信息差'), 'System prompt must teach first-principles game-theory reasoning');
-  assert.ok(sysPrompt.includes('不必像报菜名一样每轮都背完整路线') && sysPrompt.includes('过麦'), 'System prompt must allow natural freeform & short pass speeches');
+  assert.match(sysPrompt, /不必[^。！]*完整路线/);
+  assert.match(sysPrompt, /简短过麦/);
   assert.equal(sysPrompt.includes('编合理假目击或1v1反咬'), false, 'Old rigid canned-trick wording should be removed');
 
   // 1b. Short natural pass speech ("先过了听后面说") passes cleanly as real LLM speech without fallback
@@ -6489,6 +6524,62 @@ test('Vote parser picks explicit target seat ("2号像钓鱼，投5号" -> 5号)
     const [vote] = await game.meetingBrain.decideAllVotesParallel([voter], game);
     assert.equal(vote.targetName, choice === s3.name ? s3.name : 'skip');
   }
+});
+
+test('extractAccusedTargets does not blame witness/detective/reporter cited in an accusation against the culprit', () => {
+  const seats = ['1号', '2号', '3号', '5号', '7号'];
+  const h1 = extractAccusedTargets('我末置位定票：3号上轮就被7号目击吞人，这轮又头一个报尸，位置太巧。我票3号，5号跟上。', seats);
+  assert.ok((h1.get('3号') || 0) >= 40, 'True culprit 3号 should receive strong accusation score');
+  assert.equal(h1.get('7号'), undefined, 'Witness 7号 in "被7号目击吞人" must never be misclassified as accused');
+
+  const h2 = extractAccusedTargets('7号亲眼见3号吞人，5号验出3号血手印，直接投3号。', seats);
+  assert.ok((h2.get('3号') || 0) >= 40, '3号 should remain accused');
+  assert.equal(h2.get('7号'), undefined, 'Eyewitness 7号 must not be flagged');
+  assert.equal(h2.get('5号'), undefined, 'Detective 5号 must not be flagged');
+
+  const h3 = extractAccusedTargets('7号当面刀了3号，快出7号。', seats);
+  assert.ok((h3.get('7号') || 0) >= 40, 'Actual killer 7号 in "7号当面刀了3号" must still be flagged');
+  assert.equal(h3.get('3号'), undefined, 'Victim 3号 must not be flagged');
+});
+
+test('Detective/Sheriff prompts stay distinct, quoting another Detective does not trigger fake-claim alert, and coach replay deduplicates repeated corpse tags', () => {
+  const { game } = openCoachMeeting();
+  const [det, shf, p3, p4, p5, p6] = game.players;
+  det.role = 'detective';
+  shf.role = 'sheriff';
+  p3.role = 'goose';
+  p6.role = 'goose';
+
+  const detSys = buildSpeechSystemPrompt(det, game);
+  const shfSys = buildSpeechSystemPrompt(shf, game);
+  assert.ok(detSys.includes('不是警长') && detSys.includes('切勿抢跳警长'), 'Detective prompt explicitly forbids claiming Sheriff');
+  assert.ok(shfSys.includes('不是侦探') && shfSys.includes('切勿抢跳侦探'), 'Sheriff prompt explicitly forbids claiming Detective');
+
+  // Quoting "2号自称侦探，验3号清白" must NOT trigger fake-Detective counter-claim alert against 6号
+  game.meeting.transcript = [
+    { speakerId: p6.id, speakerName: p6.name, text: `倒是${det.name}自称侦探，验${p3.name}清白又跟${p3.name}口径一模一样，我怀疑抱团。` }
+  ];
+  const detCtx = buildCompactContext(det, game, [shf.name, p3.name, p4.name, p5.name, p6.name], null, 'speech');
+  assert.equal(detCtx.includes('侦探抓假跳'), false, 'Quoting another player checking someone must not flag speaker as fake Detective');
+
+  // Coach replay records "⚡ 发现X倒地" only once per corpse even if seen across multiple consecutive frames
+  game.roundNumber = 1;
+  game.phase = 'discuss';
+  game._coachReplayCache.clear();
+  const body = { id: 'b1', victimName: p4.name, x: det.x + 20, y: det.y, roomName: '庄园厨房', hiddenToGood: false };
+  game.actionFrames = [0, 2, 4].map((sec) => ({
+    round: 1,
+    sec,
+    time: `00:0${sec}`,
+    lightsOut: false,
+    closedDoors: [],
+    sounds: [],
+    bodies: [body],
+    players: [{ id: det.id, name: det.name, dispName: det.name, color: det.color, dispColor: det.color, x: det.x, y: det.y, role: det.role, alive: true, swallowedBy: null, roomName: '庄园厨房' }]
+  }));
+  const replay = game.getCoachReplayFor(det.id);
+  const bodyTagCount = replay.filter((fr) => String(fr.highlight || '').includes(`发现${p4.name}倒地`)).length;
+  assert.equal(bodyTagCount, 1, 'Same corpse should only produce one discovery highlight tag per round');
 });
 
 

@@ -4,7 +4,8 @@ import {
   MEETING_SPEECH_TIMEOUT_MS,
   ROLES
 } from '../shared/protocol.js';
-import { assertedClauses, buildPriorRoundsSummary, detectTranscriptContradictions } from './aiMemory.js';
+import { assertedClauses, buildPriorRoundsSummary, detectTranscriptContradictions, extractAccusedTargets } from './aiMemory.js';
+export { extractAccusedTargets };
 import {
   fastSingleCompletion,
   hasValidLlmConfig,
@@ -17,7 +18,7 @@ const SPEECH_BASE_RULES = `你是《AI娘庄园·推理对决》圆桌会议里�
 发言前先在心声里独立算三笔账：① 离本阵营胜利还差什么（票型/刀次/轮次）；② 信息差在哪（我知道什么别人不知道、别人以为我是谁）；③ 怎样借本局规则让对手犯错。绝不套固定剧本，允许在规则内自创任意高阶打法（如藏身份钓狼、反串试探、倒钩做身份、借刀转移焦点、干脆过麦观察等）。
 
 【真人自由发言与规则底线】
-1. 想说啥说啥、长短随心（6~75字）：**不必像报菜名一样每轮都背完整路线！** 可以只挑最关键的一点说、只反问某人一句、附和/吐槽、藏话试探，没线索或不想暴露时也可以直接简短过麦（如“没见着人，先过了听后面盘”）。只有需要自证、对时间线或被质疑时再提关键位置。
+1. 想说啥说啥、长短随心（6~75字）：**不必像报菜名一样每轮都背完整路线！** 可只聊重点、反问、附和/吐槽或简短过麦。**禁复读前位原话句式**，观点相近就短句附和或换角度补新细节；需自证或对线时再提位置。
 2. 紧扣真实与规则：若主动提地点/碰面对象需自洽，不报精确秒数，也不编造不存在的“系统提示音”；引用未发言玩家的信息需注明“路上闲聊提过”；总任务条每满4项才跳，勿靠进度条判假任务。
 3. 直呼号数（如“2号”），别含糊用“你/他”或夹杂英文；严禁点名或喊投【已阵亡/出局】的死人。
 4. 不盲信单边指认（验血/目击等）；有【教练绝密耳麦密令】最高优先级执行，绝不提“教练”。`;
@@ -70,8 +71,9 @@ export function buildPublicRoleRules(engine, mode = 'speech') {
       rules.push('- 观鸟者：可隔一堵墙/锁门窥视隔壁，核对其隔墙目击的房间合理性。');
     }
     if (hasSheriff || hasDet) {
+      const rolesText = [hasSheriff ? '警长（带刀）' : '', hasDet ? '侦探（验血）' : ''].filter(Boolean).join('与');
       rules.push(
-        `- 神职对跳：真${[hasSheriff ? '警长' : '', hasDet ? '侦探' : ''].filter(Boolean).join('/')}场上唯一，若活人悍跳你的唯一职业无条件投假货。`
+        `- 神职对跳：${rolesText}各自唯一且互不冲突，仅当活人悍跳与你完全相同的职业时才无条件投假货。`
       );
     }
     if (hasDodo) {
@@ -107,9 +109,9 @@ export function buildPublicRoleRules(engine, mode = 'speech') {
   }
   if (hasSheriff || hasDet) {
     const parts = [];
-    if (hasSheriff) parts.push('警长误杀好人同地双尸' + (hasDodo ? '，刀呆呆鸟不误杀' : ''));
-    if (hasDet) parts.push('侦探每轮限验1名活人查本轮是否杀过人（无查尸体血迹方向机制），未验严禁凭空编造');
-    parts.push('神职唯一，遇悍跳立刻对跳拆穿');
+    if (hasSheriff) parts.push('警长（带刀）误杀好人同地双尸' + (hasDodo ? '，刀呆呆鸟不误杀' : ''));
+    if (hasDet) parts.push('侦探（验血）每轮限验1名活人查本轮是否杀过人（无查尸体血迹方向机制），未验严禁凭空编造');
+    parts.push('警长与侦探各自唯一互不冲突，只对跳与自己同职业的假货');
     rules.push(`- 神职：${parts.join('；')}。`);
   }
   if (hasDodo) {
@@ -144,10 +146,10 @@ function buildSelfRoleGuide(player, engine, mode = 'speech') {
     return '【呆呆鸟胜负与底线】唯一赢法：在圆桌被投出局截胡独赢。自己设计如何演得像破绽百出又在拼命辩解的坏鸭，切忌直白喊“投我没意见”让人识破。';
   }
   if (player.role === 'detective') {
-    return '【侦探身份边界】仅报真实查验结果（严禁编造）；自己权衡立刻亮牌带队还是先藏身份听后置位，遇假侦探必对跳拆穿。';
+    return '【侦探身份边界】你是唯一真侦探（验血），**不是警长（带刀）**！别人跳警长不跟你冲突，切勿抢跳警长；仅报真实查验结果（严禁编造），只对跳假侦探。';
   }
   if (player.role === 'sheriff') {
-    return '【警长身份边界】场上唯一真警长；自己权衡何时藏刀威慑、何时亮牌压票，遇假警长必对跳拆穿。';
+    return '【警长身份边界】你是唯一真警长（带刀），**不是侦探（验血）**！别人跳侦探不跟你冲突，切勿抢跳侦探；权衡何时藏刀威慑或亮牌压票，只对跳假警长。';
   }
   if (player.role === 'canadian') {
     return '【加拿大身份边界】被杀/炸/吞1秒后凶手会被强制自动报警；自己权衡隐藏防刀威慑或关键时刻亮明拆穿骗票。';
@@ -184,7 +186,7 @@ export function buildVoteSystemPrompt(player, engine) {
 
 const SHERIFF_CLAIM_RE = /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?警长)(?![吗么？?])/;
 const DET_CLAIM_RE =
-  /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?侦探)(?![吗么？?])|(?:^|[，,。！？!\s])(?:我(?:刚才?|本轮)?|刚|刚才)?(?:亲手)?(?:查验|验[了出过]?)\s*\d+号[^，。！？]{0,8}(?:带血|有血|血手印|无血|清白)/;
+  /(?:^|[，,。！？!\s])(?:我(?:就是|才是|是)?真?侦探)(?![吗么？?])|(?:^|[，,。！？!\s])我(?:刚才?|本轮|这轮|上轮|亲手)?(?:查验|验[了出过]?)\s*\d+号[^，。！？]{0,8}(?:带血|有血|血手印|无血|清白)|\d+号是我(?:刚才?|本轮|这轮|亲手)?(?:查验|验[了出过]?)/;
 const BLATANT_DODO_BAIT_RE =
   /说漏嘴|千万别投我|忘了按报警|(?:投|归|票|出)我(?:也行|没意见|也认|吧|不反对|无所谓|随便)|要投就投|先清我也行|推我出局不冤|不信就冲我来|怎么(?:路过|突然|莫名其妙)就?自动报警|别因为[^，。！？]{0,8}加拿大就投我|路线我?(?:也|都)?(?:有点|记)?乱|路线(?:记)?不清|洗不白|洗不清|不急着洗自己|票就在我和\d+号之间/;
 const SUBTLE_DODO_BAIT_RE = /那段再说|解释不清|没咋做任务|随便晃|乱晃/;
@@ -524,21 +526,19 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
       ? `💀【已阵亡/出局（严禁点名或投死人）】${deadLabels.join('、')}`
       : '',
     `【当前存活】${[player.name, ...aliveOthers].join('、')}`,
-    endgameCount === 3
+    isGoodPlayer && endgameCount === 3
       ? (() => {
           const lastHist = engine.meetingHistory?.at(-1);
           if (lastHist?.ejectedVictim) {
             const alivePushers = (lastHist.ejectedPushers || []).filter((n) => aliveOthers.includes(n));
-            const iHadHardProofOnEjected = (player.hardClues || []).some(
-              (c) => c.target === lastHist.ejectedVictim && c.score >= 65
-            );
+            const iHadHardProofOnEjected = player.ai.provenEjectedName === lastHist.ejectedVictim;
             const pushHint =
               alivePushers.length && !iHadHardProofOnEjected
                 ? `上轮带头推 ${lastHist.ejectedVictim} 的活人是【${alivePushers.join('、')}】，重点复盘是不是他在带节奏抗推好人！`
                 : '';
-            return `🚨【3人决胜轮复盘！】上轮放逐了【${lastHist.ejectedVictim}】但游戏仍未结束，说明场上仍剩最后一只${threatLabel}！现在只剩3人，其余两人里必有真凶！${pushHint}绝不能再投错！`;
+            return `🚨【3人决胜轮复盘！】上轮放逐了【${lastHist.ejectedVictim}】，身份未公布。其余两人中至少一人是${threatLabel}。${pushHint}请结合亲见线索定票。`;
           }
-          return `🚨【3人决胜轮！】全场只剩3人，另外两人里必有最后一只${threatLabel}，务必结合前轮动线果断锁定真凶！`;
+          return `🚨【3人决胜轮！】另外两人中至少一人是${threatLabel}，请结合前轮动线定票。`;
         })()
       : '',
     isVoteMode
@@ -904,42 +904,6 @@ export function extractDeclaredVote(text, candidateNames) {
   return null;
 }
 
-/**
- * Clause-level accusation extractor: only flags a candidate when the SAME clause directly
- * connects that candidate to an accusation or vote (prevents "礼拜堂见4号，投1号" blaming 4号!).
- */
-export function extractAccusedTargets(text, candidateNames) {
-  const clauses = assertedClauses(text);
-  const hits = new Map();
-  for (const clause of clauses) {
-    if (!clause.trim()) continue;
-    for (const name of candidateNames) {
-      if (!clause.includes(name)) continue;
-      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (
-        new RegExp(
-          `(?:别|不要|先不|暂不)(?:投|出)(?:给)?${esc}|(?:两个|双|假冒|冒充|顶着)${esc}|假${esc}|${esc}[^，。！？]{0,10}(?:不是凶手|清白|无血迹|可信|作证|互证|互保|救出|脱险|跟我一起|一起赶到|一起走)`
-        ).test(clause)
-      ) {
-        continue;
-      }
-      const strong = new RegExp(
-        `${esc}[^，。！？]{0,12}(?:钻(?:地下)?密道|当面刀|一刀杀|刀人|刀了|吞掉了?|吞人|当面变身|现出真身|是坏鸭|是狼|是鹈鹕|血手印|报假路线|假做任务|纯属编|撒谎)|(?:铁证|铁票出|查杀|验出)[^，。！？]{0,10}${esc}`
-      ).test(clause);
-      const normal =
-        strong ||
-        new RegExp(
-          `(?:投|出|踩|冲)(?:给|掉)?${esc}|${esc}[^，。！？]{0,8}(?:可疑|嫌疑|最像|偏狼|像鹈鹕|没抱团|先交代|交代动线|带头推|抗推|逃不掉)`
-        ).test(clause);
-      if (normal) {
-        const retaliatory = /别乱泼脏水|反手投|反投|急着踩我/.test(text);
-        const weight = strong ? 48 : retaliatory ? 16 : 22;
-        hits.set(name, Math.max(hits.get(name) || 0, weight));
-      }
-    }
-  }
-  return hits;
-}
 
 function stackWitnessStatement(clue) {
   return clue.split('（')[0].replace('遭遇人群混刀！案发瞬间', '遭混刀，').replace('身边的只有：', '身边的只有');
@@ -1220,7 +1184,7 @@ export class ManorMeetingBrain {
       ],
       {
         maxTokens: 320,
-        temperature: 0.45,
+        temperature: 0.58,
         timeoutMs: MEETING_SPEECH_TIMEOUT_MS,
         signal: abortController.signal,
         onDelta: (_delta, full) => {
@@ -1321,7 +1285,7 @@ export class ManorMeetingBrain {
         ],
         {
           maxTokens: followUp ? 320 : 340,
-          temperature: 0.45,
+          temperature: 0.58,
           timeoutMs: MEETING_SPEECH_TIMEOUT_MS,
           signal: streamAbort.signal,
           onDelta: (_delta, full) => {

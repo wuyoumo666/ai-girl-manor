@@ -1365,7 +1365,7 @@ select option {
   flex-direction: column;
   gap: 5px;
   pointer-events: none;
-  z-index: 20;
+  z-index: 24;
 }
 
 .roam-chat-item {
@@ -5158,6 +5158,11 @@ textarea:focus-visible,
   color: var(--qm-title);
 }
 #roam-hud .hud-detail-drawer {
+  width: min(296px, 56vw);
+  max-height: 36vh;
+  overflow-y: auto;
+  padding: 8px 10px;
+  gap: 5px;
   background: var(--qm-hud-strong);
   border-color: var(--qm-gold-line);
   border-radius: 14px;
@@ -5308,11 +5313,11 @@ textarea:focus-visible,
 
 /* Roam floating banter */
 #roam-hud .roam-chat-item {
-  background: var(--qm-hud);
-  border: 1px solid var(--qm-line);
-  border-left-width: 2px;
+  background: rgba(14, 11, 22, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left-width: 2.5px;
   border-radius: 10px;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.62);
 }
 #roam-hud .roam-intent-tag {
   border-radius: 5px;
