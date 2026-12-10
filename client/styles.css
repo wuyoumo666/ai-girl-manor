@@ -4961,8 +4961,8 @@ textarea:focus-visible,
   background: rgba(255, 255, 255, 0.03);
   border-color: rgba(255, 255, 255, 0.06);
   border-left-width: 2px;
-  animation: cardReveal 0.42s cubic-bezier(0.2, 0.7, 0.3, 1) both;
-  animation-delay: calc(0.25s + var(--i, 0) * 0.09s);
+  animation: cardReveal 0.28s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+  animation-delay: calc(var(--i, 0) * 0.035s);
   transform-origin: left center;
 }
 .sum-person strong,
@@ -5843,6 +5843,12 @@ textarea:focus-visible,
   border-top-color: var(--qm-line);
   background: linear-gradient(180deg, rgba(19, 16, 26, 0.88), #13101a 38%);
 }
+#summary-screen .summary-quotes {
+  padding-bottom: 20px;
+}
+#summary-screen .round-toggle-btn {
+  scroll-margin-bottom: 72px;
+}
 
 /* Seal icon alignment & emoji-free codex tightness */
 #alert-icon,
@@ -6064,7 +6070,7 @@ textarea:focus-visible,
   background: radial-gradient(circle at 50% 28%, rgba(255, 241, 204, 0.16), rgba(14, 10, 20, 0.92));
   border: 1.5px solid rgba(232, 201, 140, 0.65);
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65);
-  animation: reporterCutIn 0.36s cubic-bezier(0.2, 0.8, 0.3, 1) 0.08s both;
+  animation: reporterCutIn 0.28s cubic-bezier(0.2, 0.8, 0.3, 1) both;
 }
 #alert-screen .alert-seal {
   width: 58px;
@@ -6179,4 +6185,313 @@ textarea:focus-visible,
 }
 #portal-screen .portal-cast .cast-card:hover img {
   filter: none;
+}
+
+/* ====== FLUID UI MOTION LAYER (GPU transform/opacity only, zero canvas jank) ====== */
+@keyframes uiOverlayFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes uiPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes uiTabPaneIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes uiBannerDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes uiDrawerDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes uiPopoverPop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes uiToastPop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes uiBubbleSlide {
+  from {
+    opacity: 0;
+    transform: translateX(-10px) translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) translateY(0);
+  }
+}
+
+@keyframes uiVoteStampPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes uiOrbReadyGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.2), 0 10px 24px rgba(0, 0, 0, 0.54);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.34), 0 0 18px rgba(52, 211, 153, 0.28), 0 10px 24px rgba(0, 0, 0, 0.54);
+  }
+}
+
+@keyframes uiSpeakingRing {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(232, 201, 140, 0.45), 0 6px 18px rgba(0, 0, 0, 0.42);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(232, 201, 140, 0.55), 0 0 16px rgba(232, 201, 140, 0.24), 0 6px 18px rgba(0, 0, 0, 0.42);
+  }
+}
+
+@keyframes uiRoomPop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  60% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes uiBarShimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes uiUrgentPulse {
+  0%,
+  100% {
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), 0 0 0 0 rgba(251, 146, 60, 0.32);
+  }
+  50% {
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), 0 0 0 5px rgba(251, 146, 60, 0);
+  }
+}
+
+/* 1. Phase overlay & panel transitions */
+#portal-screen:not(.hidden),
+#lobby-screen:not(.hidden),
+#meeting-screen:not(.hidden),
+#summary-screen:not(.hidden),
+#elim-choice-modal:not(.hidden) {
+  animation: uiOverlayFade 0.18s ease-out both;
+}
+
+#portal-screen:not(.hidden) .portal-shell,
+#lobby-screen:not(.hidden) .mobile-lobby,
+#meeting-screen:not(.hidden) .meeting-card,
+#summary-screen:not(.hidden) .summary-card,
+#elim-choice-modal:not(.hidden) .elim-choice-card {
+  animation: uiPanelEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 2. Lobby tabs, avatar selector & tactile controls */
+#lobby-screen .tab-pane.active {
+  animation: uiTabPaneIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#lobby-screen .avatar-choice {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+#lobby-screen .avatar-choice:hover {
+  transform: translateY(-2px) scale(1.03);
+}
+
+#lobby-screen .avatar-choice.active {
+  transform: translateY(-1px) scale(1.04);
+}
+
+.quick-chip:active:not(:disabled),
+.preset-btn:active:not(:disabled),
+.btn-play:active:not(:disabled),
+#roam-hud .whisper-fab:active:not(:disabled),
+#roam-hud .skill-orb.clickable:active {
+  transform: scale(0.95);
+}
+
+/* 3. Roam HUD banners, drawers, popovers, chat & progress shimmer */
+#roam-hud .hud-banner:not(.hidden) {
+  animation: uiBannerDrop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#roam-hud .banner-crisis:not(.hidden),
+#roam-hud .banner-bomb:not(.hidden) {
+  animation: uiBannerDrop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both, uiUrgentPulse 1.8s ease-in-out 0.24s infinite;
+}
+
+#roam-hud .hud-detail-drawer:not(.hidden) {
+  transform-origin: top left;
+  animation: uiDrawerDrop 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#roam-hud .whisper-popover:not(.hidden) {
+  transform-origin: bottom center;
+  animation: uiPopoverPop 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#roam-hud .roam-chat-item {
+  animation: uiBubbleSlide 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.app-toast {
+  animation: uiToastPop 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#roam-hud .skill-orb {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
+}
+
+#roam-hud .skill-orb.ready {
+  animation: uiOrbReadyGlow 2.4s ease-in-out infinite;
+}
+
+#roam-hud .bar-fill {
+  position: relative;
+  overflow: hidden;
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#roam-hud .bar-fill.is-gaining::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: uiBarShimmer 0.65s ease-out both;
+  pointer-events: none;
+}
+
+#roam-hud .room-tag.is-room-pop {
+  animation: uiRoomPop 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 4. Round-table speeches, active speaker ring, vote stamp & replay drawer */
+#meeting-screen .speech-bubble {
+  animation: uiBubbleSlide 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#meeting-screen .table-seat {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+#meeting-screen .table-seat.speaking {
+  animation: uiSpeakingRing 1.9s ease-in-out infinite;
+}
+
+#meeting-screen .seat-corner-badge.is-voted {
+  animation: uiVoteStampPop 0.24s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+#coach-replay-drawer:not(.hidden) {
+  transform-origin: top center;
+  animation: uiDrawerDrop 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#summary-screen .fact-box {
+  animation: uiTabPaneIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #portal-screen:not(.hidden),
+  #lobby-screen:not(.hidden),
+  #meeting-screen:not(.hidden),
+  #summary-screen:not(.hidden),
+  #elim-choice-modal:not(.hidden),
+  #portal-screen:not(.hidden) .portal-shell,
+  #lobby-screen:not(.hidden) .mobile-lobby,
+  #meeting-screen:not(.hidden) .meeting-card,
+  #summary-screen:not(.hidden) .summary-card,
+  #elim-choice-modal:not(.hidden) .elim-choice-card,
+  #lobby-screen .tab-pane.active,
+  #roam-hud .hud-banner:not(.hidden),
+  #roam-hud .hud-detail-drawer:not(.hidden),
+  #roam-hud .whisper-popover:not(.hidden),
+  #roam-hud .roam-chat-item,
+  #roam-hud .skill-orb.ready,
+  #roam-hud .bar-fill.is-gaining::after,
+  #roam-hud .room-tag.is-room-pop,
+  .app-toast,
+  #meeting-screen .speech-bubble,
+  #meeting-screen .table-seat.speaking,
+  #meeting-screen .seat-corner-badge.is-voted,
+  #coach-replay-drawer:not(.hidden),
+  #summary-screen .fact-box {
+    animation: none !important;
+  }
 }

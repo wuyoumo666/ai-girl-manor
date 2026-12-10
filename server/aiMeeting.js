@@ -53,7 +53,7 @@ export function buildPublicRoleRules(engine, mode = 'speech') {
       rules.push('- 变形鸭：若有人撞见两个同号/假冒分身或目标有强互保，防变形鸭顶包别盲投被冒充者；亲眼见当面变身/现原形必投真凶。');
     }
     if (hasPeli) {
-      rules.push('- 鹈鹕：无尸吞人开会消化；若有人刀死鹈鹕救出肚中人，蹦出者不是混刀，真警长见非自己带刀杀鹈鹕必投该带刀坏鸭；亲眼见吞人必投鹈鹕。');
+      rules.push('- 鹈鹕：无尸吞人，开会瞬间腹中人立刻消化阵亡（投票出鹈鹕救不回死者，但可防独赢）；鹈鹕被刀死瞬间肚中人会立刻活蹦脱困并可直接报鹈鹕尸（完全正常，勿疑脱困者且非混刀），真警长见非自己带刀杀鹈鹕必投该带刀坏鸭；亲眼见吞人必投鹈鹕。');
     }
     if (hasBomb) {
       rules.push('- 炸弹王：定时炸弹会击鼓传花，不冤枉被动传弹好人。');
@@ -86,7 +86,7 @@ export function buildPublicRoleRules(engine, mode = 'speech') {
     rules.push('- 变形鸭：记样貌后可变形嫁祸。若目标有强证人或有人撞见“两个X号/假冒自己”，先考虑顶包别盲投；亲眼见当面变身/现原形100%铁狼必出。若见已阵亡死人钻密道/动手，属变形鸭顶脸，勿喊出死人。');
   }
   if (hasPeli) {
-    rules.push('- 鹈鹕：中立独赢，整只吞人不留尸，开会消化。无尸失踪要盘查落单者与拍铃人；亲眼见吞人优先全票出。若鹈鹕被刀死放出肚中人，绝不是人群混刀，刀手确定带刀需核实真假警长。');
+    rules.push('- 鹈鹕：中立独赢，整只吞人不留尸，开会瞬间腹中人立刻消化阵亡（投票出鹈鹕救不回死者，但可防其独赢）。无尸失踪要盘查落单者与拍铃人；亲眼见吞人优先全票出。鹈鹕被刀死瞬间肚中人会立刻存活脱困且可直接当场报鹈鹕尸（完全正常，绝非混刀也勿质疑“被吞怎能报尸”），刀手确定带刀需核实真假警长。');
   }
   if (hasBomb) {
     rules.push('- 炸弹王：埋弹1.8秒后响并可击鼓传花，传弹者未必是凶手，重点问最初响弹者之前贴近过谁。');
@@ -261,6 +261,7 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
   const m = engine.meeting;
   const hasMorph = isRoleEnabledInRoom(engine, 'morphling');
   const hasPeli = isRoleEnabledInRoom(engine, 'pelican');
+  const hasPro = isRoleEnabledInRoom(engine, 'professional');
   const hasDet = isRoleEnabledInRoom(engine, 'detective');
   const hasSheriff = isRoleEnabledInRoom(engine, 'sheriff');
   const hasDodo = isRoleEnabledInRoom(engine, 'dodo');
@@ -363,6 +364,11 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
     if (p.diedRound === (m.round || 1)) return `${p.name}(本轮已阵亡)`;
     return `${p.name}(已出局)`;
   });
+  // Objective UI-visible fact only: seats that turned dead this round without being the reported body
+  // (could be an undiscovered corpse, a Professional hidden body, OR Pelican digestion — never leak the cause!).
+  const unreportedRoundDead = deadPlayers
+    .filter((p) => p.diedRound === (m.round || 1) && p.name !== m.victimName)
+    .map((p) => p.name);
   const endgameCount = aliveOthers.length + 1;
   const isGoodPlayer = ROLES[player.role].faction === 'goose';
   const queue = m.speakerQueue || [];
@@ -638,16 +644,22 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
         ? `${m.reporterName}在${m.location}发现${m.victimName}遇害并报尸报警${
             m.deathCause === 'bomb'
               ? '（死因：定时炸弹爆炸，炸弹会击鼓传花传递）'
-              : m.deathCause === 'professional'
-                ? '（注意：此尸体对好人隐身，好人踩到时会自动触发报警，报尸者未必是凶手）'
-                : ''
+              : ''
           }`
         : `${m.reporterName}拍紧急会议铃`
     }${
-      m.digestedNames?.length
-        ? `（⚠️开会瞬间鹈鹕腹中的 ${m.digestedNames.join('、')} 已消化阵亡，现在投出鹈鹕救不回死者，但可防其继续吞人独赢）`
+      unreportedRoundDead.length
+        ? `（本轮另有 ${unreportedRoundDead.join('、')} 未被报尸但头像变灰阵亡，可能另有未发现尸体${
+            hasPro ? '/隐身尸' : ''
+          }${hasPeli ? '或被鹈鹕吞食' : ''}，请自行推理）`
         : ''
     }`,
+    m.reason === 'body' &&
+    m.deathCause === 'professional' &&
+    m.reporterId === player.id &&
+    ROLES[player.role].faction === 'goose'
+      ? `⚠️【你的亲历】你经过${m.location}时并未看见地上有尸体却突然自动触发报警——你踩到了专业杀手留下的隐身尸（可自己如实说明，其余人看不到需自行辨别）。`
+      : '',
     !isVoteMode && m.canadianTrigger && m.reporterId === player.id
       ? `🚨【加拿大1秒自爆急救辩解指南】你刚${
           m.deathCause === 'swallow' ? '吞掉' : m.deathCause === 'bomb' ? '炸死' : '刀中'

@@ -431,7 +431,8 @@ function parseChoiceReply(raw, options) {
   const idx = numMatch ? Number(numMatch[0]) - 1 : 0;
   const chosen = options[idx] || options[0];
   const reason = (parts.slice(1).join(' ') || '')
-    .replace(/^[0-9.\s]+/, '')
+    .trim()
+    .replace(/^(?!\d+号)[0-9.\s]+/, '')
     .trim()
     .slice(0, 26);
   return { chosen, chosenIndex: options.indexOf(chosen) + 1, reason };

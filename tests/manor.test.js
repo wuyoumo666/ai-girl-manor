@@ -6320,19 +6320,34 @@ test('Two Ducks meeting alone trigger secret Duck Huddle with plan/action sync w
   assert.ok(duck2Ctx.includes('路上刚私下密谋过'), 'Round-Table prompt must feed secret duckPlan into team coordination');
 });
 
-test('Same-line 心声/发言 parsing never leaks speech into thought and Pelican digestion note clarifies victim is already dead', async t => {
+test('Same-line 心声/发言 parsing never leaks speech into thought, and meeting context hides Pelican digestion & Professional corpse causes from bystanders', async t => {
   const { game } = openCoachMeeting();
-  const [p1, p2, peli] = game.players;
+  const [p1, p2, peli, rep] = game.players;
   p1.role = 'goose';
   p2.role = 'goose';
   peli.role = 'pelican';
+  rep.role = 'goose';
   game.meeting.digestedNames = [p2.name];
   p2.alive = false;
   p2.diedRound = game.meeting.round;
+  game.meeting.reason = 'body';
+  game.meeting.reporterId = rep.id;
+  game.meeting.reporterName = rep.name;
+  game.meeting.victimName = '6号';
+  game.meeting.deathCause = 'professional';
+
+  const sys = buildSpeechSystemPrompt(p1, game);
+  assert.ok(sys.includes('救不回死者'), 'Public Pelican role rules explain meeting digestion cannot be rescued');
 
   const aliveOthers = game.players.filter((p) => p.alive && p.id !== p1.id).map((p) => p.name);
-  const ctx = buildCompactContext(p1, game, aliveOthers, null, 'speech');
-  assert.ok(ctx.includes('已消化阵亡') && ctx.includes('救不回死者'), 'Meeting context must clarify digested victims cannot be rescued');
+  const bystanderCtx = buildCompactContext(p1, game, aliveOthers, null, 'speech');
+  assert.equal(bystanderCtx.includes('鹈鹕腹中的'), false, 'System must NOT leak Pelican digestion cause to players');
+  assert.equal(bystanderCtx.includes('此尸体对好人隐身'), false, 'System must NOT broadcast Professional hidden-corpse proof to bystanders');
+  assert.ok(bystanderCtx.includes(`${p2.name}`) && bystanderCtx.includes('未被报尸'), 'Bystander only sees objective unreported death fact');
+
+  const repOthers = game.players.filter((p) => p.alive && p.id !== rep.id).map((p) => p.name);
+  const reporterCtx = buildCompactContext(rep, game, repOthers, null, 'speech');
+  assert.ok(reporterCtx.includes('踩到了专业杀手留下的隐身尸'), 'Only the Good reporter who stepped on the invisible corpse gets the first-hand auto-report experience');
 
   // Same-line 心声 + 发言 must parse cleanly without fallback or thought contamination
   p1.llmConfig = { enabled: true, apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture' };
@@ -6580,6 +6595,66 @@ test('Detective/Sheriff prompts stay distinct, quoting another Detective does no
   const replay = game.getCoachReplayFor(det.id);
   const bodyTagCount = replay.filter((fr) => String(fr.highlight || '').includes(`发现${p4.name}倒地`)).length;
   assert.equal(bodyTagCount, 1, 'Same corpse should only produce one discovery highlight tag per round');
+});
+
+test('Lie detector catches claiming to meet a prior-round dead seat, and co-travel split requires different rooms', () => {
+  const { game } = openCoachMeeting();
+  const [p1, p2, p3, p4] = game.players;
+  p4.alive = false;
+  p4.diedRound = 1;
+  game.roundNumber = 2;
+  game.meeting.round = 2;
+  game.meeting.transcript = [
+    { speakerId: p2.id, speakerName: p2.name, text: `我离开图书馆去的厨房，在厨房还撞见${p4.name}打了照面。` },
+    { speakerId: p3.id, speakerName: p3.name, text: `我上轮在厨房见过${p4.name}，本轮一直在书房。` }
+  ];
+  const flags = detectTranscriptContradictions(p1, game, Date.now());
+  assert.ok(
+    flags.some((f) => f.targetName === p2.name && f.text.includes(p4.name) && f.text.includes('第1轮')),
+    'Claiming to meet a prior-round dead seat this round must be flagged as a contradiction'
+  );
+  assert.equal(
+    flags.some((f) => f.targetName === p3.name && f.text.includes(p4.name)),
+    false,
+    'Explicitly referencing a prior-round sighting ("上轮见过") must not be false-flagged'
+  );
+
+  // Co-travel split must only trigger when players actually move into DIFFERENT rooms
+  game.actionFrames = [
+    {
+      round: 1,
+      sec: 10,
+      time: '00:10',
+      players: [
+        { name: p1.name, alive: true, swallowedBy: null, roomName: '肖像画廊', x: 100, y: 100 },
+        { name: p2.name, alive: true, swallowedBy: null, roomName: '肖像画廊', x: 150, y: 100 }
+      ]
+    },
+    {
+      round: 1,
+      sec: 14,
+      time: '00:14',
+      players: [
+        { name: p1.name, alive: true, swallowedBy: null, roomName: '肖像画廊', x: 100, y: 100 },
+        { name: p2.name, alive: true, swallowedBy: null, roomName: '肖像画廊', x: 520, y: 100 }
+      ]
+    },
+    {
+      round: 1,
+      sec: 18,
+      time: '00:18',
+      players: [
+        { name: p1.name, alive: true, swallowedBy: null, roomName: '肖像画廊', x: 100, y: 100 },
+        { name: p2.name, alive: true, swallowedBy: null, roomName: '红毯宴会厅', x: 600, y: 100 }
+      ]
+    }
+  ];
+  const facts = game.buildFactCheckData();
+  const key = [p1.name, p2.name].sort().join('|');
+  const pair = facts.pairCoTravel[1]?.[key];
+  assert.ok(pair?.split, 'Cross-room separation should record split');
+  assert.equal(pair.split.sec, 18, 'Same-room distance drift at 00:14 must not record a bogus same-room split');
+  assert.notEqual(pair.split.roomA, pair.split.roomB, 'Recorded split must show two distinct rooms');
 });
 
 

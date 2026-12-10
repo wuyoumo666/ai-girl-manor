@@ -406,13 +406,15 @@ export class ManorGameEngine {
               }
               rec._wasTogether = true;
             } else if (rec._wasTogether) {
-              rec.split = {
-                sec: f.sec,
-                time: f.time,
-                roomA: a.roomName,
-                roomB: b.roomName
-              };
-              rec._wasTogether = false;
+              if (a.roomName !== b.roomName) {
+                rec.split = {
+                  sec: f.sec,
+                  time: f.time,
+                  roomA: a.roomName,
+                  roomB: b.roomName
+                };
+                rec._wasTogether = false;
+              }
             }
           }
         }

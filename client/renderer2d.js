@@ -1514,13 +1514,21 @@ export class ManorRenderer2D {
   drawRings(ctx, now) {
     this.rings = this.rings.filter((rg) => now - rg.born < rg.life);
     for (const rg of this.rings) {
-      const t = (now - rg.born) / rg.life;
-      if (t < 0) continue;
-      const r = rg.r0 + (rg.r1 - rg.r0) * t;
+      const rawT = (now - rg.born) / rg.life;
+      if (rawT < 0) continue;
+      const ease = 1 - Math.pow(1 - rawT, 3);
+      const r = rg.r0 + (rg.r1 - rg.r0) * ease;
+      const alpha = Math.max(0, (1 - rawT) * (1 - rawT * 0.25));
       ctx.save();
-      ctx.globalAlpha = Math.max(0, 1 - t);
+      ctx.globalCompositeOperation = 'lighter';
       ctx.strokeStyle = rg.color;
-      ctx.lineWidth = 4 * (1 - t * 0.6);
+      ctx.globalAlpha = alpha * 0.32;
+      ctx.lineWidth = Math.max(2, 10 * (1 - ease * 0.65));
+      ctx.beginPath();
+      ctx.arc(rg.x, rg.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.lineWidth = Math.max(1, 2.4 * (1 - ease * 0.5));
       ctx.beginPath();
       ctx.arc(rg.x, rg.y, r, 0, Math.PI * 2);
       ctx.stroke();
@@ -1532,28 +1540,31 @@ export class ManorRenderer2D {
     this.particles = this.particles.filter((pt) => now - pt.born < pt.life);
     for (const pt of this.particles) {
       const t = (now - pt.born) / 1000;
-      const a = 1 - (now - pt.born) / pt.life;
-      const gravity = pt.kind === 'spark' ? 30 : 140;
-      const px = pt.x + pt.vx * t * (1 - t * 0.4);
+      const lifeRatio = Math.min(1, (now - pt.born) / pt.life);
+      const a = Math.max(0, 1 - lifeRatio * lifeRatio);
+      const gravity = pt.kind === 'spark' ? 30 : 120;
+      const px = pt.x + pt.vx * t * (1 - t * 0.35);
       const py = pt.y + pt.vy * t + gravity * t * t;
       ctx.save();
-      ctx.globalAlpha = Math.max(0, a);
+      ctx.globalAlpha = a;
       if (pt.kind === 'spark') {
         this.drawSparkStreak(ctx, pt, px, py);
-      } else {
+      } else if (pt.kind === 'star') {
         ctx.translate(px, py);
         ctx.rotate(pt.rot + pt.vrot * t);
-        if (pt.kind === 'star') {
-          this.drawStarShard(ctx, pt.size, pt.color);
-        } else {
-          ctx.fillStyle = pt.color;
-          ctx.strokeStyle = '#1c1614';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, pt.size, pt.size * 0.45, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        }
+        this.drawStarShard(ctx, pt.size * (1 - lifeRatio * 0.25), pt.color);
+      } else {
+        // Soft glowing ember/wisp orb instead of harsh black-stroked ovals
+        const r = Math.max(1.5, pt.size * (0.85 - lifeRatio * 0.45));
+        ctx.globalCompositeOperation = 'lighter';
+        const g = ctx.createRadialGradient(px, py, 0, px, py, r * 1.9);
+        g.addColorStop(0, pt.color);
+        g.addColorStop(0.55, pt.color);
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(px, py, r * 1.9, 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.restore();
     }
@@ -1766,28 +1777,76 @@ export class ManorRenderer2D {
   }
 
   drawInteractiveBeacons(ctx, state, myTaskIds, now, godView) {
-    const pulse = 0.45 + Math.sin(now * 0.006) * 0.3;
+    const breath = 0.5 + 0.5 * Math.sin(now * 0.0038);
 
+    // 1. Task stations: soft candle-gold ground light pool + gentle expanding ripple (no harsh wireframe circles)
     for (const t of TASKS) {
       const isMine = myTaskIds.has(t.id);
       if (!isMine && !godView) continue;
       ctx.save();
-      ctx.strokeStyle = isMine ? `rgba(232, 201, 140, ${pulse + 0.15})` : 'rgba(148, 163, 184, 0.28)';
-      ctx.lineWidth = isMine ? 2.6 : 1.6;
-      ctx.beginPath();
-      ctx.arc(t.x, t.y, isMine ? 34 + Math.sin(now * 0.006) * 2.5 : 22, 0, Math.PI * 2);
-      ctx.stroke();
-      if (isMine) this.drawTaskLabel(ctx, t);
+      if (isMine) {
+        const pool = ctx.createRadialGradient(t.x, t.y + 4, 4, t.x, t.y + 4, 42);
+        pool.addColorStop(0, `rgba(246, 218, 152, ${0.14 + breath * 0.1})`);
+        pool.addColorStop(0.62, `rgba(232, 201, 140, ${0.05 + breath * 0.04})`);
+        pool.addColorStop(1, 'rgba(232, 201, 140, 0)');
+        ctx.fillStyle = pool;
+        ctx.beginPath();
+        ctx.ellipse(t.x, t.y + 6, 42, 24, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        const wave = ((now * 0.00055 + t.x * 0.003) % 1);
+        const rX = 20 + wave * 24;
+        const rY = 11 + wave * 13;
+        ctx.strokeStyle = `rgba(246, 224, 168, ${(1 - wave) * 0.46})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(t.x, t.y + 6, rX, rY, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Subtle warm dust motes drifting up
+        for (let i = 0; i < 2; i++) {
+          const mt = (now * 0.00042 + i * 0.5 + t.y * 0.002) % 1;
+          const mx = t.x + Math.sin(mt * 5 + i * 3) * 14;
+          const my = t.y + 8 - mt * 34;
+          ctx.fillStyle = `rgba(254, 240, 178, ${Math.sin(mt * Math.PI) * 0.58})`;
+          ctx.beginPath();
+          ctx.arc(mx, my, 1.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        this.drawTaskLabel(ctx, t);
+      } else {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(t.x, t.y + 4, 22, 13, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
-    // Security Desk subtle emerald beacon
+    // 2. Security Desk: subtle CRT emerald floor reflection + neat plaque (no raw green wireframe circle)
     ctx.save();
-    ctx.strokeStyle = `rgba(52, 211, 153, ${0.32 + Math.sin(now * 0.005) * 0.2})`;
-    ctx.lineWidth = 2.2;
+    const secGlow = ctx.createRadialGradient(
+      SECURITY_DESK.x,
+      SECURITY_DESK.y + 10,
+      8,
+      SECURITY_DESK.x,
+      SECURITY_DESK.y + 10,
+      58
+    );
+    secGlow.addColorStop(0, `rgba(52, 211, 153, ${0.14 + breath * 0.08})`);
+    secGlow.addColorStop(0.65, `rgba(52, 211, 153, ${0.04 + breath * 0.03})`);
+    secGlow.addColorStop(1, 'rgba(52, 211, 153, 0)');
+    ctx.fillStyle = secGlow;
     ctx.beginPath();
-    ctx.arc(SECURITY_DESK.x, SECURITY_DESK.y, 50, 0, Math.PI * 2);
+    ctx.ellipse(SECURITY_DESK.x, SECURITY_DESK.y + 10, 58, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(110, 231, 183, ${0.22 + breath * 0.16})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(SECURITY_DESK.x, SECURITY_DESK.y + 10, 44, 25, 0, 0, Math.PI * 2);
     ctx.stroke();
+
     ctx.fillStyle = 'rgba(16, 13, 24, 0.9)';
     ctx.strokeStyle = 'rgba(52, 211, 153, 0.36)';
     ctx.lineWidth = 1;
@@ -1802,9 +1861,21 @@ export class ManorRenderer2D {
     ctx.fillText('庄园监控台', SECURITY_DESK.x, SECURITY_DESK.y + 56.5);
     ctx.restore();
 
-    // 3 CCTV Camera lenses with pulsing crimson LED whenever anyone is watching!
+    // 3. CCTV Camera lenses with sweeping amber/crimson lens cone + smooth breathing REC indicator
     for (const cam of CCTV_CAMERAS) {
       ctx.save();
+      if (state.camerasActive) {
+        const sweep = Math.sin(now * 0.0018 + cam.x * 0.01) * 0.42 + Math.PI * 0.5;
+        const cone = ctx.createRadialGradient(cam.x, cam.y - 34, 4, cam.x, cam.y - 34, 62);
+        cone.addColorStop(0, 'rgba(244, 63, 94, 0.28)');
+        cone.addColorStop(1, 'rgba(244, 63, 94, 0)');
+        ctx.fillStyle = cone;
+        ctx.beginPath();
+        ctx.moveTo(cam.x, cam.y - 34);
+        ctx.arc(cam.x, cam.y - 34, 62, sweep - 0.36, sweep + 0.36);
+        ctx.closePath();
+        ctx.fill();
+      }
       ctx.fillStyle = '#191624';
       ctx.strokeStyle = 'rgba(232, 201, 140, 0.5)';
       ctx.lineWidth = 1.6;
@@ -1812,36 +1883,70 @@ export class ManorRenderer2D {
       ctx.arc(cam.x, cam.y - 34, 10, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      const ledOn = state.camerasActive && Math.floor(now / 420) % 2 === 0;
-      ctx.fillStyle = ledOn ? '#f43f5e' : '#334155';
+      const ledAlpha = state.camerasActive ? 0.55 + 0.45 * Math.sin(now * 0.009) : 0.25;
+      ctx.fillStyle = state.camerasActive ? `rgba(244, 63, 94, ${ledAlpha})` : '#334155';
       ctx.beginPath();
-      ctx.arc(cam.x + 4.5, cam.y - 37.5, 3.5, 0, Math.PI * 2);
+      ctx.arc(cam.x + 4.5, cam.y - 37.5, 3.2, 0, Math.PI * 2);
       ctx.fill();
-      if (state.camerasActive) {
-        ctx.strokeStyle = 'rgba(244, 63, 94, 0.45)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(cam.x, cam.y - 34, 15 + Math.sin(now * 0.01) * 3, 0, Math.PI * 2);
-        ctx.stroke();
-      }
       ctx.restore();
     }
 
+    // 4. Fire Crisis Valves: warm flickering fire-light pool + rising embers + smooth heat wave
     if (state.fireCrisis?.valves?.length) {
-      const fp = 0.52 + Math.abs(Math.sin(now * 0.011)) * 0.44;
       for (const v of state.fireCrisis.valves) {
         ctx.save();
-        ctx.strokeStyle = v.fixed ? 'rgba(52, 211, 153, 0.72)' : `rgba(249, 115, 22, ${fp})`;
-        ctx.lineWidth = v.fixed ? 3 : 4.5;
-        ctx.beginPath();
-        ctx.arc(v.x, v.y, v.fixed ? 34 : 46 + Math.sin(now * 0.012) * 5, 0, Math.PI * 2);
-        ctx.stroke();
-        if (!v.fixed && v.progressPct > 0) {
-          ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 4;
+        if (v.fixed) {
+          const okGlow = ctx.createRadialGradient(v.x, v.y + 4, 4, v.x, v.y + 4, 38);
+          okGlow.addColorStop(0, 'rgba(52, 211, 153, 0.24)');
+          okGlow.addColorStop(1, 'rgba(52, 211, 153, 0)');
+          ctx.fillStyle = okGlow;
           ctx.beginPath();
-          ctx.arc(v.x, v.y, 38, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * v.progressPct);
+          ctx.ellipse(v.x, v.y + 4, 38, 22, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          const flicker = 0.78 + 0.22 * Math.sin(now * 0.014 + v.x);
+          const fireGlow = ctx.createRadialGradient(v.x, v.y + 4, 6, v.x, v.y + 4, 62 * flicker);
+          fireGlow.addColorStop(0, 'rgba(254, 215, 170, 0.34)');
+          fireGlow.addColorStop(0.45, 'rgba(249, 115, 22, 0.26)');
+          fireGlow.addColorStop(1, 'rgba(220, 38, 38, 0)');
+          ctx.fillStyle = fireGlow;
+          ctx.beginPath();
+          ctx.ellipse(v.x, v.y + 6, 62, 36, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          const wave = (now * 0.0011 + v.x * 0.002) % 1;
+          ctx.strokeStyle = `rgba(251, 146, 60, ${(1 - wave) * 0.62})`;
+          ctx.lineWidth = 2 * (1 - wave * 0.5);
+          ctx.beginPath();
+          ctx.ellipse(v.x, v.y + 6, 22 + wave * 34, 13 + wave * 20, 0, 0, Math.PI * 2);
           ctx.stroke();
+
+          // Rising glowing embers
+          for (let i = 0; i < 4; i++) {
+            const et = (now * 0.00095 + i * 0.25 + v.y * 0.001) % 1;
+            const ex = v.x + Math.sin(et * 7 + i * 2.1) * 18;
+            const ey = v.y + 10 - et * 48;
+            ctx.fillStyle = i % 2 === 0
+              ? `rgba(254, 240, 138, ${Math.sin(et * Math.PI) * 0.85})`
+              : `rgba(251, 146, 60, ${Math.sin(et * Math.PI) * 0.8})`;
+            ctx.beginPath();
+            ctx.arc(ex, ey, 2.2 * (1 - et * 0.45), 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          if (v.progressPct > 0) {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(v.x, v.y, 34, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = '#fde047';
+            ctx.lineWidth = 3.2;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.arc(v.x, v.y, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * v.progressPct);
+            ctx.stroke();
+          }
         }
         const tag = v.fixed ? `✓ ${v.label}已关` : `🔥 ${v.label}`;
         ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
@@ -1861,24 +1966,51 @@ export class ManorRenderer2D {
       }
     }
 
+    // 5. Lights-out power panel: pulsing crimson emergency light pool + subtle electrical spark jitter
     if (state.lightsOut) {
-      const lp = 0.48 + Math.abs(Math.sin(now * 0.01)) * 0.48;
+      const wave = (now * 0.0012) % 1;
       ctx.save();
-      ctx.strokeStyle = `rgba(244, 63, 94, ${lp})`;
-      ctx.lineWidth = 4.5;
+      const pg = ctx.createRadialGradient(POWER_BOX.x, POWER_BOX.y + 4, 6, POWER_BOX.x, POWER_BOX.y + 4, 62);
+      pg.addColorStop(0, `rgba(244, 63, 94, ${0.26 + breath * 0.16})`);
+      pg.addColorStop(1, 'rgba(244, 63, 94, 0)');
+      ctx.fillStyle = pg;
       ctx.beginPath();
-      ctx.arc(POWER_BOX.x, POWER_BOX.y, 50, 0, Math.PI * 2);
+      ctx.ellipse(POWER_BOX.x, POWER_BOX.y + 6, 62, 38, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(251, 113, 133, ${(1 - wave) * 0.65})`;
+      ctx.lineWidth = 2 * (1 - wave * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(POWER_BOX.x, POWER_BOX.y + 6, 24 + wave * 34, 15 + wave * 20, 0, 0, Math.PI * 2);
       ctx.stroke();
+      // Occasional subtle electric arc flickers near panel
+      if (Math.sin(now * 0.031) > 0.72) {
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(POWER_BOX.x - 14, POWER_BOX.y - 6);
+        ctx.lineTo(POWER_BOX.x - 4, POWER_BOX.y - 12);
+        ctx.lineTo(POWER_BOX.x + 5, POWER_BOX.y - 4);
+        ctx.lineTo(POWER_BOX.x + 15, POWER_BOX.y - 11);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
+    // 6. Vents (only visible to vent-capable Ducks or godView): subtle crimson under-grate glow
     if (state.me?.canVent || godView) {
       for (const v of VENTS) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(244, 63, 94, 0.62)';
-        ctx.lineWidth = 2.2;
+        const vg = ctx.createRadialGradient(v.x, v.y, 4, v.x, v.y, 34);
+        vg.addColorStop(0, `rgba(244, 63, 94, ${0.18 + breath * 0.1})`);
+        vg.addColorStop(1, 'rgba(244, 63, 94, 0)');
+        ctx.fillStyle = vg;
         ctx.beginPath();
-        ctx.arc(v.x, v.y, 34, 0, Math.PI * 2);
+        ctx.ellipse(v.x, v.y, 34, 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(251, 113, 133, ${0.28 + breath * 0.2})`;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.ellipse(v.x, v.y, 26, 17, 0, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
@@ -1982,14 +2114,22 @@ export class ManorRenderer2D {
 
     if (isBirdwatcher) {
       const xr = (lightsOut ? BIRDWATCHER_LIGHTS_XRAY_RADIUS : BIRDWATCHER_XRAY_RADIUS) * zoom;
+      const nowMs = performance.now();
+      const rimBreath = 0.16 + 0.08 * Math.sin(nowMs * 0.0025);
       this.ctx.save();
-      this.ctx.strokeStyle = 'rgba(34, 211, 238, 0.36)';
-      this.ctx.lineWidth = 1.8;
-      this.ctx.setLineDash([7, 6]);
+      const rim = this.ctx.createRadialGradient(sx, sy, Math.max(4, xr - 24), sx, sy, xr + 6);
+      rim.addColorStop(0, 'rgba(56, 189, 248, 0)');
+      rim.addColorStop(0.75, `rgba(56, 189, 248, ${rimBreath})`);
+      rim.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      this.ctx.fillStyle = rim;
+      this.ctx.beginPath();
+      this.ctx.arc(sx, sy, xr + 6, 0, Math.PI * 2);
+      this.ctx.fill();
+      this.ctx.strokeStyle = `rgba(125, 211, 252, ${rimBreath + 0.12})`;
+      this.ctx.lineWidth = 1.1;
       this.ctx.beginPath();
       this.ctx.arc(sx, sy, xr, 0, Math.PI * 2);
       this.ctx.stroke();
-      this.ctx.setLineDash([]);
       this.ctx.restore();
     }
 
@@ -2051,14 +2191,30 @@ export class ManorRenderer2D {
       ctx.globalAlpha = 0.56;
     }
 
-    const pulse = 0.45 + Math.sin(now * 0.007) * 0.3;
-    ctx.strokeStyle = body.hiddenFromGood ? `rgba(190, 18, 60, ${pulse})` : `rgba(239, 68, 68, ${pulse})`;
-    ctx.lineWidth = 2.6;
-    if (body.hiddenFromGood) ctx.setLineDash([6, 4]);
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.0045);
+    const pool = ctx.createRadialGradient(0, 10, 6, 0, 10, 60);
+    if (body.hiddenFromGood) {
+      pool.addColorStop(0, `rgba(190, 18, 60, ${0.22 + pulse * 0.1})`);
+      pool.addColorStop(0.65, 'rgba(136, 19, 55, 0.08)');
+      pool.addColorStop(1, 'rgba(136, 19, 55, 0)');
+    } else {
+      pool.addColorStop(0, `rgba(225, 29, 72, ${0.24 + pulse * 0.12})`);
+      pool.addColorStop(0.62, 'rgba(185, 28, 46, 0.09)');
+      pool.addColorStop(1, 'rgba(185, 28, 46, 0)');
+    }
+    ctx.fillStyle = pool;
     ctx.beginPath();
-    ctx.ellipse(0, 8, 58, 26, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 10, 60, 28, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = body.hiddenFromGood
+      ? `rgba(244, 114, 182, ${0.24 + pulse * 0.18})`
+      : `rgba(251, 113, 133, ${0.26 + pulse * 0.2})`;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.ellipse(0, 10, 50, 22, 0, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.setLineDash([]);
+
     ctx.fillStyle = 'rgba(0,0,0,0.4)';
     ctx.beginPath();
     ctx.ellipse(0, 14, 46, 11, 0, 0, Math.PI * 2);
@@ -2077,7 +2233,7 @@ export class ManorRenderer2D {
       ctx.ellipse(0, 4, 30, 12, 0, 0, Math.PI * 2);
       ctx.fill();
     }
-    this.drawGhostWisp(ctx, -16, -30 + Math.sin(now * 0.004) * 4, now);
+    this.drawGhostWisp(ctx, -14, -22, now);
 
     ctx.translate(0, -44);
     ctx.scale(this.labelScale, this.labelScale);
@@ -2099,28 +2255,24 @@ export class ManorRenderer2D {
   }
 
   drawGhostWisp(ctx, x, y, now) {
-    const wave = Math.sin(now * 0.012) * 2;
+    // Elegant ethereal soul-wisp embers instead of a cartoonish dot-eyed ghost
     ctx.save();
-    ctx.translate(x, y);
-    ctx.globalAlpha = 0.6 + Math.sin(now * 0.005) * 0.15;
-    ctx.fillStyle = '#e0f2fe';
-    ctx.shadowColor = '#7dd3fc';
-    ctx.shadowBlur = 10;
-    ctx.beginPath();
-    ctx.arc(0, 0, 9, Math.PI, 0);
-    ctx.lineTo(9, 10);
-    ctx.quadraticCurveTo(6, 7 + wave, 3, 10);
-    ctx.quadraticCurveTo(0, 7 - wave, -3, 10);
-    ctx.quadraticCurveTo(-6, 7 + wave, -9, 10);
-    ctx.closePath();
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = '#1e293b';
-    ctx.beginPath();
-    ctx.arc(-3, -1, 1.6, 0, Math.PI * 2);
-    ctx.moveTo(4.6, -1);
-    ctx.arc(3, -1, 1.6, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 3; i++) {
+      const t = (now * 0.00048 + i * 0.33) % 1;
+      const wx = x + Math.sin(t * 5.2 + i * 2.4) * (7 + i * 2);
+      const wy = y + 8 - t * 28;
+      const a = Math.sin(t * Math.PI) * (i === 0 ? 0.65 : 0.45);
+      const r = (i === 0 ? 7.5 : 4.5) * (1 - t * 0.35);
+      const g = ctx.createRadialGradient(wx, wy, 0, wx, wy, r);
+      g.addColorStop(0, `rgba(224, 242, 254, ${a})`);
+      g.addColorStop(0.45, `rgba(125, 211, 252, ${a * 0.55})`);
+      g.addColorStop(1, 'rgba(125, 211, 252, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(wx, wy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -2130,7 +2282,8 @@ export class ManorRenderer2D {
     if (!p.alive) ctx.globalAlpha = 0.45;
 
     const dt = this._frameDt || 0.016;
-    const moving = p.speed > 16 && !p.doingTask;
+    const snapFresh = !this.lastSnapAt || now - this.lastSnapAt <= 400;
+    const moving = snapFresh && p.speed > 16 && !p.doingTask;
     let anim = this.animState.get(p.id);
     if (!anim) {
       anim = {
@@ -2188,13 +2341,18 @@ export class ManorRenderer2D {
     ctx.stroke();
     ctx.globalAlpha = baseAlpha;
 
-    // Subtle speaking voice ring
+    // Subtle expanding voice ripples at feet when talking
     if (p.talking) {
-      ctx.strokeStyle = '#4ade80';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.ellipse(0, 26, 40 + Math.sin(now * 0.02) * 3, 15, 0, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.save();
+      for (let i = 0; i < 2; i++) {
+        const vt = (now * 0.0011 + i * 0.5) % 1;
+        ctx.strokeStyle = `rgba(110, 231, 183, ${(1 - vt) * 0.55})`;
+        ctx.lineWidth = 1.6 * (1 - vt * 0.4);
+        ctx.beginPath();
+        ctx.ellipse(0, 26, 28 + vt * 22, 10 + vt * 8, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Animated alternating stepping shadows under hem so walking reads as real footsteps, not flat sliding
@@ -2213,7 +2371,7 @@ export class ManorRenderer2D {
     const idleBreath = Math.sin(now * 0.0032 + anim.phase * 0.25) * 0.015 * (1 - w);
     const idleSway = Math.sin(now * 0.0021 + x * 0.01) * 0.012 * (1 - w);
     const chatNod = p.bubbleText ? Math.sin(now * 0.014) * 0.02 : 0;
-    const taskSway = p.doingTask ? Math.sin(now * 0.008) * 0.032 : 0;
+    const taskSway = p.doingTask ? Math.sin(now * 0.0045) * 0.014 : 0;
     const tilt = s * 0.048 * w + idleSway + chatNod + taskSway;
     const stepLift = Math.abs(c) * 2.6 * w + Math.max(0, idleBreath * 55);
     const strideShiftX = s * 1.1 * w;
@@ -2235,24 +2393,34 @@ export class ManorRenderer2D {
     }
     ctx.restore();
 
-    // Smooth golden working aura + orbiting sparkles while doing a task
+    // Refined candle-gold task aura: soft grounded light pool + gently rising warm motes (no cheap spinning dashed ring!)
     if (p.doingTask && p.alive) {
-      const ringPulse = 0.5 + Math.sin(now * 0.008) * 0.25;
+      const taskBreath = 0.5 + 0.5 * Math.sin(now * 0.0045);
       ctx.save();
-      ctx.strokeStyle = `rgba(250, 204, 21, ${ringPulse})`;
-      ctx.lineWidth = 2.4;
-      ctx.setLineDash([7, 5]);
+      const pool = ctx.createRadialGradient(0, 24, 4, 0, 24, 44);
+      pool.addColorStop(0, `rgba(246, 218, 152, ${0.22 + taskBreath * 0.1})`);
+      pool.addColorStop(0.65, `rgba(232, 201, 140, ${0.07 + taskBreath * 0.04})`);
+      pool.addColorStop(1, 'rgba(232, 201, 140, 0)');
+      ctx.fillStyle = pool;
       ctx.beginPath();
-      ctx.arc(0, 4, 40, now * 0.003, now * 0.003 + Math.PI * 1.65);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      for (let i = 0; i < 3; i++) {
-        const ang = now * 0.0045 + (i * Math.PI * 2) / 3;
-        const sx = Math.cos(ang) * 38;
-        const sy = Math.sin(ang) * 24 - 4;
-        ctx.fillStyle = '#fef08a';
+      ctx.ellipse(0, 24, 44, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 4; i++) {
+        const mt = (now * 0.00055 + i * 0.25) % 1;
+        const angleSeed = i * 1.9 + 0.4;
+        const mx = Math.sin(angleSeed + mt * 2.8) * (16 + (i % 2) * 10);
+        const my = 20 - mt * 66;
+        const ma = Math.sin(mt * Math.PI) * 0.78;
+        const mr = (2.2 + (i % 2) * 0.9) * (1 - mt * 0.35);
+        const mg = ctx.createRadialGradient(mx, my, 0, mx, my, mr * 2.2);
+        mg.addColorStop(0, `rgba(255, 250, 224, ${ma})`);
+        mg.addColorStop(0.5, `rgba(246, 208, 128, ${ma * 0.55})`);
+        mg.addColorStop(1, 'rgba(246, 208, 128, 0)');
+        ctx.fillStyle = mg;
         ctx.beginPath();
-        ctx.arc(sx, sy, 2.6, 0, Math.PI * 2);
+        ctx.arc(mx, my, mr * 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -2260,16 +2428,39 @@ export class ManorRenderer2D {
 
     if (p.bombLeftSec > 0 && p.alive) this.drawBombAura(ctx, p.bombLeftSec, now);
 
-    // Morphling disguise aura (visible ONLY to self, Duck mates, or godView!)
+    // Morphling disguise veil: ethereal violet shadow pool + rising mirage wisps (no rigid dashed circle)
     if (p.morphedAs && p.alive) {
+      const mBreath = 0.5 + 0.5 * Math.sin(now * 0.005);
       ctx.save();
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([6, 4]);
+      const vp = ctx.createRadialGradient(0, 24, 5, 0, 24, 46);
+      vp.addColorStop(0, `rgba(168, 85, 247, ${0.26 + mBreath * 0.1})`);
+      vp.addColorStop(0.65, 'rgba(139, 92, 246, 0.08)');
+      vp.addColorStop(1, 'rgba(139, 92, 246, 0)');
+      ctx.fillStyle = vp;
       ctx.beginPath();
-      ctx.arc(0, 2, 40, 0, Math.PI * 2);
+      ctx.ellipse(0, 24, 46, 19, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(216, 180, 254, ${0.28 + mBreath * 0.22})`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.ellipse(0, 24, 34 + mBreath * 3, 13 + mBreath * 1.4, 0, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.setLineDash([]);
+
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 3; i++) {
+        const mt = (now * 0.00062 + i * 0.33) % 1;
+        const mx = Math.cos(mt * 4.5 + i * 2.1) * 20;
+        const my = 18 - mt * 60;
+        const ma = Math.sin(mt * Math.PI) * 0.65;
+        const wg = ctx.createRadialGradient(mx, my, 0, mx, my, 7);
+        wg.addColorStop(0, `rgba(233, 213, 255, ${ma})`);
+        wg.addColorStop(1, 'rgba(168, 85, 247, 0)');
+        ctx.fillStyle = wg;
+        ctx.beginPath();
+        ctx.arc(mx, my, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 
@@ -2278,7 +2469,7 @@ export class ManorRenderer2D {
     ctx.translate(0, -82);
     ctx.scale(this.labelScale, this.labelScale);
     let top = this.drawNameplate(ctx, p, godView);
-    if (p.doingTask && p.alive) top = this.drawTaskProgressPill(ctx, top);
+    if (p.doingTask && p.alive) top = this.drawTaskProgressPill(ctx, top, now);
     if (p.bombLeftSec > 0 && p.alive) top = this.drawBombPill(ctx, p.bombLeftSec, top);
     void top;
     ctx.restore();
@@ -2286,18 +2477,44 @@ export class ManorRenderer2D {
   }
 
   drawBombAura(ctx, leftSec, now) {
-    // Last 5 seconds: faster pulse and a wider, filled ring so the danger reads at a glance
+    // Grounded pulsing heat-wave ripples + sparking fuse embers (clear danger signal without covering the sprite)
     const urgent = leftSec <= 5;
-    const wave = Math.abs(Math.sin(now * (urgent ? 0.045 : 0.018)));
-    const r = urgent ? 50 + wave * 12 : 40 + Math.sin(now * 0.02) * 3;
+    const speed = urgent ? 0.0024 : 0.0012;
+    const glowBreath = 0.5 + 0.5 * Math.sin(now * (urgent ? 0.022 : 0.01));
     ctx.save();
-    ctx.strokeStyle = `rgba(239, 68, 68, ${0.55 + wave * 0.45})`;
-    ctx.lineWidth = urgent ? 6 : 4;
+    const heat = ctx.createRadialGradient(0, 22, 6, 0, 22, urgent ? 58 : 46);
+    heat.addColorStop(0, `rgba(239, 68, 68, ${urgent ? 0.32 + glowBreath * 0.16 : 0.18 + glowBreath * 0.08})`);
+    heat.addColorStop(0.62, `rgba(249, 115, 22, ${urgent ? 0.14 : 0.06})`);
+    heat.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = heat;
     ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.stroke();
-    if (urgent) {
-      ctx.fillStyle = `rgba(239, 68, 68, ${0.08 + wave * 0.14})`;
+    ctx.ellipse(0, 22, urgent ? 58 : 46, urgent ? 25 : 20, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const rings = urgent ? 2 : 1;
+    for (let i = 0; i < rings; i++) {
+      const wt = (now * speed + i * 0.5) % 1;
+      const ease = 1 - Math.pow(1 - wt, 2);
+      ctx.strokeStyle = urgent
+        ? `rgba(252, 165, 165, ${(1 - wt) * 0.82})`
+        : `rgba(248, 113, 113, ${(1 - wt) * 0.62})`;
+      ctx.lineWidth = (urgent ? 2.6 : 1.8) * (1 - wt * 0.45);
+      ctx.beginPath();
+      ctx.ellipse(0, 22, 22 + ease * (urgent ? 40 : 28), 10 + ease * (urgent ? 18 : 13), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Fuse sparks popping near character hip
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < (urgent ? 4 : 2); i++) {
+      const st = (now * (urgent ? 0.003 : 0.0018) + i * 0.27) % 1;
+      const sx = 14 + Math.cos(i * 2.3 + st * 4) * (10 + st * 14);
+      const sy = -2 - st * 22 + st * st * 14;
+      ctx.fillStyle = i % 2 === 0
+        ? `rgba(254, 240, 138, ${(1 - st) * 0.95})`
+        : `rgba(249, 115, 22, ${(1 - st) * 0.85})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, (urgent ? 2.4 : 1.8) * (1 - st * 0.5), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -2342,19 +2559,43 @@ export class ManorRenderer2D {
     return -22;
   }
 
-  drawTaskProgressPill(ctx, top) {
-    const y = top - 23;
-    ctx.fillStyle = 'rgba(20, 16, 28, 0.92)';
-    ctx.strokeStyle = 'rgba(232, 201, 140, 0.58)';
+  drawTaskProgressPill(ctx, top, now = performance.now()) {
+    const y = top - 25;
+    const w = 78;
+    const h = 21;
+    ctx.save();
+    ctx.fillStyle = 'rgba(18, 14, 26, 0.92)';
+    ctx.strokeStyle = 'rgba(232, 201, 140, 0.48)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(-38, y, 76, 19, 8);
+    ctx.roundRect(-w / 2, y, w, h, 8);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#f6ead0';
-    ctx.font = 'bold 10.5px "Microsoft YaHei", sans-serif';
+    ctx.font = 'bold 10px "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('任务进行中…', 0, y + 13);
+    ctx.fillText('任务中', 0, y + 11.5);
+    // Sleek animated warm-gold shimmer progress track along pill bottom
+    const barW = w - 16;
+    const barX = -barW / 2;
+    const barY = y + 15.5;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, 2.8, 2);
+    ctx.fill();
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, 2.8, 2);
+    ctx.clip();
+    const sweep = ((now * 0.00095) % 1) * (barW + 28) - 28;
+    const grad = ctx.createLinearGradient(barX + sweep, 0, barX + sweep + 28, 0);
+    grad.addColorStop(0, 'rgba(232, 201, 140, 0.15)');
+    grad.addColorStop(0.5, '#fde68a');
+    grad.addColorStop(1, 'rgba(232, 201, 140, 0.15)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(barX, barY, barW, 2.8);
+    ctx.restore();
+    ctx.restore();
     return y;
   }
 

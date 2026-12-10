@@ -652,9 +652,50 @@ export function detectTranscriptContradictions(player, engine, now = Date.now())
   const contradictions = [];
   const sightings = player.ai.sightings || [];
   const transcript = engine.meeting?.transcript || [];
+  const curRound = engine.meeting?.round || engine.roundNumber || 1;
+  const priorDead = (engine.players || []).filter(
+    (p) => !p.alive && p.diedRound > 0 && p.diedRound < curRound
+  );
+  const morphEnabled = Boolean(
+    engine?.enableSpecialRoles && (!engine.enabledRoles || engine.enabledRoles.morphling !== false)
+  );
 
   for (const entry of transcript) {
     if (entry.speakerId === player.id) continue;
+
+    // 1. Catch impossible claims of meeting someone who was already dead in a PRIOR round!
+    if (priorDead.length) {
+      const clauses = assertedClauses(entry.text);
+      let caughtDeadLie = false;
+      for (const deadObj of priorDead) {
+        if (!entry.text.includes(deadObj.name)) continue;
+        const esc = deadObj.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const claimLiveMeetRe = new RegExp(
+          `(?:撞见|见到|见过|碰见|碰到|遇到|遇上|看见|看到|一起|同场|同行)[^，。！？]{0,6}${esc}|${esc}[^，。！？]{0,6}(?:打(?:了个)?照面|同场|同行|一起走|也在)`
+        );
+        const badClause = clauses.find(
+          (c) =>
+            c.includes(deadObj.name) &&
+            !/上轮|上一轮|前轮|之前|第一轮|第\d+轮|已死|已经死|阵亡|出局|尸体|倒地|变形鸭|顶脸|假冒/.test(c) &&
+            claimLiveMeetRe.test(c)
+        );
+        if (badClause) {
+          contradictions.push({
+            targetName: entry.speakerName,
+            claimedRooms: [],
+            seenRoom: '',
+            sec: 1,
+            text: morphEnabled
+              ? `${entry.speakerName}刚才说本轮撞见了${deadObj.name}，但${deadObj.name}早在第${deadObj.diedRound}轮就已出局（除非变形鸭顶脸，否则纯属编造）`
+              : `${entry.speakerName}刚才说本轮撞见了${deadObj.name}，但${deadObj.name}早在第${deadObj.diedRound}轮就已阵亡出局，纯属编造`
+          });
+          caughtDeadLie = true;
+          break;
+        }
+      }
+      if (caughtDeadLie) continue;
+    }
+
     // Never accuse a known-mimicked innocent of route lies — our sighting elsewhere could be a Morphling clone!
     if (player.ai.spottedFakeOf?.has(entry.speakerName)) continue;
 

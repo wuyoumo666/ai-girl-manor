@@ -1257,11 +1257,17 @@ function updateUI(state) {
     state.elimChoicePending && state.phase !== 'lobby' && state.phase !== 'ended' && state.phase !== 'alert'
   );
   els.elimChoiceModal?.classList.toggle('hidden', !showElimChoice);
+  if (showElimChoice && whisperOpen) {
+    whisperOpen = false;
+    els.whisperPopover?.classList.add('hidden');
+  }
 
   if (state.phase !== 'discuss' && state.phase !== 'vote') {
     syncCoachReplay(null, '');
   }
   if (state.phase === 'lobby' || state.phase === 'ended') {
+    lastTaskPct = -1;
+    lastHudRoomText = '';
     if (detailOpen) {
       detailOpen = false;
       els.hudDetailDrawer?.classList.add('hidden');
@@ -1308,15 +1314,17 @@ function updateUI(state) {
 }
 
 function renderAlertReporter(m) {
-  const key = `${m?.reporterId || ''}|${m?.reporterColor || ''}`;
-  if (key === lastAlertKey) return;
-  lastAlertKey = key;
   const show = Boolean(m?.reporterColor);
   els.alertReporter.classList.toggle('hidden', !show);
-  if (show) {
-    els.alertReporter.src = getBigPortraitUrl(m.reporterColor);
-    els.alertReporter.style.borderColor = m.reporterColor;
+  if (!show) {
+    lastAlertKey = '';
+    return;
   }
+  const key = `${m.reporterId || ''}|${m.reporterColor}`;
+  if (key === lastAlertKey) return;
+  lastAlertKey = key;
+  els.alertReporter.src = getBigPortraitUrl(m.reporterColor);
+  els.alertReporter.style.borderColor = m.reporterColor;
 }
 
 function voterFaces(breakdown, targetId) {
@@ -1496,10 +1504,19 @@ function maybeShowCoachHint(me) {
   els.coachHint?.classList.remove('hidden');
 }
 
+let lastTaskPct = -1;
+let lastHudRoomText = '';
+
 function updateRoamHud(state) {
   const pct = Math.round(state.taskRatio * 100);
   els.hudTaskPct.textContent = `${pct}%`;
   els.hudTaskFill.style.width = `${pct}%`;
+  if (lastTaskPct >= 0 && pct > lastTaskPct) {
+    els.hudTaskFill.classList.remove('is-gaining');
+    void els.hudTaskFill.offsetWidth;
+    els.hudTaskFill.classList.add('is-gaining');
+  }
+  lastTaskPct = pct;
   els.lightsBanner.classList.toggle('hidden', !state.lightsOut);
   if (els.crisisBanner) {
     const fc = state.fireCrisis;
@@ -1581,7 +1598,16 @@ function updateRoamHud(state) {
       ? `${me.name} · ${me.roleName}`
       : `${me.name} · ${me.roleName}（已淘汰）`;
     els.hudRoleName.style.color = me.roleColor;
-    els.hudRoomName.textContent = selfEntity?.roomName || '宴会厅';
+    const nextRoomText = selfEntity?.roomName || '宴会厅';
+    if (nextRoomText !== lastHudRoomText) {
+      els.hudRoomName.textContent = nextRoomText;
+      if (lastHudRoomText && me.alive) {
+        els.hudRoomName.classList.remove('is-room-pop');
+        void els.hudRoomName.offsetWidth;
+        els.hudRoomName.classList.add('is-room-pop');
+      }
+      lastHudRoomText = nextRoomText;
+    }
     els.hudRoomName.classList.toggle('hidden', !me.alive);
     els.bombBanner.classList.toggle('hidden', !(me.alive && me.bombLeftSec > 0));
     if (me.alive && me.bombLeftSec > 0) {
@@ -1590,6 +1616,10 @@ function updateRoamHud(state) {
     els.bellyBanner.classList.toggle('hidden', !(me.alive && me.swallowedBy));
     if (me.alive && me.swallowedBy) {
       els.bellyBanner.innerHTML = `${uiIcon('swallow', 'ui-ico-sm')}<span>被鹈鹕（${esc(me.swallowedByName || '')}）吞进肚中！杀掉它就能复活！</span>`;
+      if (whisperOpen) {
+        whisperOpen = false;
+        els.whisperPopover?.classList.add('hidden');
+      }
     }
 
     // Mobile-style circular skill orbs (bottom-right) — clickable order shortcuts
@@ -1734,22 +1764,12 @@ function renderCoachReplayFrame() {
   }
 
   // Draw ONLY visible characters (using perceived display identity — two "2号" stay two "2号"!)
-  // Place name labels with lightweight collision avoidance so crowded rooms stay readable.
-  const placedLabels = [];
-  const labelW = 24;
-  const labelH = 11;
-  const offsets = [
-    [7, 3],
-    [-26, 3],
-    [-10, -9],
-    [-10, 14],
-    [7, -8],
-    [7, 13]
-  ];
-  ctx.font = 'bold 10px sans-serif';
-  for (const p of frame.visiblePlayers || []) {
-    const px = p.x * sx;
-    const py = p.y * sy;
+  // Place name labels with 12-slot collision avoidance (dots + other labels) so 8-player crowds stay readable.
+  const visPlayers = frame.visiblePlayers || [];
+  const dotCoords = visPlayers.map((p) => ({ x: p.x * sx, y: p.y * sy }));
+  for (let i = 0; i < visPlayers.length; i++) {
+    const p = visPlayers[i];
+    const { x: px, y: py } = dotCoords[i];
     ctx.beginPath();
     ctx.arc(px, py, p.isSelf ? 6 : 5, 0, Math.PI * 2);
     ctx.fillStyle = p.color || '#fff';
@@ -1757,22 +1777,61 @@ function renderCoachReplayFrame() {
     ctx.strokeStyle = p.isSelf ? '#e8c98c' : '#fff';
     ctx.lineWidth = p.isSelf ? 2 : 1;
     ctx.stroke();
+  }
 
-    let lx = px + 7;
-    let ly = py + 3;
+  const placedLabels = [];
+  const labelW = 28;
+  const labelH = 12;
+  const offsets = [
+    [7, 3],
+    [-29, 3],
+    [-11, -10],
+    [-11, 16],
+    [10, -10],
+    [10, 16],
+    [-31, -10],
+    [-31, 16],
+    [18, 3],
+    [-40, 3],
+    [-11, -22],
+    [-11, 28]
+  ];
+  ctx.font = 'bold 10px sans-serif';
+  for (let i = 0; i < visPlayers.length; i++) {
+    const p = visPlayers[i];
+    const { x: px, y: py } = dotCoords[i];
+    let lx = Math.max(2, Math.min(cw - labelW - 2, px + 7));
+    let ly = Math.max(labelH, Math.min(ch - 2, py + 3));
+    let bestScore = Infinity;
     for (const [dx, dy] of offsets) {
       const cx = Math.max(2, Math.min(cw - labelW - 2, px + dx));
       const cy = Math.max(labelH, Math.min(ch - 2, py + dy));
-      const overlaps = placedLabels.some(
+      const labelHits = placedLabels.filter(
         (b) => Math.abs(b.x - cx) < labelW && Math.abs(b.y - cy) < labelH
-      );
-      lx = cx;
-      ly = cy;
-      if (!overlaps) break;
+      ).length;
+      const dotHits = dotCoords.filter(
+        (d, j) => j !== i && d.x >= cx - 5 && d.x <= cx + labelW + 3 && d.y >= cy - labelH && d.y <= cy + 4
+      ).length;
+      const score = labelHits * 10 + dotHits * 3;
+      if (score < bestScore) {
+        bestScore = score;
+        lx = cx;
+        ly = cy;
+        if (score === 0) break;
+      }
     }
     placedLabels.push({ x: lx, y: ly });
+    const distToDot = Math.hypot(lx + 10 - px, ly - 4 - py);
+    if (distToDot > 18) {
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(lx + 10, ly - 4);
+      ctx.strokeStyle = 'rgba(232, 201, 140, 0.45)';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    }
     ctx.lineWidth = 2.4;
-    ctx.strokeStyle = 'rgba(10, 8, 16, 0.88)';
+    ctx.strokeStyle = 'rgba(10, 8, 16, 0.9)';
     ctx.strokeText(p.name, lx, ly);
     ctx.fillStyle = '#fff';
     ctx.fillText(p.name, lx, ly);
