@@ -688,8 +688,8 @@ export function buildCompactContext(player, engine, aliveOthers, followUp = null
     !isVoteMode && followUp
       ? `🔥【自由追问/回应轮（第${(m.followUpCount || 0) + 1}/${MAX_FOLLOWUP_SPEECHES}句 · 6~50字像真人插话一样直接回怼、解释、追问或简短过麦！）】${
           followUp.kind === 'add_clue'
-            ? `你掌握针对 ${followUp.fromName} 的新线索（${followUp.clueText || followUp.reason}）。请直接补出这条关键事实，别重复首轮套话！`
-            : `刚才 ${followUp.fromName} 提到：“${String(followUp.triggerText || '').slice(0, 60)}”。请直接正面回应/解释/反驳或反问，别重复首轮整段路线！`
+            ? `你掌握针对 ${followUp.fromName} 的新线索（${followUp.clueText || followUp.reason}）。请直呼 ${followUp.fromName} 补出这条关键事实，别重复首轮套话！`
+            : `刚才 ${followUp.fromName} 提到：“${String(followUp.triggerText || '').slice(0, 60)}”。请优先直呼 ${followUp.fromName} 正面回应/解释/反驳或反问，别答非所问，也别重复首轮整段路线！`
         }`
       : ''
   ].filter(Boolean);
@@ -2090,7 +2090,7 @@ export class ManorMeetingBrain {
           : aliveOthers.find((n) => !isDuckRole(engine.players.find((p) => p.name === n)?.role)) || fromName;
       return {
         thought: `反驳${fromName}的质疑，保住假路线`,
-        speech: `回应${fromName}：我走的是${fakeRoute}根本没靠近尸体，${scapegoat}急着咬我才更可疑！`
+        speech: `${fromName}别乱扣，我走的是${fakeRoute}根本没靠近尸体，${scapegoat}急着咬我才更可疑！`
       };
     }
 
@@ -2098,20 +2098,20 @@ export class ManorMeetingBrain {
     if (hard) {
       return {
         thought: `坚持亲眼铁证并回应${fromName}`,
-        speech: `回应${fromName}：我走${myRoute}${partner ? `有${partner}作证` : ''}，我手里有${hard}的铁证，这轮坚持投${hard}！`
+        speech: `${fromName}听清楚，我走${myRoute}${partner ? `有${partner}作证` : ''}，我手里有${hard}的铁证，这轮坚持投${hard}！`
       };
     }
 
     if (partner) {
       return {
         thought: `用同行证人${partner}反驳${fromName}`,
-        speech: `回应${fromName}：我走${myRoute}一直和${partner}碰过面，${partner}能作证，别被${fromName}带偏！`
+        speech: `${fromName}，我走${myRoute}一直和${partner}碰过面，${partner}能作证，别被${fromName}带偏！`
       };
     }
 
     return {
       thought: `正面解释路线回应${fromName}`,
-      speech: `回应${fromName}：我到现场前走的是${myRoute}，进门时就已经出事了，我没动过手，建议再核实${fromName}路线。`
+      speech: `${fromName}，我到现场前走的是${myRoute}，进门时就已经出事了，我没动过手，建议再核实${fromName}路线。`
     };
   }
 }

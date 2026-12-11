@@ -2458,11 +2458,11 @@ select option {
 
 @keyframes ejectPush {
   0% {
-    opacity: 0;
-    transform: translateX(-50%) scale(0.76);
+    opacity: 0.72;
+    transform: translateX(-50%) scale(0.88);
   }
-  15%,
-  65% {
+  7%,
+  66% {
     opacity: 1;
     transform: translateX(-50%) scale(1);
     filter: grayscale(0);
@@ -5486,11 +5486,17 @@ textarea:focus-visible,
 }
 
 /* Coach POV Replay drawer */
+#meeting-screen .meeting-body {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+}
 #meeting-screen .coach-replay-drawer {
+  z-index: 80;
   background: #110e18;
   border: 1px solid var(--qm-gold-line);
   border-radius: 14px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.84);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.88);
 }
 #meeting-screen .replay-title {
   display: inline-flex;
@@ -5716,7 +5722,7 @@ textarea:focus-visible,
 
 /* ---- Summary lower half + sticky action bar seam fix ---- */
 #summary-screen {
-  background: rgba(6, 5, 10, 0.93);
+  background: radial-gradient(circle at 50% 18%, #161124 0%, #09070f 72%);
 }
 #summary-screen .summary-card {
   border-radius: 20px;
@@ -6004,8 +6010,8 @@ textarea:focus-visible,
 }
 @keyframes speakerPortraitIn {
   from {
-    opacity: 0;
-    transform: translate(-50%, 6px);
+    opacity: 0.45;
+    transform: translate(-50%, 5px);
   }
   to {
     opacity: 1;
@@ -6053,8 +6059,8 @@ textarea:focus-visible,
 }
 @keyframes reporterCutIn {
   from {
-    opacity: 0;
-    transform: translateX(-22px) scale(0.92);
+    opacity: 0.45;
+    transform: translateX(-16px) scale(0.95);
   }
   to {
     opacity: 1;
@@ -6107,8 +6113,8 @@ textarea:focus-visible,
   }
 }
 #eject-screen .vote-chip {
-  animation: voteStampIn 0.32s cubic-bezier(0.2, 0.8, 0.3, 1) both;
-  animation-delay: calc(0.2s + var(--vi, 0) * 0.09s);
+  animation: voteStampIn 0.22s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  animation-delay: calc(0.05s + var(--vi, 0) * 0.05s);
 }
 
 /* Tidy spectator seat pills so 6 seats fit on one line at desktop/medium widths */
@@ -6199,8 +6205,8 @@ textarea:focus-visible,
 
 @keyframes uiPanelEnter {
   from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.985);
+    opacity: 0.35;
+    transform: translateY(10px) scale(0.988);
   }
   to {
     opacity: 1;
@@ -6232,8 +6238,8 @@ textarea:focus-visible,
 
 @keyframes uiDrawerDrop {
   from {
-    opacity: 0;
-    transform: translateY(-8px) scale(0.98);
+    opacity: 1;
+    transform: translateY(-8px) scale(0.992);
   }
   to {
     opacity: 1;
@@ -6343,21 +6349,13 @@ textarea:focus-visible,
   }
 }
 
-/* 1. Phase overlay & panel transitions */
-#portal-screen:not(.hidden),
-#lobby-screen:not(.hidden),
-#meeting-screen:not(.hidden),
-#summary-screen:not(.hidden),
-#elim-choice-modal:not(.hidden) {
-  animation: uiOverlayFade 0.18s ease-out both;
-}
-
+/* 1. Phase panel transitions (keep outer backdrop opaque immediately so underlying map never bleeds through) */
 #portal-screen:not(.hidden) .portal-shell,
 #lobby-screen:not(.hidden) .mobile-lobby,
 #meeting-screen:not(.hidden) .meeting-card,
 #summary-screen:not(.hidden) .summary-card,
 #elim-choice-modal:not(.hidden) .elim-choice-card {
-  animation: uiPanelEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: uiPanelEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* 2. Lobby tabs, avatar selector & tactile controls */
@@ -6397,7 +6395,7 @@ textarea:focus-visible,
 
 #roam-hud .hud-detail-drawer:not(.hidden) {
   transform-origin: top left;
-  animation: uiDrawerDrop 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: uiDrawerDrop 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 #roam-hud .whisper-popover:not(.hidden) {
@@ -6460,7 +6458,7 @@ textarea:focus-visible,
 
 #coach-replay-drawer:not(.hidden) {
   transform-origin: top center;
-  animation: uiDrawerDrop 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: uiDrawerDrop 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 #summary-screen .fact-box {

@@ -494,11 +494,28 @@ export const WALLS = [
     "h": 112
   },
   {
-    "id": "in_tea_gal_end",
+    "id": "in_tea_gal_end_top",
     "x": 528,
     "y": 800,
     "w": 24,
-    "h": 132
+    "h": 18
+  },
+  {
+    "id": "win_tea_gal",
+    "x": 528,
+    "y": 818,
+    "w": 24,
+    "h": 96,
+    "transparent": true,
+    "vertical": true,
+    "label": "茶室花窗"
+  },
+  {
+    "id": "in_tea_gal_end_bot",
+    "x": 528,
+    "y": 914,
+    "w": 24,
+    "h": 18
   },
   {
     "id": "ext_v_27_77",
@@ -802,11 +819,28 @@ export const WALLS = [
     "h": 24
   },
   {
-    "id": "in_lou_con_0",
+    "id": "in_lou_con_0_top",
     "x": 2048,
     "y": 540,
     "w": 24,
-    "h": 170
+    "h": 24
+  },
+  {
+    "id": "win_lou_con",
+    "x": 2048,
+    "y": 564,
+    "w": 24,
+    "h": 122,
+    "transparent": true,
+    "vertical": true,
+    "label": "花房玻璃长窗"
+  },
+  {
+    "id": "in_lou_con_0_bot",
+    "x": 2048,
+    "y": 686,
+    "w": 24,
+    "h": 24
   },
   {
     "id": "in_lou_con_end",
@@ -837,10 +871,27 @@ export const WALLS = [
     "h": 24
   },
   {
-    "id": "in_con_cha_0",
+    "id": "in_con_cha_0_left",
     "x": 2060,
     "y": 1008,
-    "w": 170,
+    "w": 28,
+    "h": 24
+  },
+  {
+    "id": "win_con_cha",
+    "x": 2088,
+    "y": 1008,
+    "w": 114,
+    "h": 24,
+    "transparent": true,
+    "vertical": false,
+    "label": "花房礼拜堂花窗"
+  },
+  {
+    "id": "in_con_cha_0_right",
+    "x": 2202,
+    "y": 1008,
+    "w": 28,
     "h": 24
   },
   {
@@ -1443,12 +1494,15 @@ export const VENTS = [
   }
 ];
 
-// Spawn ring around the grand Dining Hall round table (up to 8 players)
+// Transparent Gothic glass partition windows: block movement & melee reach, allow sightlines!
+export const WINDOWS = WALLS.filter((w) => w.transparent);
+
+// Spawn ring around the grand Dining Hall round table (up to 8 players, spaciously seated around table)
 export const TABLE_SPAWNS = Array.from({ length: 8 }, (_, i) => {
   const ang = (i / 8) * Math.PI * 2 - Math.PI / 2;
   return {
-    x: Math.round(ROUND_TABLE.x + Math.cos(ang) * 175),
-    y: Math.round(ROUND_TABLE.y + Math.sin(ang) * 175)
+    x: Math.round(ROUND_TABLE.x + Math.cos(ang) * 196),
+    y: Math.round(ROUND_TABLE.y + Math.sin(ang) * 196)
   };
 });
 

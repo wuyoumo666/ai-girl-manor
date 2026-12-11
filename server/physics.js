@@ -144,8 +144,18 @@ export function segmentIntersectsRect(x1, y1, x2, y2, rect, pad = 0) {
   return true;
 }
 
-export function isSegmentClear(x1, y1, x2, y2, pad = 0, checkTable = false, closedDoors = []) {
+export function isSegmentClear(
+  x1,
+  y1,
+  x2,
+  y2,
+  pad = 0,
+  checkTable = false,
+  closedDoors = [],
+  ignoreTransparent = false
+) {
   for (const w of WALLS) {
+    if (ignoreTransparent && w.transparent) continue;
     if (segmentIntersectsRect(x1, y1, x2, y2, w, pad)) return false;
   }
   for (const d of closedDoors) {
@@ -168,6 +178,7 @@ export function isSegmentClear(x1, y1, x2, y2, pad = 0, checkTable = false, clos
 export function countBlockedWalls(x1, y1, x2, y2, closedDoors = [], limit = 2) {
   let count = 0;
   for (const w of WALLS) {
+    if (w.transparent) continue;
     if (segmentIntersectsRect(x1, y1, x2, y2, w, 0)) {
       count++;
       if (count >= limit) return count;
@@ -191,7 +202,7 @@ export function getVisionRadius(player, lightsOut) {
 export function canPlayerSeePoint(viewer, tx, ty, lightsOut, closedDoors = []) {
   const d = dist2D(viewer.x, viewer.y, tx, ty);
   const maxR = getVisionRadius(viewer, lightsOut);
-  if (d <= maxR && isSegmentClear(viewer.x, viewer.y, tx, ty, 0, false, closedDoors)) {
+  if (d <= maxR && isSegmentClear(viewer.x, viewer.y, tx, ty, 0, false, closedDoors, true)) {
     return true;
   }
   // Birdwatcher can peer through a single interior wall or locked door within limited range.

@@ -11,9 +11,11 @@ import {
   ROOM_ANCHORS,
   ROOMS,
   SECURITY_DESK,
+  TABLE_SPAWNS,
   TASKS,
   VENTS,
-  WAYPOINTS
+  WAYPOINTS,
+  WINDOWS
 } from '../shared/manorMap.js';
 import {
   BOMB_FUSE_SEC,
@@ -29,6 +31,7 @@ import {
   canPlayerSeePoint,
   dist2D,
   isSegmentClear,
+  isWithinReach,
   resolveBodyCollisions,
   resolveWallCollision
 } from '../server/physics.js';
@@ -6655,6 +6658,66 @@ test('Lie detector catches claiming to meet a prior-round dead seat, and co-trav
   assert.ok(pair?.split, 'Cross-room separation should record split');
   assert.equal(pair.split.sec, 18, 'Same-room distance drift at 00:14 must not record a bogus same-room split');
   assert.notEqual(pair.split.roomA, pair.split.roomB, 'Recorded split must show two distinct rooms');
+});
+
+test('Glass partition windows allow sightlines while blocking movement & melee skills, and all 8 round-table spawns are obstacle-free', () => {
+  assert.equal(WINDOWS.length, 3, 'Manor should expose 3 transparent Gothic glass partition windows');
+  for (const win of WINDOWS) {
+    const cx = win.x + win.w / 2;
+    const cy = win.y + win.h / 2;
+    const sideA = win.vertical ? { x: win.x - 42, y: cy } : { x: cx, y: win.y - 42 };
+    const sideB = win.vertical ? { x: win.x + win.w + 42, y: cy } : { x: cx, y: win.y + win.h + 42 };
+    const viewer = { x: sideA.x, y: sideA.y, role: 'goose', alive: true };
+    const killer = { x: sideA.x, y: sideA.y, role: 'duck', alive: true };
+    const target = { x: sideB.x, y: sideB.y, role: 'goose', alive: true };
+
+    assert.equal(
+      canPlayerSeePoint(viewer, sideB.x, sideB.y, false, []),
+      true,
+      `Good player should see cleanly across glass window ${win.id}`
+    );
+    assert.equal(
+      isSegmentClear(sideA.x, sideA.y, sideB.x, sideB.y, 0, false, [], false),
+      false,
+      `Movement/path segment must still be blocked by glass window ${win.id}`
+    );
+    assert.equal(
+      isWithinReach(killer, target, 120, []),
+      false,
+      `Melee kill/ability must NEVER cross solid glass window ${win.id}`
+    );
+  }
+
+  // All 8 round-table spawn seats must stay obstacle-free and well spaced
+  assert.equal(TABLE_SPAWNS.length, 8);
+  for (let i = 0; i < TABLE_SPAWNS.length; i++) {
+    const sp = TABLE_SPAWNS[i];
+    const resolved = resolveWallCollision(sp.x, sp.y, PLAYER_RADIUS, []);
+    assert.ok(dist2D(sp.x, sp.y, resolved.x, resolved.y) < 0.5, `Spawn ${i} must not collide with table or wall`);
+    for (let j = i + 1; j < TABLE_SPAWNS.length; j++) {
+      assert.ok(dist2D(sp.x, sp.y, TABLE_SPAWNS[j].x, TABLE_SPAWNS[j].y) > PLAYER_RADIUS * 3, `Spawns ${i} and ${j} must be well separated`);
+    }
+  }
+});
+
+test('Final deciding ejection suppresses elimChoicePending modal so settlement is never blocked', () => {
+  const { game } = openCoachMeeting();
+  const [p1, p2, p3, p4, p5, p6] = game.players;
+  // Set up final 3-player state: 1 Duck (p1, human coach) vs 2 Geese (p2, p3); ejecting p1 decides match immediately
+  p1.role = 'duck';
+  p2.role = 'goose';
+  p3.role = 'goose';
+  for (const dead of [p4, p5, p6]) dead.alive = false;
+  game.phase = 'vote';
+  game.meeting.votes.set(p2.id, p1.id);
+  game.meeting.votes.set(p3.id, p1.id);
+  game.meeting.votes.set(p1.id, p2.id);
+  game.tallyVotesAndEject(Date.now());
+
+  assert.equal(game.phase, 'eject');
+  assert.equal(game.ejectResult?.willSettleNow, true, 'Deciding ejection should mark willSettleNow');
+  const snap = game.getSnapshotFor(p1.id, Date.now());
+  assert.equal(snap.elimChoicePending, false, 'Deciding ejection must NOT block settlement with elimChoicePending modal');
 });
 
 

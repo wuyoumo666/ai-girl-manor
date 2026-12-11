@@ -73,11 +73,14 @@ export class ManorAssets {
       img.src = src;
     }
 
-    // Warm up large character portraits in the background so alert/eject banners render instantaneously
+    // Warm up & decode large character portraits with strong references so alert/speaker banners never flash blank
+    this.portraitPreload = [];
     for (const c of PLAYER_COLORS) {
       const portrait = new Image();
       portrait.decoding = 'async';
       portrait.src = `/assets/ai_big_${c.id}.png`;
+      portrait.decode?.().catch(() => {});
+      this.portraitPreload.push(portrait);
     }
   }
 

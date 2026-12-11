@@ -1932,6 +1932,9 @@ function updateMeetingUI(state) {
     bannerText = m.inFollowUp
       ? `自由追问 · 正在聆听【${curSpeaker.name}】回应${m.liveSpeech ? '（实时流式输出中…）' : '…'}`
       : `正在聆听【${curSpeaker.name}】发言${m.liveSpeech ? '（实时流式输出中…）' : '…'}`;
+  } else {
+    bannerIcon = m.inFollowUp ? 'flame' : 'bell';
+    bannerText = m.inFollowUp ? '正在等待下一位插话回应…' : '正在整理刚才的发言，准备下一位…';
   }
   const showSpeakerPortrait = Boolean(!isVote && curSpeaker?.color);
   els.speakerPortraitWrap?.classList.toggle('hidden', !showSpeakerPortrait);

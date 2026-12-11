@@ -10,6 +10,7 @@ import {
   TASKS,
   VENTS,
   WALLS,
+  WINDOWS,
   WORLD_H,
   WORLD_W
 } from '../shared/manorMap.js';
@@ -34,7 +35,8 @@ const FURNITURE_WALL_IDS = new Set([
   'study_desk',
   'cellar_barrels'
 ]);
-const STRUCTURAL_WALLS = WALLS.filter((w) => !FURNITURE_WALL_IDS.has(w.id));
+const OPAQUE_WALLS = WALLS.filter((w) => !w.transparent);
+const STRUCTURAL_WALLS = WALLS.filter((w) => !FURNITURE_WALL_IDS.has(w.id) && !w.transparent);
 
 function rectToSegments(r) {
   const x1 = r.x;
@@ -49,7 +51,7 @@ function rectToSegments(r) {
   ];
 }
 
-const BASE_SEGMENTS = WALLS.flatMap(rectToSegments);
+const BASE_SEGMENTS = OPAQUE_WALLS.flatMap(rectToSegments);
 
 function raySegmentHit(ox, oy, dx, dy, x1, y1, x2, y2) {
   const sx = x2 - x1;
@@ -67,7 +69,7 @@ function raySegmentHit(ox, oy, dx, dy, x1, y1, x2, y2) {
 function computeVisibilityPolygon(ox, oy, radius, closedDoors = []) {
   const angles = [];
   const rPad = radius + 90;
-  const allRects = closedDoors.length ? [...WALLS, ...closedDoors] : WALLS;
+  const allRects = closedDoors.length ? [...OPAQUE_WALLS, ...closedDoors] : OPAQUE_WALLS;
 
   for (const w of allRects) {
     if (w.x + w.w < ox - rPad || w.x > ox + rPad || w.y + w.h < oy - rPad || w.y > oy + rPad) {
@@ -305,11 +307,80 @@ export class ManorRenderer2D {
     }
 
     this.drawWalls(ctx);
+    this.drawGlassWindows(ctx);
     this.drawDoorThresholds(ctx);
     this.drawManorFurniture(ctx);
     this.drawRoundTable(ctx);
     this.drawVents(ctx);
     return c;
+  }
+
+  drawGlassWindows(ctx) {
+    ctx.save();
+    for (const win of WINDOWS) {
+      // Subtle floor light spill on both sides of the Gothic glass partition
+      const cx = win.x + win.w / 2;
+      const cy = win.y + win.h / 2;
+      const spillR = Math.max(win.w, win.h) * 0.72;
+      const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, spillR);
+      g.addColorStop(0, 'rgba(147, 217, 255, 0.16)');
+      g.addColorStop(1, 'rgba(147, 217, 255, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, spillR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Stone sill & dark wrought-iron outer frame
+      ctx.fillStyle = '#251e27';
+      ctx.fillRect(win.x, win.y, win.w, win.h);
+      ctx.strokeStyle = '#120d14';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(win.x, win.y, win.w, win.h);
+
+      // Translucent leaded glass core with icy-moonlight sheen
+      const pad = 4;
+      const gx = win.x + pad;
+      const gy = win.y + pad;
+      const gw = Math.max(4, win.w - pad * 2);
+      const gh = Math.max(4, win.h - pad * 2);
+      const glassGrad = win.vertical
+        ? ctx.createLinearGradient(gx, gy, gx + gw, gy)
+        : ctx.createLinearGradient(gx, gy, gx, gy + gh);
+      glassGrad.addColorStop(0, 'rgba(125, 211, 252, 0.34)');
+      glassGrad.addColorStop(0.5, 'rgba(224, 242, 254, 0.62)');
+      glassGrad.addColorStop(1, 'rgba(96, 165, 250, 0.32)');
+      ctx.fillStyle = glassGrad;
+      ctx.fillRect(gx, gy, gw, gh);
+
+      // Ornate antique-brass Gothic mullions
+      ctx.strokeStyle = 'rgba(212, 174, 106, 0.78)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(gx, gy, gw, gh);
+      if (win.vertical) {
+        for (let my = gy + 24; my < gy + gh - 8; my += 24) {
+          ctx.beginPath();
+          ctx.moveTo(gx, my);
+          ctx.lineTo(gx + gw, my);
+          ctx.stroke();
+        }
+        // End stone capitals
+        ctx.fillStyle = '#47362b';
+        ctx.fillRect(win.x - 2, win.y - 3, win.w + 4, 6);
+        ctx.fillRect(win.x - 2, win.y + win.h - 3, win.w + 4, 6);
+      } else {
+        for (let mx = gx + 24; mx < gx + gw - 8; mx += 24) {
+          ctx.beginPath();
+          ctx.moveTo(mx, gy);
+          ctx.lineTo(mx, gy + gh);
+          ctx.stroke();
+        }
+        // End stone capitals
+        ctx.fillStyle = '#47362b';
+        ctx.fillRect(win.x - 3, win.y - 2, 6, win.h + 4);
+        ctx.fillRect(win.x + win.w - 3, win.y - 2, 6, win.h + 4);
+      }
+    }
+    ctx.restore();
   }
 
   drawEstateGrounds(ctx) {
@@ -601,7 +672,23 @@ export class ManorRenderer2D {
       this.drawChefIsland(ctx, 2040, 260, 190, 46);
     }
 
-    // 4. Conservatory: glasshouse fountain + corner moonlit planters
+    // 4. Conservatory: glasshouse sunlit/moonlit lattice shadow grid + fountain + corner planters
+    ctx.save();
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.08)';
+    ctx.lineWidth = 2;
+    for (let gx = 2100; gx <= 2500; gx += 72) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 560);
+      ctx.lineTo(gx - 42, 1000);
+      ctx.stroke();
+    }
+    for (let gy = 600; gy <= 980; gy += 76) {
+      ctx.beginPath();
+      ctx.moveTo(2080, gy);
+      ctx.lineTo(2520, gy - 18);
+      ctx.stroke();
+    }
+    ctx.restore();
     this.drawPlanterBox(ctx, 2115, 620, 52, 42);
     this.drawPlanterBox(ctx, 2465, 600, 52, 42);
     this.drawPlanterBox(ctx, 2465, 950, 52, 42);
@@ -641,28 +728,47 @@ export class ManorRenderer2D {
     // 8. Chapel: stained-glass sanctuary light shafts + hand-painted pipe organ + pews
     this.drawChapelDetails(ctx);
 
-    // 8.5 Antique Tea Room (x: 80..540, y: 560..920): amber parlor rug + round tea service inlay
+    // 8.5 Antique Tea Room (x: 80..540, y: 560..920): celadon-and-amber porcelain parlor rug + tea medallion
     ctx.save();
-    ctx.fillStyle = 'rgba(138, 66, 38, 0.30)';
-    ctx.strokeStyle = 'rgba(232, 201, 140, 0.36)';
+    ctx.fillStyle = 'rgba(116, 56, 36, 0.30)';
+    ctx.strokeStyle = 'rgba(232, 201, 140, 0.38)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.roundRect(126, 616, 368, 248, 16);
     ctx.fill();
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(232, 201, 140, 0.16)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.2)';
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.roundRect(138, 628, 344, 224, 10);
     ctx.stroke();
-    // Low decorative tea carpet medallion in center (walkable)
-    ctx.fillStyle = 'rgba(244, 162, 97, 0.14)';
+    // Porcelain-blue & gold round tea carpet medallion in center (walkable)
+    ctx.fillStyle = 'rgba(56, 130, 148, 0.16)';
     ctx.beginPath();
-    ctx.arc(310, 740, 52, 0, Math.PI * 2);
+    ctx.arc(310, 740, 56, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(232, 201, 140, 0.32)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(232, 201, 140, 0.42)';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
+    ctx.strokeStyle = 'rgba(147, 197, 253, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(310, 740, 40, 0, Math.PI * 2);
+    ctx.stroke();
+    // Delicate ceramic teapot & twin teacups motif at center
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.65)';
+    ctx.beginPath();
+    ctx.arc(310, 740, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.beginPath();
+    ctx.arc(310, 740, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.55)';
+    ctx.beginPath();
+    ctx.arc(294, 746, 3.6, 0, Math.PI * 2);
+    ctx.arc(326, 735, 3.6, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
 
     // 9. Study: hand-painted carved Victorian fireplace + mahogany scholar desk + Security Console
@@ -863,20 +969,60 @@ export class ManorRenderer2D {
   }
 
   drawGalleryWallPaintings(ctx) {
-    // Gilded frames hung along the west & east gallery walls
+    // Ornate gilded oil-painting frames along west & east gallery walls showcasing vintage AI-girl portraits!
     const frames = [
-      [554, 410, 12, 54], [554, 530, 12, 54], [554, 710, 12, 54],
-      [834, 430, 12, 54], [834, 610, 12, 58], [834, 1080, 12, 54]
+      [553, 404, 20, 62, 'ai_deepseek'],
+      [553, 522, 20, 62, 'ai_claude'],
+      [553, 704, 20, 62, 'ai_gemini'],
+      [827, 424, 20, 62, 'ai_gpt'],
+      [827, 604, 20, 62, 'ai_kimi'],
+      [827, 1072, 20, 62, 'ai_qwen']
     ];
     ctx.save();
-    for (const [fx, fy, fw, fh] of frames) {
-      ctx.fillStyle = '#b7863c';
-      ctx.strokeStyle = '#291a0d';
-      ctx.lineWidth = 1.5;
-      ctx.fillRect(fx, fy, fw, fh);
-      ctx.strokeRect(fx, fy, fw, fh);
-      ctx.fillStyle = '#2e2438';
-      ctx.fillRect(fx + 2, fy + 4, fw - 4, fh - 8);
+    for (const [fx, fy, fw, fh, assetKey] of frames) {
+      // Soft gallery picture-lamp glow cast onto floor
+      const isWest = fx < 650;
+      const gx = isWest ? fx + fw + 16 : fx - 16;
+      const gy = fy + fh / 2;
+      const lamp = ctx.createRadialGradient(gx, gy, 4, gx, gy, 44);
+      lamp.addColorStop(0, 'rgba(246, 212, 138, 0.16)');
+      lamp.addColorStop(1, 'rgba(246, 212, 138, 0)');
+      ctx.fillStyle = lamp;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 44, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Carved gold frame
+      ctx.fillStyle = '#c49345';
+      ctx.strokeStyle = '#24150a';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(fx, fy, fw, fh, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner dark canvas + cropped vintage AI-girl portrait
+      const ix = fx + 3;
+      const iy = fy + 4;
+      const iw = fw - 6;
+      const ih = fh - 8;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ix, iy, iw, ih);
+      ctx.clip();
+      ctx.fillStyle = '#241b2e';
+      ctx.fillRect(ix, iy, iw, ih);
+      const sprite = this.assets?.get?.(assetKey);
+      if (sprite) {
+        ctx.drawImage(sprite, ix - 14, iy - 4, iw + 28, ih + 14);
+        // Subtle warm antique varnish tint so it reads as an oil painting
+        ctx.fillStyle = 'rgba(217, 165, 92, 0.22)';
+        ctx.fillRect(ix, iy, iw, ih);
+      }
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(254, 240, 188, 0.45)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(ix, iy, iw, ih);
     }
     ctx.restore();
   }
@@ -1146,30 +1292,57 @@ export class ManorRenderer2D {
   drawDoorThresholds(ctx) {
     ctx.save();
     for (const d of DOORS) {
-      // Subtle inlaid stone threshold + carved mahogany jamb pillars with antique-brass hinge pins
-      ctx.fillStyle = 'rgba(28, 20, 18, 0.42)';
-      ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.strokeStyle = 'rgba(232, 201, 140, 0.24)';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(d.x + 1.5, d.y + 1.5, d.w - 3, d.h - 3);
-      ctx.fillStyle = '#3a241b';
-      ctx.strokeStyle = '#140c09';
-      ctx.lineWidth = 1.6;
-      const drawJamb = (jx, jy, jw, jh, px, py) => {
-        ctx.fillRect(jx, jy, jw, jh);
-        ctx.strokeRect(jx, jy, jw, jh);
-        ctx.fillStyle = '#d4ae6a';
+      // Carved manor stone threshold with inlaid brass runner strip + overhead arch shadow
+      ctx.fillStyle = 'rgba(18, 13, 16, 0.56)';
+      ctx.fillRect(d.x - 2, d.y - 2, d.w + 4, d.h + 4);
+      const stoneGrad = d.vertical
+        ? ctx.createLinearGradient(d.x, d.y, d.x + d.w, d.y)
+        : ctx.createLinearGradient(d.x, d.y, d.x, d.y + d.h);
+      stoneGrad.addColorStop(0, '#3a302d');
+      stoneGrad.addColorStop(0.5, '#54463e');
+      stoneGrad.addColorStop(1, '#312725');
+      ctx.fillStyle = stoneGrad;
+      ctx.fillRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
+
+      // Subtle sliding-track groove & antique brass border
+      ctx.strokeStyle = 'rgba(232, 201, 140, 0.3)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(d.x + 2, d.y + 2, d.w - 4, d.h - 4);
+      ctx.strokeStyle = 'rgba(12, 8, 10, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (d.vertical) {
+        ctx.moveTo(d.x + d.w / 2, d.y + 4);
+        ctx.lineTo(d.x + d.w / 2, d.y + d.h - 4);
+      } else {
+        ctx.moveTo(d.x + 4, d.y + d.h / 2);
+        ctx.lineTo(d.x + d.w - 4, d.y + d.h / 2);
+      }
+      ctx.stroke();
+
+      // Sculpted walnut & bronze doorway pilasters (flanking jamb piers)
+      const drawPilaster = (px, py, pw, ph) => {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.fillRect(px + 2, py + 3, pw, ph);
+        ctx.fillStyle = '#3d251b';
+        ctx.strokeStyle = '#140c09';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+        ctx.roundRect(px, py, pw, ph, 2.5);
         ctx.fill();
-        ctx.fillStyle = '#3a241b';
+        ctx.stroke();
+        // Raised brass capital inset
+        ctx.fillStyle = '#c89e5c';
+        ctx.fillRect(px + 3, py + 3, Math.max(4, pw - 6), Math.max(3, ph - 6));
+        ctx.fillStyle = '#563626';
+        ctx.fillRect(px + 5, py + 5, Math.max(2, pw - 10), Math.max(2, ph - 10));
       };
       if (d.vertical) {
-        drawJamb(d.x - 4, d.y - 5, d.w + 8, 10, d.x + d.w / 2, d.y + 1);
-        drawJamb(d.x - 4, d.y + d.h - 5, d.w + 8, 10, d.x + d.w / 2, d.y + d.h - 1);
+        drawPilaster(d.x - 5, d.y - 7, d.w + 10, 14);
+        drawPilaster(d.x - 5, d.y + d.h - 7, d.w + 10, 14);
       } else {
-        drawJamb(d.x - 5, d.y - 4, 10, d.h + 8, d.x + 1, d.y + d.h / 2);
-        drawJamb(d.x + d.w - 5, d.y - 4, 10, d.h + 8, d.x + d.w - 1, d.y + d.h / 2);
+        drawPilaster(d.x - 7, d.y - 5, 14, d.h + 10);
+        drawPilaster(d.x + d.w - 7, d.y - 5, 14, d.h + 10);
       }
     }
     ctx.restore();
@@ -1677,6 +1850,84 @@ export class ManorRenderer2D {
       ctx.arc(lx, ly, 110, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // Room signature atmospheric lighting (automatically turns off during blackout for dramatic contrast!)
+    // A. Chapel stained-glass rose-window floor projections (violet / amber / cobalt)
+    const chapelShafts = [
+      [2195, 1175, 92, 'rgba(167, 139, 250, 0.14)'],
+      [2305, 1235, 104, 'rgba(251, 191, 36, 0.12)'],
+      [2410, 1295, 90, 'rgba(96, 165, 250, 0.13)']
+    ];
+    for (const [sx, sy, sr, col] of chapelShafts) {
+      const cg = ctx.createRadialGradient(sx, sy, 8, sx, sy, sr);
+      cg.addColorStop(0, col);
+      cg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, sr, sr * 0.56, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // B. Observatory deep-indigo celestial dome skylight glow
+    const obsGlow = ctx.createRadialGradient(310, 330, 14, 310, 330, 145);
+    obsGlow.addColorStop(0, 'rgba(129, 140, 248, 0.16)');
+    obsGlow.addColorStop(0.6, 'rgba(99, 102, 241, 0.06)');
+    obsGlow.addColorStop(1, 'rgba(99, 102, 241, 0)');
+    ctx.fillStyle = obsGlow;
+    ctx.beginPath();
+    ctx.arc(310, 330, 145, 0, Math.PI * 2);
+    ctx.fill();
+
+    // C. Cellar flickering wall-torch amber pool
+    const cellarTorch = 1 + Math.sin(now * 0.017) * 0.08;
+    const ctg = ctx.createRadialGradient(1420, 1265, 6, 1420, 1265, 135 * cellarTorch);
+    ctg.addColorStop(0, 'rgba(251, 146, 60, 0.24)');
+    ctg.addColorStop(1, 'rgba(251, 146, 60, 0)');
+    ctx.fillStyle = ctg;
+    ctx.beginPath();
+    ctx.arc(1420, 1265, 135 * cellarTorch, 0, Math.PI * 2);
+    ctx.fill();
+
+    // D. Antique Tea Room gently rising tea steam wisps
+    for (let i = 0; i < 3; i++) {
+      const st = (now * 0.00038 + i * 0.33) % 1;
+      const sx = 310 + Math.sin(st * 4.5 + i * 2.2) * 8;
+      const sy = 736 - st * 34;
+      const sa = Math.sin(st * Math.PI) * 0.18;
+      const sg2 = ctx.createRadialGradient(sx, sy, 0, sx, sy, 10 + st * 8);
+      sg2.addColorStop(0, `rgba(241, 245, 249, ${sa})`);
+      sg2.addColorStop(1, 'rgba(241, 245, 249, 0)');
+      ctx.fillStyle = sg2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 10 + st * 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // E. Conservatory & Moonlit Garden drifting fireflies
+    const fireflyZones = [
+      [2260, 740, 120, 95],
+      [2380, 860, 90, 80],
+      [810, 1520, 140, 90],
+      [1110, 1580, 130, 85]
+    ];
+    for (let i = 0; i < fireflyZones.length; i++) {
+      const [bx, by, rx, ry] = fireflyZones[i];
+      for (let k = 0; k < 2; k++) {
+        const seed = i * 3.1 + k * 1.7;
+        const fx = bx + Math.sin(now * 0.0007 + seed) * rx * 0.65;
+        const fy = by + Math.cos(now * 0.0009 + seed * 1.4) * ry * 0.55;
+        const fa = 0.25 + 0.45 * Math.max(0, Math.sin(now * 0.0032 + seed * 2.3));
+        const fg2 = ctx.createRadialGradient(fx, fy, 0, fx, fy, 9);
+        fg2.addColorStop(0, `rgba(236, 253, 245, ${fa})`);
+        fg2.addColorStop(0.5, `rgba(110, 231, 183, ${fa * 0.55})`);
+        fg2.addColorStop(1, 'rgba(110, 231, 183, 0)');
+        ctx.fillStyle = fg2;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     const ripple = (now * 0.025) % 28;
     ctx.globalCompositeOperation = 'source-over';
     ctx.strokeStyle = `rgba(165, 243, 252, ${Math.max(0, 0.26 * (1 - ripple / 28))})`;
@@ -1689,30 +1940,67 @@ export class ManorRenderer2D {
     ctx.restore();
   }
 
-  drawDoorLeaf(ctx, hx, hy, angle, leafLen, thickness, locked) {
+  drawPocketDoorLeaf(ctx, x, y, w, h, vertical, isFirstHalf, locked) {
+    if (w < 2 || h < 2) return;
     ctx.save();
-    ctx.translate(hx, hy);
-    ctx.rotate(angle);
-    // Soft floor drop shadow under wooden leaf
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-    ctx.fillRect(0, -thickness / 2 + 4, leafLen, thickness + 2);
-    // Carved mahogany door leaf
-    ctx.fillStyle = locked ? '#4a211c' : '#5a3122';
-    ctx.strokeStyle = locked ? '#d4a359' : '#9c7444';
-    ctx.lineWidth = 1.6;
+    // Grounded architectural drop shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
+    ctx.fillRect(x + 2, y + 4, w, h + 1);
+
+    // Rich carved mahogany panel gradient (3/4 perspective bevel)
+    const grad = vertical
+      ? ctx.createLinearGradient(x, y, x + w, y)
+      : ctx.createLinearGradient(x, y, x, y + h);
+    if (locked) {
+      grad.addColorStop(0, '#5a221e');
+      grad.addColorStop(0.5, '#431817');
+      grad.addColorStop(1, '#2b0f10');
+    } else {
+      grad.addColorStop(0, '#6a3c29');
+      grad.addColorStop(0.45, '#4e2a1d');
+      grad.addColorStop(1, '#331a12');
+    }
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#170d0a';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(0, -thickness / 2, leafLen, thickness, 2.5);
+    ctx.roundRect(x, y, w, h, 2.5);
     ctx.fill();
     ctx.stroke();
-    // Recessed antique gold trim panel
-    ctx.strokeStyle = locked ? 'rgba(251, 113, 133, 0.45)' : 'rgba(232, 201, 140, 0.34)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(6, -thickness / 2 + 2.5, Math.max(8, leafLen - 14), Math.max(2, thickness - 5));
-    // Brass doorknob near meeting edge
-    ctx.fillStyle = '#e8c98c';
-    ctx.beginPath();
-    ctx.arc(leafLen - 7, 0, 2.4, 0, Math.PI * 2);
-    ctx.fill();
+
+    // Recessed gold filigree molding inside the leaf when visible enough
+    const innerPad = 3.5;
+    if (w > 12 && h > 12) {
+      ctx.strokeStyle = locked ? 'rgba(251, 146, 160, 0.42)' : 'rgba(232, 201, 140, 0.36)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + innerPad, y + innerPad, w - innerPad * 2, h - innerPad * 2);
+    }
+
+    // Antique brass meeting-edge molding + door pull ring
+    ctx.fillStyle = locked ? '#e8b474' : '#d4ae6a';
+    if (vertical) {
+      const edgeY = isFirstHalf ? y + h - 3.5 : y + 1.5;
+      ctx.fillRect(x + 2, edgeY, w - 4, 2);
+      if (h > 14) {
+        const ringY = isFirstHalf ? y + h - 9 : y + 9;
+        ctx.strokeStyle = '#f3d99d';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(x + w / 2, ringY, 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else {
+      const edgeX = isFirstHalf ? x + w - 3.5 : x + 1.5;
+      ctx.fillRect(edgeX, y + 2, 2, h - 4);
+      if (w > 14) {
+        const ringX = isFirstHalf ? x + w - 10 : x + 10;
+        ctx.strokeStyle = '#f3d99d';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(ringX, y + h / 2, 3.2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 
@@ -1727,50 +2015,85 @@ export class ManorRenderer2D {
       const cy = d.y + d.h / 2;
       const nearby =
         !lockedInfo &&
-        drawPlayers.some(({ p, pos }) => p.alive && Math.hypot(pos.x - cx, pos.y - cy) <= 95);
-      // targetOpen: 0 = slammed shut, 1.02 rad (~58 deg) idle open, 1.46 rad (~84 deg) swung wide for passerby
-      const targetAngle = lockedInfo ? 0 : nearby ? 1.46 : 1.02;
-      const prev = this.doorAnim.get(d.id) ?? targetAngle;
-      const speed = lockedInfo ? 14 : 7.5;
-      const cur = prev + (targetAngle - prev) * Math.min(1, dt * speed);
-      this.doorAnim.set(d.id, Math.abs(targetAngle - cur) < 0.01 ? targetAngle : cur);
+        drawPlayers.some(({ p, pos }) => p.alive && Math.hypot(pos.x - cx, pos.y - cy) <= 105);
+      // Pocket-sliding double doors: 0 = slammed shut, 0.78 = tucked cleanly in jambs at rest, 0.96 = wide open for passerby
+      const targetOpen = lockedInfo ? 0 : nearby ? 0.96 : 0.78;
+      const prev = this.doorAnim.get(d.id) ?? targetOpen;
+      const speed = lockedInfo ? 15 : 8.5;
+      const openFrac = prev + (targetOpen - prev) * Math.min(1, dt * speed);
+      this.doorAnim.set(d.id, Math.abs(targetOpen - openFrac) < 0.006 ? targetOpen : openFrac);
 
-      const leafLen = (d.vertical ? d.h : d.w) / 2 - 2;
-      const leafThick = 11;
+      // Subtle warm golden doorway welcome sheen when someone passes through an unlocked doorway
+      if (nearby) {
+        ctx.save();
+        const wg = ctx.createRadialGradient(cx, cy, 4, cx, cy, 52);
+        wg.addColorStop(0, 'rgba(246, 218, 152, 0.16)');
+        wg.addColorStop(1, 'rgba(246, 218, 152, 0)');
+        ctx.fillStyle = wg;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 52, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      const halfSpan = (d.vertical ? d.h : d.w) / 2;
+      const visibleLen = Math.max(4, halfSpan * (1 - openFrac * 0.84));
       if (d.vertical) {
-        this.drawDoorLeaf(ctx, cx, d.y + 2, Math.PI / 2 - cur, leafLen, leafThick, Boolean(lockedInfo));
-        this.drawDoorLeaf(ctx, cx, d.y + d.h - 2, -Math.PI / 2 + cur, leafLen, leafThick, Boolean(lockedInfo));
+        const thick = d.w - 4;
+        const lx = d.x + 2;
+        this.drawPocketDoorLeaf(ctx, lx, d.y + 1, thick, visibleLen, true, true, Boolean(lockedInfo));
+        this.drawPocketDoorLeaf(ctx, lx, d.y + d.h - 1 - visibleLen, thick, visibleLen, true, false, Boolean(lockedInfo));
       } else {
-        this.drawDoorLeaf(ctx, d.x + 2, cy, cur, leafLen, leafThick, Boolean(lockedInfo));
-        this.drawDoorLeaf(ctx, d.x + d.w - 2, cy, Math.PI - cur, leafLen, leafThick, Boolean(lockedInfo));
+        // Horizontal doors show rich 3/4 vertical face thickness
+        const thick = d.h + 4;
+        const ly = d.y - 2;
+        this.drawPocketDoorLeaf(ctx, d.x + 1, ly, visibleLen, thick, false, true, Boolean(lockedInfo));
+        this.drawPocketDoorLeaf(ctx, d.x + d.w - 1 - visibleLen, ly, visibleLen, thick, false, false, Boolean(lockedInfo));
       }
 
       if (lockedInfo) {
-        const pulse = 0.55 + Math.sin(now * 0.01) * 0.25;
+        const pulse = 0.55 + Math.sin(now * 0.008) * 0.25;
         ctx.save();
-        ctx.strokeStyle = `rgba(244, 63, 94, ${pulse})`;
-        ctx.lineWidth = 2.6;
+        // Soft crimson seal halo along the bolted seam
+        const sealGlow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 42);
+        sealGlow.addColorStop(0, `rgba(225, 29, 72, ${0.28 + pulse * 0.16})`);
+        sealGlow.addColorStop(1, 'rgba(225, 29, 72, 0)');
+        ctx.fillStyle = sealGlow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Heavy wrought-iron locking crossbar across the center seam
+        ctx.fillStyle = '#271a1d';
+        ctx.strokeStyle = '#c89e5c';
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         if (d.vertical) {
-          ctx.moveTo(cx, cy - 22);
-          ctx.lineTo(cx, cy + 22);
+          ctx.roundRect(cx - 5, cy - 24, 10, 48, 3);
         } else {
-          ctx.moveTo(cx - 22, cy);
-          ctx.lineTo(cx + 22, cy);
+          ctx.roundRect(cx - 24, cy - 5, 48, 10, 3);
         }
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(19, 14, 24, 0.94)';
-        ctx.strokeStyle = 'rgba(244, 63, 94, 0.78)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.roundRect(cx - 27, cy - 12, 54, 24, 8);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#fecdd3';
-        ctx.font = 'bold 11.5px "Microsoft YaHei", sans-serif';
+
+        // Refined bronze padlock countdown emblem (replaces bulky black pill)
+        ctx.strokeStyle = '#e8c98c';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy - 8, 6.5, Math.PI, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#241418';
+        ctx.strokeStyle = `rgba(244, 63, 94, ${0.65 + pulse * 0.25})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(cx - 14, cy - 7, 28, 20, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fde68a';
+        ctx.font = 'bold 11px "Microsoft YaHei", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(`锁 ${lockedInfo.leftSec}s`, cx, cy + 0.5);
+        ctx.fillText(`${lockedInfo.leftSec}s`, cx, cy + 3.5);
         ctx.restore();
       }
     }
@@ -2283,61 +2606,85 @@ export class ManorRenderer2D {
 
     const dt = this._frameDt || 0.016;
     const snapFresh = !this.lastSnapAt || now - this.lastSnapAt <= 400;
-    const moving = snapFresh && p.speed > 16 && !p.doingTask;
+    const targetDir = p.facing >= 0 ? 1 : -1;
     let anim = this.animState.get(p.id);
     if (!anim) {
       anim = {
         phase: (x * 0.03) % (Math.PI * 2),
         walkBlend: 0,
-        prevCos: 0
+        prevStepIdx: 0,
+        prevX: x,
+        prevY: y,
+        smoothSpeed: 0,
+        facingScale: targetDir
       };
       this.animState.set(p.id, anim);
     }
 
-    // Smooth walk start/stop easing (no hard pop!) + clean instant horizontal mirror (no paper-thin squish!)
+    // Drive walk cadence from real smoothed screen displacement so footsteps never skate out of sync
+    const dxFrame = x - anim.prevX;
+    const dyFrame = y - anim.prevY;
+    const frameDist = Math.hypot(dxFrame, dyFrame);
+    const instantSpeed = frameDist > 90 ? 0 : frameDist / dt;
+    anim.prevX = x;
+    anim.prevY = y;
+    anim.smoothSpeed += (instantSpeed - anim.smoothSpeed) * Math.min(1, dt * 14);
+
+    const moving = snapFresh && !p.doingTask && (anim.smoothSpeed > 18 || (p.speed > 26 && anim.smoothSpeed > 8));
+    const urgent = p.bombLeftSec > 0 && p.alive;
     const targetBlend = moving ? 1 : 0;
-    anim.walkBlend += (targetBlend - anim.walkBlend) * Math.min(1, dt * 10);
-    const dir = p.facing >= 0 ? 1 : -1;
+    anim.walkBlend += (targetBlend - anim.walkBlend) * Math.min(1, dt * 12);
+
+    // Smooth 2.5D horizontal turn (~80ms) with a generous thickness floor so sprites never squish into slivers
+    anim.facingScale += (targetDir - anim.facingScale) * Math.min(1, dt * 24);
+    if (Math.abs(targetDir - anim.facingScale) < 0.02) anim.facingScale = targetDir;
+    const renderFacing =
+      Math.abs(anim.facingScale) < 0.42 ? (anim.facingScale >= 0 ? 0.42 : -0.42) : anim.facingScale;
+    const turnLift = (1 - Math.abs(anim.facingScale)) * 1.8;
 
     if (anim.walkBlend > 0.02) {
-      const speedRatio = Math.max(0.5, Math.min(1.2, (p.speed || 160) / 210));
-      anim.phase += speedRatio * dt * 8.2;
+      const effectiveSpeed = Math.max(anim.smoothSpeed, p.speed || 150);
+      const speedRatio = Math.max(0.65, Math.min(1.42, effectiveSpeed / 195));
+      anim.phase += speedRatio * dt * (urgent ? 12.6 : 10.2);
     }
 
     const w = anim.walkBlend;
-    const s = Math.sin(anim.phase);
-    const c = Math.cos(anim.phase);
+    const stepIdx = Math.floor(anim.phase / Math.PI);
+    const hopSin = Math.sin(anim.phase % Math.PI);
+    // Crisp Don't-Starve / chibi hop curve: quick push-off, airy apex, snappy squash on landing
+    const hop = Math.pow(Math.max(0, hopSin), 0.78);
 
-    // Emit subtle dust puff right when a foot plants solidly (c crosses zero, i.e., |s| hits peak)
-    if (w > 0.45 && p.alive && anim.prevCos * c <= 0 && Math.abs(c) > 0.02) {
+    // Emit soft dust puff right as each hop lands
+    if (w > 0.42 && p.alive && stepIdx !== anim.prevStepIdx) {
       this.dustPuffs.push({
-        x: x - dir * 6 + (Math.random() - 0.5) * 4,
-        y: y + 22,
-        vx: -dir * (6 + Math.random() * 5),
-        vy: -(3 + Math.random() * 3),
-        r0: 2.2,
+        x: x - targetDir * 7 + (Math.random() - 0.5) * 4,
+        y: y + 23,
+        vx: -targetDir * (8 + Math.random() * 6),
+        vy: -(3.5 + Math.random() * 3.5),
+        r0: urgent ? 2.8 : 2.1,
         born: now,
-        life: 300
+        life: urgent ? 340 : 280
       });
       if (this.dustPuffs.length > 48) this.dustPuffs.shift();
     }
-    anim.prevCos = c;
+    anim.prevStepIdx = stepIdx;
 
-    // Ground contact shadow + refined player-colour ring
-    const ringRx = 28 - Math.abs(c) * 1.8 * w;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    // Grounded contact shadow dynamically shrinks & softens with hop height (replaces fake black foot dots!)
+    const shadowScale = 1 - hop * 0.18 * w;
+    const ringRx = 26 * shadowScale;
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.42 - hop * 0.12 * w})`;
     ctx.beginPath();
-    ctx.ellipse(0, 26, ringRx, 8.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 26, ringRx, 8 * shadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
     const baseAlpha = ctx.globalAlpha;
     ctx.fillStyle = p.color || '#e5e7eb';
     ctx.strokeStyle = p.color || '#e5e7eb';
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.ellipse(0, 26, ringRx + 3, 10.5, 0, 0, Math.PI * 2);
-    ctx.globalAlpha = baseAlpha * 0.14;
+    ctx.ellipse(0, 26, ringRx + 3.5, 9.8 * shadowScale, 0, 0, Math.PI * 2);
+    ctx.globalAlpha = baseAlpha * 0.13;
     ctx.fill();
-    ctx.globalAlpha = baseAlpha * 0.62;
+    ctx.globalAlpha = baseAlpha * 0.58;
     ctx.stroke();
     ctx.globalAlpha = baseAlpha;
 
@@ -2355,32 +2702,21 @@ export class ManorRenderer2D {
       ctx.restore();
     }
 
-    // Animated alternating stepping shadows under hem so walking reads as real footsteps, not flat sliding
-    if (w > 0.12 && p.alive) {
-      ctx.fillStyle = 'rgba(18, 12, 24, 0.58)';
-      const footSpan = 6.5 * s * w;
-      const lLift = Math.max(0, c) * 3.8 * w;
-      const rLift = Math.max(0, -c) * 3.8 * w;
-      ctx.beginPath();
-      ctx.ellipse(-5 - footSpan, 24 - lLift, 4.6, 2.4, 0, 0, Math.PI * 2);
-      ctx.ellipse(5 + footSpan, 24 - rLift, 4.6, 2.4, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Lively chibi gait + idle breathing sway so characters never look like frozen cutouts
-    const idleBreath = Math.sin(now * 0.0032 + anim.phase * 0.25) * 0.015 * (1 - w);
-    const idleSway = Math.sin(now * 0.0021 + x * 0.01) * 0.012 * (1 - w);
-    const chatNod = p.bubbleText ? Math.sin(now * 0.014) * 0.02 : 0;
-    const taskSway = p.doingTask ? Math.sin(now * 0.0045) * 0.014 : 0;
-    const tilt = s * 0.048 * w + idleSway + chatNod + taskSway;
-    const stepLift = Math.abs(c) * 2.6 * w + Math.max(0, idleBreath * 55);
-    const strideShiftX = s * 1.1 * w;
-    const squashY = 1 - Math.abs(s) * 0.016 * w + Math.abs(c) * 0.012 * w + idleBreath;
+    // Lively springy hop + directional forward lean + subtle idle breathing (zero awkward pendulum sway!)
+    const idleBreath = Math.sin(now * 0.003 + anim.phase * 0.2) * 0.014 * (1 - w);
+    const chatNod = p.bubbleText ? Math.sin(now * 0.013) * 0.018 : 0;
+    const taskBreath = p.doingTask ? Math.sin(now * 0.0045) * 0.012 : 0;
+    const forwardLean = targetDir * (urgent ? 0.088 : 0.052) * w;
+    const microBobTilt = Math.cos(anim.phase) * 0.016 * w;
+    const tilt = forwardLean + microBobTilt + chatNod + taskBreath;
+    const stepLift = hop * (urgent ? 6.4 : 4.8) * w + turnLift;
+    const squashY = 1 + (hop - 0.38) * (urgent ? 0.085 : 0.062) * w + idleBreath;
+    const stretchX = 1 / Math.sqrt(Math.max(0.82, squashY));
 
     ctx.save();
-    ctx.translate(strideShiftX, 24 - stepLift);
+    ctx.translate(0, 24 - stepLift);
     ctx.rotate(tilt);
-    ctx.scale(dir / squashY, squashY);
+    ctx.scale(renderFacing * stretchX, squashY);
 
     const sprite = this.assets.getCharacter(p.color);
     if (sprite) {
@@ -2619,10 +2955,15 @@ export class ManorRenderer2D {
     const hit = this.bubbleCache.get(text);
     if (hit) return hit;
     const maxLinePx = 228;
+    const noLineStart = /^[。！？，、；：…,.!?;:」』）】》]/;
     const lines = [];
     let cur = '';
     for (const ch of text) {
       if (cur && ctx.measureText(cur + ch).width > maxLinePx) {
+        if (noLineStart.test(ch)) {
+          cur += ch;
+          continue;
+        }
         lines.push(cur);
         cur = ch;
         if (lines.length === 2) break;
@@ -2783,6 +3124,10 @@ export class ManorRenderer2D {
     ctx.fillStyle = '#8b755b';
     for (const w of STRUCTURAL_WALLS) {
       ctx.fillRect(w.x * sx, w.y * sy, Math.max(1.4, w.w * sx), Math.max(1.4, w.h * sy));
+    }
+    ctx.fillStyle = '#7dd3fc';
+    for (const win of WINDOWS) {
+      ctx.fillRect(win.x * sx, win.y * sy, Math.max(2, win.w * sx), Math.max(2, win.h * sy));
     }
     ctx.fillStyle = '#f43f5e';
     for (const d of closedDoors) {

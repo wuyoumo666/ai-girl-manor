@@ -663,9 +663,20 @@ function executeTacticalOrder(player, engine, dt, now) {
       player.ai.lastCrisisShoutAt = engine.fireCrisis.startedAt;
       if (ROLES[player.role].faction === 'goose' && !player.bubbleText) {
         const other = CRISIS_VALVES.find((v) => v.id !== targetValve.id && !engine.fireCrisis.valves?.[v.id]?.fixed);
-        const shout = other
-          ? `🔥 着火了！我去${targetValve.roomName}关阀，${other.roomName}谁赶紧去！`
-          : `🔥 最后一个消防阀在${targetValve.roomName}，我冲了！`;
+        const seatIdx = Math.max(0, Number(String(player.name || '').replace(/\D/g, '')) || 0);
+        const dualLines = other
+          ? [
+              `🔥 着火了！我去${targetValve.roomName}关阀，${other.roomName}谁赶紧去！`,
+              `🔥 庄园着火啦！我先冲${targetValve.roomName}，快分个人去${other.roomName}！`,
+              `🔥 怎么着火了！${targetValve.roomName}这头交给我，别全挤一边！`,
+              `🔥 失火了！我赶去${targetValve.roomName}拧阀，${other.roomName}有人管没？`,
+              `🔥 着火别慌，我往${targetValve.roomName}跑，赶紧两边一起关阀！`
+            ]
+          : [
+              `🔥 着火只剩${targetValve.roomName}最后一个阀了，我冲！`,
+              `🔥 就差${targetValve.roomName}着火阀了，马上关掉！`
+            ];
+        const shout = dualLines[(seatIdx + (engine.roundNumber || 0)) % dualLines.length];
         engine.setPlayerBubble?.(player, shout, now, 3800);
       }
     }
@@ -685,7 +696,15 @@ function executeTacticalOrder(player, engine, dt, now) {
     if (player.ai.lastPowerShoutAt !== engine.lightsOutAt) {
       player.ai.lastPowerShoutAt = engine.lightsOutAt;
       if (ROLES[player.role].faction === 'goose' && !player.bubbleText) {
-        engine.setPlayerBubble?.(player, '⚡ 卧槽又停电了！别落单，谁跟我去配电室！', now, 3600);
+        const seatIdx = Math.max(0, Number(String(player.name || '').replace(/\D/g, '')) || 0);
+        const powerLines = [
+          '⚡ 停电了！别落单，谁跟我去配电室！',
+          '⚡ 咋突然停电啦？先抱团往配电室摸！',
+          '⚡ 又停电了，灯黑别乱跑，我去拉闸！',
+          '⚡ 坏了停电了！小心黑灯被刀，一起去修电！',
+          '⚡ 停电视野好小，我先冲配电室，旁边有人跟我走！'
+        ];
+        engine.setPlayerBubble?.(player, powerLines[(seatIdx + (engine.roundNumber || 0)) % powerLines.length], now, 3600);
       }
     }
     if (dist2D(player.x, player.y, POWER_BOX.x, POWER_BOX.y) <= POWER_BOX.radius) {

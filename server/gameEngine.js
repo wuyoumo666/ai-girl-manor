@@ -3345,6 +3345,7 @@ export class ManorGameEngine {
       const willSettleNow = isDodoWin || this.isMatchAlreadyDecided();
       this.ejectResult = {
         ejected: true,
+        willSettleNow,
         victimId: victim.id,
         victimName: victim.name,
         victimColor: victim.color,
@@ -4417,7 +4418,12 @@ export class ManorGameEngine {
       isHost: clientId === this.hostId,
       viewerMode,
       omniscient,
-      elimChoicePending: Boolean(isGuessMode && !humanRec?.eliminatedChoiceAck),
+      elimChoicePending: Boolean(
+        isGuessMode &&
+          !humanRec?.eliminatedChoiceAck &&
+          !(this.phase === 'eject' && (this.ejectResult?.willSettleNow || this.ejectResult?.dodoWinner)) &&
+          !this.isMatchAlreadyDecided()
+      ),
       canRevealSpectator: Boolean(isGuessMode),
       coachReplay:
         viewerMode === 'coach' && (this.phase === 'discuss' || this.phase === 'vote')
